@@ -1,8 +1,13 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
+> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Get the latest DNS record scan result for a DNS Zone
+
+> Scoped API key permissions (any one of):
+
+- `DnsZone.Read`
+- `DnsZone.Update`
 
 
 
@@ -31,59 +36,76 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security: []
+security:
+  - AccessKey: []
+tags:
+  - name: Stream Video Library
+  - name: User
+  - name: AuditLog
+  - name: Storage Zone
+  - name: Statistics
+  - name: Search
+  - name: Pull Zone
+  - name: Pricing
+  - name: Load Balancer
+  - name: DNS Zone
+  - name: DNSSEC
+  - name: Billing
+  - name: API Keys
+  - name: Affiliate
+  - name: Countries
+  - name: Purge
+  - name: Region
 paths:
   /dnszone/{zoneId}/records/scan:
     get:
       tags:
         - DNS Zone
       summary: Get the latest DNS record scan result for a DNS Zone
-      operationId: TriggerDnsZoneRecordScan_GetLatestScan
+      description: |-
+        Scoped API key permissions (any one of):
+
+        - `DnsZone.Read`
+        - `DnsZone.Update`
+      operationId: TriggerDnsZoneRecordScanEndpoint_GetLatestScan
       parameters:
         - name: zoneId
           in: path
+          required: true
           description: The DNS Zone ID
           schema:
             type: integer
             format: int64
-          required: true
+          x-position: 1
       responses:
         '200':
           description: Latest DNS record scan job details
-          x-nullable: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DnsZoneRecordScanJobResponse'
-            application/xml:
-              schema:
-                $ref: '#/components/schemas/DnsZoneRecordScanJobResponse'
-        '400':
-          x-nullable: false
-          description: Failed removing hostname
-          content:
-            application/json:
-              schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
-            application/xml:
-              schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
         '401':
           description: The request authorization failed
         '404':
           description: No scan found or DNS Zone not found
-        '500':
-          description: Internal Server Error
-        '503':
-          description: The service is currently unavailable
       security:
+        - Scoped API Key: []
         - AccessKey:
-            - SubuserAPIDns
-            - SubuserAPIManage
-            - SubuserDns
-            - SubuserManage
             - User
             - UserApi
+            - SubuserAPIDns
+            - SubuserDns
+            - SubuserManage
+            - SubuserAPIManage
+            - ScopedApiKey
+        - bearer:
+            - User
+            - UserApi
+            - SubuserAPIDns
+            - SubuserDns
+            - SubuserManage
+            - SubuserAPIManage
+            - ScopedApiKey
 components:
   schemas:
     DnsZoneRecordScanJobResponse:
@@ -92,7 +114,7 @@ components:
       properties:
         JobId:
           type: string
-          format: uuid
+          format: guid
         ZoneId:
           type: integer
           format: int64
@@ -104,7 +126,11 @@ components:
           type: string
           nullable: true
         Status:
-          nullable: true
+          description: |-
+            0 = Pending
+            1 = In Progress
+            2 = Completed
+            3 = Failed
           oneOf:
             - $ref: '#/components/schemas/DnsZoneScanJobStatus'
         CreatedAt:
@@ -116,40 +142,62 @@ components:
           nullable: true
         Records:
           type: array
+          nullable: true
           items:
             $ref: '#/components/schemas/DnsZoneDiscoveredRecordModel'
-          nullable: true
         Error:
           type: string
           nullable: true
-      required:
-        - JobId
     DnsZoneScanJobStatus:
-      type: string
-      enum:
-        - Pending
-        - InProgress
-        - Completed
-        - Failed
+      type: integer
+      description: |-
+        0 = Pending
+        1 = In Progress
+        2 = Completed
+        3 = Failed
       x-enumNames:
         - Pending
         - InProgress
         - Completed
         - Failed
-      description: 0 = Pending<br/>1 = InProgress<br/>2 = Completed<br/>3 = Failed
-      example: Pending
+      enum:
+        - 0
+        - 1
+        - 2
+        - 3
     DnsZoneDiscoveredRecordModel:
       type: object
       additionalProperties: false
       properties:
         Name:
           type: string
-          nullable: true
           description: Record name relative to the zone. '@' represents apex.
-        Type:
-          allOf:
-            - $ref: '#/components/schemas/DnsZoneDiscoveredRecordType'
           nullable: true
+        Type:
+          description: |-
+            <details>
+            <summary>Show all 13 values</summary>
+
+            | Value | Name |
+            |---|---|
+            | `0` | A |
+            | `1` | AAAA |
+            | `2` | CNAME |
+            | `3` | TXT |
+            | `4` | MX |
+            | `8` | SRV |
+            | `9` | CAA |
+            | `10` | PTR |
+            | `12` | NS |
+            | `13` | SVCB |
+            | `14` | HTTPS |
+            | `15` | TLSA |
+            | `16` | SOA |
+
+            </details>
+          nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/DnsZoneDiscoveredRecordType'
         Ttl:
           type: integer
           format: int32
@@ -171,14 +219,22 @@ components:
           nullable: true
         IsProxied:
           type: boolean
-      required:
-        - IsProxied
     DnsZoneDiscoveredRecordType:
-      type: string
-      description: >-
-        0 = A<br/>1 = AAAA<br/>2 = CNAME<br/>3 = TXT<br/>4 = MX<br/>8 =
-        SRV<br/>9 = CAA<br/>10 = PTR<br/>12 = NS<br/>13 = Svcb<br/>14 =
-        HTTPS<br/>15 = TLSA<br/>16 = SOA
+      type: integer
+      description: |-
+        0 = A
+        1 = AAAA
+        2 = CNAME
+        3 = TXT
+        4 = MX
+        8 = SRV
+        9 = CAA
+        10 = PTR
+        12 = NS
+        13 = SVCB
+        14 = HTTPS
+        15 = TLSA
+        16 = SOA
       x-enumNames:
         - A
         - AAAA
@@ -194,39 +250,38 @@ components:
         - TLSA
         - SOA
       enum:
-        - A
-        - AAAA
-        - CNAME
-        - TXT
-        - MX
-        - SRV
-        - CAA
-        - PTR
-        - NS
-        - Svcb
-        - HTTPS
-        - TLSA
-        - SOA
-      x-enum-varnames:
-        - A
-        - AAAA
-        - CNAME
-        - TXT
-        - MX
-        - SRV
-        - CAA
-        - PTR
-        - NS
-        - Svcb
-        - HTTPS
-        - TLSA
-        - SOA
-      example: A
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 8
+        - 9
+        - 10
+        - 12
+        - 13
+        - 14
+        - 15
+        - 16
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
+    Scoped API Key:
+      type: apiKey
+      description: >-
+        A scoped API key with one of the permissions listed in the endpoint
+        description.
+      name: AccessKey
+      in: header
+    bearer:
+      type: apiKey
+      description: Bearer token authorization header
+      name: Authorization
+      in: header
 
 ````
+
+This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

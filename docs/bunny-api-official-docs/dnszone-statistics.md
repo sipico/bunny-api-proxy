@@ -1,10 +1,12 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
+> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Get DNS Query Statistics
 
-> Returns the statistics for the DNS Zone with the given ID
+> Scoped API key permission:
+
+- `DnsZone.Statistics`
 
 
 
@@ -33,78 +35,98 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security: []
+security:
+  - AccessKey: []
+tags:
+  - name: Stream Video Library
+  - name: User
+  - name: AuditLog
+  - name: Storage Zone
+  - name: Statistics
+  - name: Search
+  - name: Pull Zone
+  - name: Pricing
+  - name: Load Balancer
+  - name: DNS Zone
+  - name: DNSSEC
+  - name: Billing
+  - name: API Keys
+  - name: Affiliate
+  - name: Countries
+  - name: Purge
+  - name: Region
 paths:
   /dnszone/{id}/statistics:
     get:
       tags:
         - DNS Zone
+        - Statistics
       summary: Get DNS Query Statistics
-      description: Returns the statistics for the DNS Zone with the given ID
-      operationId: DnsZonePublic_Statistics
+      description: |-
+        Scoped API key permission:
+
+        - `DnsZone.Statistics`
+      operationId: GetDnsZoneStatisticsEndpoint_Statistics
       parameters:
         - name: id
           in: path
+          required: true
           description: The ID of the DNS Zone for which the statistics will be returned
           schema:
             type: integer
             format: int64
-          required: true
+          x-position: 1
         - name: dateFrom
           in: query
           description: >-
             (Optional) The start date of the statistics. If no value is passed,
             the last 30 days will be returned
-          x-nullable: true
           schema:
             type: string
             format: date-time
+            nullable: true
+          x-position: 2
         - name: dateTo
           in: query
           description: >-
             (Optional) The end date of the statistics. If no value is passed,
             the last 30 days will be returned
-          x-nullable: true
           schema:
             type: string
             format: date-time
+            nullable: true
+          x-position: 3
       responses:
         '200':
           description: Returns the statistics for the DNS Zone with the given ID
-          x-nullable: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DnsZoneStatisticsModel'
-            application/xml:
-              schema:
-                $ref: '#/components/schemas/DnsZoneStatisticsModel'
-        '400':
-          x-nullable: false
-          description: Failed removing hostname
-          content:
-            application/json:
-              schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
-            application/xml:
-              schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
         '401':
           description: The request authorization failed
         '404':
           description: The DNS Zone with the requested ID does not exist
         '500':
           description: Internal Server Error
-        '503':
-          description: The service is currently unavailable
       security:
+        - Scoped API Key: []
         - AccessKey:
-            - SubuserAPIDns
-            - SubuserAPIManage
-            - SubuserDns
-            - SubuserManage
             - User
             - UserApi
+            - SubuserAPIDns
+            - SubuserDns
+            - SubuserManage
+            - SubuserAPIManage
+            - ScopedApiKey
+        - bearer:
+            - User
+            - UserApi
+            - SubuserAPIDns
+            - SubuserDns
+            - SubuserManage
+            - SubuserAPIManage
+            - ScopedApiKey
 components:
   schemas:
     DnsZoneStatisticsModel:
@@ -116,35 +138,47 @@ components:
           format: int64
         QueriesServedChart:
           type: object
+          nullable: true
           additionalProperties:
             type: number
             format: double
-          nullable: true
         NormalQueriesServedChart:
           type: object
+          nullable: true
           additionalProperties:
             type: number
             format: double
-          nullable: true
         SmartQueriesServedChart:
           type: object
+          nullable: true
           additionalProperties:
             type: number
             format: double
-          nullable: true
         QueriesByTypeChart:
           type: object
+          nullable: true
           additionalProperties:
             type: integer
             format: int64
-          nullable: true
-      required:
-        - TotalQueriesServed
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
+    Scoped API Key:
+      type: apiKey
+      description: >-
+        A scoped API key with one of the permissions listed in the endpoint
+        description.
+      name: AccessKey
+      in: header
+    bearer:
+      type: apiKey
+      description: Bearer token authorization header
+      name: Authorization
+      in: header
 
 ````
+
+This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.
