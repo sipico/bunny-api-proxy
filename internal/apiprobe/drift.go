@@ -11,12 +11,21 @@ import (
 // dnsPathPrefix selects the part of bunny.net's API this project uses.
 const dnsPathPrefix = "/dnszone"
 
+// apiKeyPathPrefix selects bunny.net's API key management. The proxy does not
+// call it, but new or removed endpoints there (such as the scoped API keys
+// added in November 2026) change what the proxy is for, so they are reported.
+const apiKeyPathPrefix = "/apikey"
+
 var httpMethods = []string{"get", "put", "post", "delete", "patch"}
 
 // SpecDrift lists what changed in the DNS part of the API between two
 // OpenAPI documents: paths, operations, parameters, request bodies,
-// response codes, and every schema those operations use (directly or
-// through $ref). Descriptions and examples are ignored.
+// response codes, security requirements, summaries and descriptions, the
+// security schemes, and every schema those operations use (directly or
+// through $ref). It also lists new and removed API key management paths.
+// Descriptions and examples inside schemas are ignored: they change often and
+// say nothing about behaviour. An operation's description is not ignored:
+// bunny.net uses it to name the scoped API key permission the call needs.
 func SpecDrift(oldSpec, newSpec []byte) ([]string, error) {
 	var o, n map[string]any
 	if err := json.Unmarshal(oldSpec, &o); err != nil {
@@ -27,6 +36,18 @@ func SpecDrift(oldSpec, newSpec []byte) ([]string, error) {
 	}
 	op, np := dnsPaths(o), dnsPaths(n)
 	var out []string
+
+	oa, na := pathsWithPrefix(o, apiKeyPathPrefix), pathsWithPrefix(n, apiKeyPathPrefix)
+	for _, p := range sortedKeys(na) {
+		if _, ok := oa[p]; !ok {
+			out = append(out, fmt.Sprintf("new path %s (%s)", p, strings.Join(methodsOf(na[p]), ", ")))
+		}
+	}
+	for _, p := range sortedKeys(oa) {
+		if _, ok := na[p]; !ok {
+			out = append(out, "removed path "+p)
+		}
+	}
 
 	for _, p := range sortedKeys(np) {
 		if _, ok := op[p]; !ok {
@@ -55,6 +76,9 @@ func SpecDrift(oldSpec, newSpec []byte) ([]string, error) {
 				out = append(out, "removed operation "+label)
 			case inOld && inNew:
 				out = append(out, operationDrift(label, oldOp, newOp)...)
+				if a, b := securityOf(oldOp, o), securityOf(newOp, n); a != b {
+					out = append(out, fmt.Sprintf("%s: security %s -> %s", label, a, b))
+				}
 			}
 		}
 	}
@@ -76,7 +100,72 @@ func SpecDrift(oldSpec, newSpec []byte) ([]string, error) {
 			out = append(out, schemaDrift(name, oldS, newS)...)
 		}
 	}
-	return out, nil
+	return append(out, securitySchemeDrift(o, n)...), nil
+}
+
+// securitySchemeDrift lists added, removed and changed security schemes.
+// Only a scheme's description changing is not reported.
+func securitySchemeDrift(o, n map[string]any) []string {
+	var out []string
+	os, ns := securitySchemesOf(o), securitySchemesOf(n)
+	for _, name := range sortedKeys(ns) {
+		if _, ok := os[name]; !ok {
+			out = append(out, "new security scheme "+name)
+		}
+	}
+	for _, name := range sortedKeys(os) {
+		if _, ok := ns[name]; !ok {
+			out = append(out, "removed security scheme "+name)
+		}
+	}
+	for _, name := range sortedKeys(ns) {
+		if ov, ok := os[name]; ok && !reflect.DeepEqual(shape(ov), shape(ns[name])) {
+			out = append(out, fmt.Sprintf("security scheme %s changed: %s -> %s", name, compact(shape(ov)), compact(shape(ns[name]))))
+		}
+	}
+	return out
+}
+
+// securityOf returns the security requirement that applies to an operation,
+// as text: alternatives separated by " | ", schemes required together by
+// " + ". An operation without its own "security" uses the document's; an
+// empty list means no authentication, shown as "(none)".
+func securityOf(op, spec map[string]any) string {
+	sec, ok := op["security"]
+	if !ok {
+		sec = spec["security"]
+	}
+	reqs, _ := sec.([]any) //nolint:errcheck // missing means no requirement
+	alts := make([]string, 0, len(reqs))
+	for _, r := range reqs {
+		names := sortedKeys(asMap(r))
+		if len(names) == 0 {
+			names = []string{"(anonymous)"}
+		}
+		alts = append(alts, strings.Join(names, " + "))
+	}
+	if len(alts) == 0 {
+		return "(none)"
+	}
+	return "[" + strings.Join(alts, " | ") + "]"
+}
+
+// textDrift reports a changed operation summary or description, with the new
+// text on one line so the report shows what bunny.net now says.
+func textDrift(label, key string, o, n map[string]any) []string {
+	a, _ := o[key].(string) //nolint:errcheck // missing means empty
+	b, _ := n[key].(string) //nolint:errcheck // missing means empty
+	a, b = strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " ")
+	switch {
+	case a == b:
+		return nil
+	case b == "":
+		return []string{fmt.Sprintf("%s: %s removed", label, key)}
+	}
+	if r := []rune(b); len(r) > 200 {
+		b = string(r[:200]) + "…"
+	}
+	return []string{fmt.Sprintf("%s: %s changed: %s", label, key, b)}
 }
 
 func operationDrift(label string, o, n map[string]any) []string {
@@ -90,7 +179,8 @@ func operationDrift(label string, o, n map[string]any) []string {
 	if a, b := sortedKeys(asMap(asMap(o["requestBody"])["content"])), sortedKeys(asMap(asMap(n["requestBody"])["content"])); !reflect.DeepEqual(a, b) {
 		out = append(out, fmt.Sprintf("%s: request content types %v -> %v", label, a, b))
 	}
-	return out
+	out = append(out, textDrift(label, "summary", o, n)...)
+	return append(out, textDrift(label, "description", o, n)...)
 }
 
 func schemaDrift(name string, o, n map[string]any) []string {
@@ -155,13 +245,21 @@ func compact(v any) string {
 }
 
 func dnsPaths(spec map[string]any) map[string]map[string]any {
+	return pathsWithPrefix(spec, dnsPathPrefix)
+}
+
+func pathsWithPrefix(spec map[string]any, prefix string) map[string]map[string]any {
 	out := map[string]map[string]any{}
 	for p, v := range asMap(spec["paths"]) {
-		if strings.HasPrefix(strings.ToLower(p), dnsPathPrefix) {
+		if strings.HasPrefix(strings.ToLower(p), prefix) {
 			out[p] = asMap(v)
 		}
 	}
 	return out
+}
+
+func securitySchemesOf(spec map[string]any) map[string]any {
+	return asMap(asMap(spec["components"])["securitySchemes"])
 }
 
 func schemasOf(spec map[string]any) map[string]any {

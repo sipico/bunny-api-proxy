@@ -1,8 +1,12 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
+> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Delete DNS Record
+
+> Scoped API key permission:
+
+- `DnsZone.Update`
 
 
 
@@ -31,64 +35,107 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security: []
+security:
+  - AccessKey: []
+tags:
+  - name: Stream Video Library
+  - name: User
+  - name: AuditLog
+  - name: Storage Zone
+  - name: Statistics
+  - name: Search
+  - name: Pull Zone
+  - name: Pricing
+  - name: Load Balancer
+  - name: DNS Zone
+  - name: DNSSEC
+  - name: Billing
+  - name: API Keys
+  - name: Affiliate
+  - name: Countries
+  - name: Purge
+  - name: Region
 paths:
   /dnszone/{zoneId}/records/{id}:
     delete:
       tags:
         - DNS Zone
       summary: Delete DNS Record
+      description: |-
+        Scoped API key permission:
+
+        - `DnsZone.Update`
       operationId: DnsZonePublic_DeleteRecord
       parameters:
         - name: zoneId
           in: path
+          required: true
           description: The DNS Zone ID that contains the record.
           schema:
             type: integer
             format: int64
-          required: true
+          x-position: 1
         - name: id
           in: path
+          required: true
           description: The ID of the DNS record that will be deleted.
           schema:
             type: integer
             format: int64
-          required: true
+          x-position: 2
       responses:
         '204':
-          description: The DNS record was successfuly deleted.
+          description: The DNS record was successfully deleted.
         '400':
           description: Failed deleting the DNS Record. See error response.
-          x-nullable: false
           content:
             application/json:
               schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
-            application/xml:
-              schema:
-                $ref: f2306f15-d639-43bc-ba70-80858292260c
+                $ref: '#/components/schemas/ApiErrorData'
         '401':
           description: The request authorization failed
         '404':
           description: The DNS Zone or DNS Record with the requested ID does not exist.
+        '409':
+          description: The DNS Zone is being modified by another request. Retry shortly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorData'
         '500':
           description: Internal Server Error
-        '503':
-          description: The service is currently unavailable
       security:
-        - AccessKey:
-            - SubuserAPIDns
-            - SubuserAPIManage
-            - SubuserDns
-            - SubuserManage
-            - User
-            - UserApi
+        - Scoped API Key: []
+        - AccessKey: []
 components:
+  schemas:
+    ApiErrorData:
+      type: object
+      additionalProperties: false
+      properties:
+        ErrorKey:
+          type: string
+          nullable: true
+        Field:
+          type: string
+          nullable: true
+        Message:
+          type: string
+          nullable: true
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
+    Scoped API Key:
+      type: apiKey
+      description: >-
+        A scoped API key with one of the permissions listed in the endpoint
+        description.
+      name: AccessKey
+      in: header
 
 ````
+
+This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.
