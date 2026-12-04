@@ -1,12 +1,10 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
+> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Import DNS Records
 
-> Scoped API key permission:
-
-- `DnsZone.Update`
+> The import operation has finished successfuly.
 
 
 
@@ -35,68 +33,60 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security:
-  - AccessKey: []
-tags:
-  - name: Stream Video Library
-  - name: User
-  - name: AuditLog
-  - name: Storage Zone
-  - name: Statistics
-  - name: Search
-  - name: Pull Zone
-  - name: Pricing
-  - name: Load Balancer
-  - name: DNS Zone
-  - name: DNSSEC
-  - name: Billing
-  - name: API Keys
-  - name: Affiliate
-  - name: Countries
-  - name: Purge
-  - name: Region
+security: []
 paths:
   /dnszone/{zoneId}/import:
     post:
       tags:
         - DNS Zone
       summary: Import DNS Records
-      description: |-
-        Scoped API key permission:
-
-        - `DnsZone.Update`
+      description: The import operation has finished successfuly.
       operationId: DnsZonePublic_Import
       parameters:
         - name: zoneId
           in: path
-          required: true
           description: The DNS Zone ID that should import the data.
           schema:
             type: integer
             format: int64
-          x-position: 1
+          required: true
       responses:
         '200':
-          description: The import operation has finished successfully.
+          description: The import operation has finished successfuly.
+          x-nullable: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DnsZoneImportResultModel'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/DnsZoneImportResultModel'
         '400':
           description: Failed importing data. See error response.
+          x-nullable: false
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiErrorData'
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
+            application/xml:
+              schema:
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
         '401':
           description: The request authorization failed
         '404':
           description: The DNS Zone with the requested ID does not exist.
         '500':
           description: Internal Server Error
+        '503':
+          description: The service is currently unavailable
       security:
-        - Scoped API Key: []
-        - AccessKey: []
+        - AccessKey:
+            - SubuserAPIDns
+            - SubuserAPIManage
+            - SubuserDns
+            - SubuserManage
+            - User
+            - UserApi
 components:
   schemas:
     DnsZoneImportResultModel:
@@ -112,33 +102,15 @@ components:
         RecordsSkipped:
           type: integer
           format: int32
-    ApiErrorData:
-      type: object
-      additionalProperties: false
-      properties:
-        ErrorKey:
-          type: string
-          nullable: true
-        Field:
-          type: string
-          nullable: true
-        Message:
-          type: string
-          nullable: true
+      required:
+        - RecordsSuccessful
+        - RecordsFailed
+        - RecordsSkipped
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
-    Scoped API Key:
-      type: apiKey
-      description: >-
-        A scoped API key with one of the permissions listed in the endpoint
-        description.
-      name: AccessKey
-      in: header
 
 ````
-
-This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

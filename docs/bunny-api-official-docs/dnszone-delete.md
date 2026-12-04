@@ -1,12 +1,8 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
+> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Delete DNS Zone
-
-> Scoped API key permission:
-
-- `DnsZone.Delete`
 
 
 
@@ -35,99 +31,57 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security:
-  - AccessKey: []
-tags:
-  - name: Stream Video Library
-  - name: User
-  - name: AuditLog
-  - name: Storage Zone
-  - name: Statistics
-  - name: Search
-  - name: Pull Zone
-  - name: Pricing
-  - name: Load Balancer
-  - name: DNS Zone
-  - name: DNSSEC
-  - name: Billing
-  - name: API Keys
-  - name: Affiliate
-  - name: Countries
-  - name: Purge
-  - name: Region
+security: []
 paths:
   /dnszone/{id}:
     delete:
       tags:
         - DNS Zone
       summary: Delete DNS Zone
-      description: |-
-        Scoped API key permission:
-
-        - `DnsZone.Delete`
       operationId: DnsZonePublic_Delete
       parameters:
         - name: id
           in: path
-          required: true
           description: The DNS Zone ID that will be deleted.
           schema:
             type: integer
             format: int64
-          x-position: 1
+          required: true
       responses:
         '204':
-          description: The DNS Zone was successfully deleted.
+          description: The DNS Zone was successfuly deleted.
         '400':
           description: Failed deleting the DNS Zone. See error response.
+          x-nullable: false
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiErrorData'
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
+            application/xml:
+              schema:
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
         '401':
           description: The request authorization failed
         '404':
           description: The DNS Zone with the requested ID does not exist.
-        '409':
-          description: The DNS Zone is being modified by another request. Retry shortly.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiErrorData'
         '500':
           description: Internal Server Error
+        '503':
+          description: The service is currently unavailable
       security:
-        - Scoped API Key: []
-        - AccessKey: []
+        - AccessKey:
+            - SubuserAPIDns
+            - SubuserAPIManage
+            - SubuserDns
+            - SubuserManage
+            - User
+            - UserApi
 components:
-  schemas:
-    ApiErrorData:
-      type: object
-      additionalProperties: false
-      properties:
-        ErrorKey:
-          type: string
-          nullable: true
-        Field:
-          type: string
-          nullable: true
-        Message:
-          type: string
-          nullable: true
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
-    Scoped API Key:
-      type: apiKey
-      description: >-
-        A scoped API key with one of the permissions listed in the endpoint
-        description.
-      name: AccessKey
-      in: header
 
 ````
-
-This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

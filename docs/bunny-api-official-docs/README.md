@@ -4,30 +4,27 @@ This directory contains the complete official markdown documentation files from 
 
 ## Quick Start
 
-**All 18 Endpoints at a Glance:**
+**All 17 Endpoints at a Glance:**
 
-"Scoped" means scoped tokens can call the endpoint, within their permissions; "Admin" means only admin tokens can. The last column is the scoped API key permission bunny.net itself requires (see [Scoped API keys at bunny.net](#scoped-api-keys-at-bunnynet)).
-
-| Operation | Method | Path | Proxy | bunny.net permission |
-|-----------|--------|------|-------|----------------------|
-| **List DNS Zones** | GET | `/dnszone` | ✅ Scoped | `DnsZone.Read` or `.Update` |
-| **Get DNS Zone** | GET | `/dnszone/{id}` | ✅ Scoped | `DnsZone.Read` or `.Update` |
-| **List DNS Zone Records** | GET | `/dnszone/{zoneId}/records` | ✅ Scoped | `DnsZone.Read` or `.Update` |
-| **Add DNS Record** | PUT | `/dnszone/{zoneId}/records` | ✅ Scoped | `DnsZone.Update` |
-| **Update DNS Record** | POST | `/dnszone/{zoneId}/records/{id}` | ✅ Scoped | `DnsZone.Update` |
-| **Delete DNS Record** | DELETE | `/dnszone/{zoneId}/records/{id}` | ✅ Scoped | `DnsZone.Update` |
-| Add DNS Zone | POST | `/dnszone` | Admin | `DnsZone.Create` |
-| Update DNS Zone | POST | `/dnszone/{id}` | Admin | `DnsZone.Update` |
-| Delete DNS Zone | DELETE | `/dnszone/{id}` | Admin | `DnsZone.Delete` |
-| Check Zone Availability | POST | `/dnszone/checkavailability` | Admin | `DnsZone.Read`, `.Update` or `.Create` |
-| Get DNS Statistics | GET | `/dnszone/{id}/statistics` | Admin | `DnsZone.Statistics` |
-| Export DNS Records | GET | `/dnszone/{id}/export` | Admin | `DnsZone.Read` or `.Update` |
-| Import DNS Records | POST | `/dnszone/{id}/import` | Admin | `DnsZone.Update` |
-| Enable DNSSEC | POST | `/dnszone/{id}/dnssec` | Admin | `DnsZone.Update` |
-| Disable DNSSEC | DELETE | `/dnszone/{id}/dnssec` | Admin | `DnsZone.Update` |
-| Issue Wildcard Certificate | POST | `/dnszone/{zoneId}/certificate/issue` | Admin | `DnsZone.Update` |
-| Trigger Record Scan | POST | `/dnszone/records/scan` | Admin | `DnsZone.Update` or `.Create` |
-| Get Scan Results | GET | `/dnszone/{zoneId}/records/scan` | Admin | `DnsZone.Read` or `.Update` |
+| Operation | Method | Path | Status |
+|-----------|--------|------|--------|
+| **List DNS Zones** | GET | `/dnszone` | ✅ MVP |
+| **Get DNS Zone** | GET | `/dnszone/{id}` | ✅ MVP |
+| **Add DNS Record** | PUT | `/dnszone/{zoneId}/records` | ✅ MVP |
+| **Delete DNS Record** | DELETE | `/dnszone/{zoneId}/records/{id}` | ✅ MVP |
+| Add DNS Zone | POST | `/dnszone` | 📋 Future |
+| Update DNS Zone | POST | `/dnszone/{id}` | 📋 Future |
+| Delete DNS Zone | DELETE | `/dnszone/{id}` | 📋 Future |
+| Update DNS Record | POST | `/dnszone/{zoneId}/records/{id}` | 📋 Future |
+| Check Zone Availability | POST | `/dnszone/checkavailability` | 📋 Future |
+| Get DNS Statistics | GET | `/dnszone/{id}/statistics` | 📋 Future |
+| Export DNS Records | GET | `/dnszone/{id}/export` | 📋 Future |
+| Import DNS Records | POST | `/dnszone/{id}/import` | 📋 Future |
+| Enable DNSSEC | POST | `/dnszone/{id}/dnssec` | 📋 Future |
+| Disable DNSSEC | DELETE | `/dnszone/{id}/dnssec` | 📋 Future |
+| Issue Wildcard Certificate | POST | `/dnszone/{zoneId}/certificate/issue` | 📋 Future |
+| Trigger Record Scan | POST | `/dnszone/records/scan` | 📋 Future |
+| Get Scan Results | GET | `/dnszone/{zoneId}/records/scan` | 📋 Future |
 
 ## Purpose
 
@@ -54,7 +51,6 @@ These files serve as the official reference for implementing API calls to bunny.
 
 ### DNS Record Management
 
-- **[dnszone-list-records.md](dnszone-list-records.md)** - List DNS records, paginated (GET `/dnszone/{zoneId}/records`)
 - **[dnszone-add-record.md](dnszone-add-record.md)** - Add a DNS record (PUT `/dnszone/{zoneId}/records`)
 - **[dnszone-update-record.md](dnszone-update-record.md)** - Update a DNS record (POST `/dnszone/{zoneId}/records/{id}`)
 - **[dnszone-delete-record.md](dnszone-delete-record.md)** - Delete a DNS record (DELETE `/dnszone/{zoneId}/records/{id}`)
@@ -81,9 +77,9 @@ These files serve as the official reference for implementing API calls to bunny.
 
 ### Official Documentation Location
 
-**Primary Source:** https://bunny.net/docs/api-reference/core/dns-zone/ (formerly docs.bunny.net)
+**Primary Source:** https://docs.bunny.net/api-reference/core/dns-zone/
 
-All 18 endpoint documentation files were downloaded directly from bunny.net's official API documentation at this location. Each markdown file includes:
+All 17 endpoint documentation files were extracted directly from bunny.net's official API documentation at this location. Each markdown file includes:
 - Complete OpenAPI 3.0.0 specification embedded in YAML format
 - Request/response schemas with all properties and constraints
 - Parameter definitions with types, defaults, and validation rules
@@ -98,29 +94,20 @@ The complete official bunny.net API specification is also available in machine-r
 
 - **[openapi-v3.json](openapi-v3.json)** - Full OpenAPI 3.0.0 specification (507 KB), downloaded unchanged
   - Original source: https://core-api-public-docs.b-cdn.net/docs/v3/public.json
-  - Last updated: 2026-12-04 (adds scoped API keys: a "Scoped API Key" security scheme on every DNS endpoint, the required permission in each endpoint's description, and the `/apikey/scoped` endpoints). Before: 2026-11-05; the snapshot of 2026-01-27 referred to a schema it did not contain (`ApiErrorData`).
-  - The API probe (`cmd/apiprobe`, workflow "bunny.net API probe", weekly) compares this snapshot with the live spec and checks real API responses against it. When it reports spec changes, replace this file with the new download.
+  - Last updated: 2026-11-05. The previous snapshot (2026-01-27) referred to a schema it did not contain (`ApiErrorData`).
+  - The API probe (`cmd/apiprobe`, workflow "bunny.net API probe", monthly) compares this snapshot with the live spec and checks real API responses against it. When it reports spec changes, replace this file with the new download.
 - **[known-deviations.json](known-deviations.json)** - Confirmed places where the real API differs from this spec (for example dates without a time zone), each with its evidence. The probe reports them separately instead of failing. `TestMockbunnyConformsToSpec` runs the same probe against mockbunny in normal CI, so the mock follows the spec and these deviations exactly.
 
-The per-endpoint markdown files were downloaded on 2026-12-04 from `https://bunny.net/docs/api-reference/core/dns-zone/<page>.md`. The probe does not check them; when they and the OpenAPI file disagree, the OpenAPI file is the reference.
-
-## Scoped API keys at bunny.net
-
-Since November 2026 bunny.net offers its own scoped API keys ([documentation](https://bunny.net/docs/account/scoped-api-keys), endpoints `/apikey/scoped...` in the OpenAPI file). A key is limited to permissions such as `DnsZone.Read` and `DnsZone.Update`, to selected resources (for DNS: zone IDs, or all zones), to IP addresses or CIDR blocks, and to an expiry date. Every DNS endpoint accepts such a key in the same `AccessKey` header; the table above lists the permission each one needs.
-
-What bunny.net's keys cannot limit, and this proxy can:
-
-- **Record types.** `DnsZone.Update` allows every change to every record in the zone. An ACME client that only needs `_acme-challenge` TXT records can also change the zone's A and MX records.
-- **Separate record actions.** Adding, updating and deleting records all need `DnsZone.Update`.
+The per-endpoint markdown files below are from 2026-01-27 and do not cover changes since then (for example the new `GET /dnszone/{zoneId}/records` list endpoint and record types SVCB, HTTPS and TLSA). The OpenAPI file is the reference.
 
 ## Endpoint Summary
 
-**Total Endpoints:** 18 DNS Zone API endpoints (all endpoints documented)
+**Total Endpoints:** 17 DNS Zone API endpoints (all endpoints documented)
 
 | Category | Count | Coverage |
 |----------|-------|----------|
 | Zone Management | 5 | List, Get, Add, Update, Delete |
-| Record Management | 4 | List, Add, Update, Delete |
+| Record Management | 3 | Add, Update, Delete |
 | Zone Operations | 5 | Availability, Statistics, Export, Import, Scan (2 endpoints) |
 | DNSSEC Management | 2 | Enable, Disable |
 | Advanced Features | 2 | Certificate issuance, Record scanning |

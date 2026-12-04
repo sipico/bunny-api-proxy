@@ -99,14 +99,6 @@ _Note: TLS typically handled by reverse proxy. See `examples/docker-compose.trae
 - [ ] **Rate limiting** - Protect against brute force
 - [ ] **IP blocklisting** - Block known bad actors
 - [ ] **Request signing** - Verify request integrity
-- [ ] **Per-token IP allow-list** - Limit a scoped token to IP addresses or CIDR blocks, as bunny.net's own scoped API keys can (added there November 2026)
-
-### bunny.net's own scoped API keys (since November 2026)
-
-bunny.net now issues scoped API keys itself (`DnsZone.Read`/`.Update`/`.Create`/`.Delete`/`.Statistics`, per zone, IP allow-list, expiry). See `docs/bunny-api-official-docs/README.md`, "Scoped API keys at bunny.net". Open questions:
-
-- [ ] **A scoped bunny.net key as the proxy's upstream key** - The proxy only calls `/dnszone...`, so a bunny.net key with only `DnsZone.*` permissions should be enough instead of the account key: a compromised proxy would then expose DNS only, not the whole account. Needs testing (bootstrap, every proxied endpoint, the error when a permission is missing) and a decision on which permissions to recommend (all zones, or only the zones the proxy serves).
-- [ ] **Positioning in the README** - Explain when bunny.net's keys are enough (zone-level access, read-only, IP and expiry limits) and when the proxy is needed (record-type limits such as TXT-only for ACME DNS-01; separate add, update and delete rights).
 
 ---
 

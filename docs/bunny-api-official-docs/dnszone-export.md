@@ -1,13 +1,10 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
+> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
 > Use this file to discover all available pages before exploring further.
 
-# Get dnszone export
+# Export
 
-> Scoped API key permissions (any one of):
-
-- `DnsZone.Read`
-- `DnsZone.Update`
+> Returns the model determinining if the zone is available or not
 
 
 
@@ -36,56 +33,50 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security:
-  - AccessKey: []
-tags:
-  - name: Stream Video Library
-  - name: User
-  - name: AuditLog
-  - name: Storage Zone
-  - name: Statistics
-  - name: Search
-  - name: Pull Zone
-  - name: Pricing
-  - name: Load Balancer
-  - name: DNS Zone
-  - name: DNSSEC
-  - name: Billing
-  - name: API Keys
-  - name: Affiliate
-  - name: Countries
-  - name: Purge
-  - name: Region
+security: []
 paths:
   /dnszone/{id}/export:
     get:
       tags:
         - DNS Zone
-      description: |-
-        Scoped API key permissions (any one of):
-
-        - `DnsZone.Read`
-        - `DnsZone.Update`
+      summary: Export
+      description: Returns the model determinining if the zone is available or not
       operationId: DnsZonePublic_Export
       parameters:
         - name: id
           in: path
-          required: true
+          description: ''
           schema:
             type: integer
             format: int64
-          x-position: 1
+          required: true
       responses:
         '200':
-          description: ''
+          description: Returns the model determinining if the zone is available or not
+        '400':
+          description: Failed checking the zone availability
+          x-nullable: false
           content:
-            application/octet-stream:
+            application/json:
               schema:
-                type: string
-                format: binary
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
+            application/xml:
+              schema:
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
+        '401':
+          description: The request authorization failed
+        '500':
+          description: Internal Server Error
+        '503':
+          description: The service is currently unavailable
       security:
-        - Scoped API Key: []
-        - AccessKey: []
+        - AccessKey:
+            - SubuserAPIDns
+            - SubuserAPIManage
+            - SubuserDns
+            - SubuserManage
+            - User
+            - UserApi
 components:
   securitySchemes:
     AccessKey:
@@ -93,14 +84,5 @@ components:
       description: API Access Key authorization header
       name: AccessKey
       in: header
-    Scoped API Key:
-      type: apiKey
-      description: >-
-        A scoped API key with one of the permissions listed in the endpoint
-        description.
-      name: AccessKey
-      in: header
 
 ````
-
-This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

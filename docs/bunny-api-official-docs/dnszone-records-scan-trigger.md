@@ -1,13 +1,8 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
+> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Trigger a background scan for pre-existing DNS records. Can use ZoneId for existing zones or Domain for pre-zone creation scenarios.
-
-> Scoped API key permissions (any one of):
-
-- `DnsZone.Update`
-- `DnsZone.Create`
 
 
 
@@ -36,26 +31,7 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security:
-  - AccessKey: []
-tags:
-  - name: Stream Video Library
-  - name: User
-  - name: AuditLog
-  - name: Storage Zone
-  - name: Statistics
-  - name: Search
-  - name: Pull Zone
-  - name: Pricing
-  - name: Load Balancer
-  - name: DNS Zone
-  - name: DNSSEC
-  - name: Billing
-  - name: API Keys
-  - name: Affiliate
-  - name: Countries
-  - name: Purge
-  - name: Region
+security: []
 paths:
   /dnszone/records/scan:
     post:
@@ -64,25 +40,26 @@ paths:
       summary: >-
         Trigger a background scan for pre-existing DNS records. Can use ZoneId
         for existing zones or Domain for pre-zone creation scenarios.
-      description: |-
-        Scoped API key permissions (any one of):
-
-        - `DnsZone.Update`
-        - `DnsZone.Create`
-      operationId: TriggerDnsZoneRecordScanEndpoint_TriggerScan
+      operationId: TriggerDnsZoneRecordScan_TriggerScan
+      parameters: []
       requestBody:
-        x-name: request
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/TriggerDnsZoneRecordScanRequest'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/TriggerDnsZoneRecordScanRequest'
         required: true
-        x-position: 1
       responses:
         '200':
           description: DNS record scan job triggered successfully
+          x-nullable: false
           content:
             application/json:
+              schema:
+                $ref: '#/components/schemas/DnsZoneRecordScanTriggerResponse'
+            application/xml:
               schema:
                 $ref: '#/components/schemas/DnsZoneRecordScanTriggerResponse'
         '400':
@@ -93,24 +70,18 @@ paths:
           description: The request authorization failed
         '404':
           description: The DNS Zone with the requested ID does not exist
+        '500':
+          description: Internal Server Error
+        '503':
+          description: The service is currently unavailable
       security:
-        - Scoped API Key: []
         - AccessKey:
-            - User
-            - UserApi
             - SubuserAPIDns
+            - SubuserAPIManage
             - SubuserDns
             - SubuserManage
-            - SubuserAPIManage
-            - ScopedApiKey
-        - bearer:
             - User
             - UserApi
-            - SubuserAPIDns
-            - SubuserDns
-            - SubuserManage
-            - SubuserAPIManage
-            - ScopedApiKey
 components:
   schemas:
     TriggerDnsZoneRecordScanRequest:
@@ -119,68 +90,49 @@ components:
       properties:
         ZoneId:
           type: integer
+          format: int64
+          nullable: true
           description: >-
             The ID of the DNS Zone to scan. Either ZoneId or Domain must be
             provided, but not both.
-          format: int64
-          nullable: true
         Domain:
           type: string
+          nullable: true
           description: >-
             The domain name to scan. Either ZoneId or Domain must be provided,
             but not both. Can be used even before creating the DNS zone.
-          nullable: true
     DnsZoneRecordScanTriggerResponse:
       type: object
       additionalProperties: false
       properties:
         JobId:
           type: string
-          format: guid
+          format: uuid
         Status:
-          description: |-
-            0 = Pending
-            1 = In Progress
-            2 = Completed
-            3 = Failed
+          nullable: true
           oneOf:
             - $ref: '#/components/schemas/DnsZoneScanJobStatus'
+      required:
+        - JobId
     DnsZoneScanJobStatus:
-      type: integer
-      description: |-
-        0 = Pending
-        1 = In Progress
-        2 = Completed
-        3 = Failed
+      type: string
+      enum:
+        - Pending
+        - InProgress
+        - Completed
+        - Failed
       x-enumNames:
         - Pending
         - InProgress
         - Completed
         - Failed
-      enum:
-        - 0
-        - 1
-        - 2
-        - 3
+      description: 0 = Pending<br/>1 = InProgress<br/>2 = Completed<br/>3 = Failed
+      example: Pending
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
-    Scoped API Key:
-      type: apiKey
-      description: >-
-        A scoped API key with one of the permissions listed in the endpoint
-        description.
-      name: AccessKey
-      in: header
-    bearer:
-      type: apiKey
-      description: Bearer token authorization header
-      name: Authorization
-      in: header
 
 ````
-
-This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

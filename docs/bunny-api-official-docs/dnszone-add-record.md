@@ -1,12 +1,8 @@
 > ## Documentation Index
-> Fetch the complete documentation index at: https://bunny.net/docs/llms.txt
+> Fetch the complete documentation index at: https://docs.bunny.net/llms.txt
 > Use this file to discover all available pages before exploring further.
 
 # Add DNS Record
-
-> Scoped API key permission:
-
-- `DnsZone.Update`
 
 
 
@@ -35,76 +31,68 @@ info:
 servers:
   - url: https://api.bunny.net
     description: bunny.net API Server
-security:
-  - AccessKey: []
-tags:
-  - name: Stream Video Library
-  - name: User
-  - name: AuditLog
-  - name: Storage Zone
-  - name: Statistics
-  - name: Search
-  - name: Pull Zone
-  - name: Pricing
-  - name: Load Balancer
-  - name: DNS Zone
-  - name: DNSSEC
-  - name: Billing
-  - name: API Keys
-  - name: Affiliate
-  - name: Countries
-  - name: Purge
-  - name: Region
+security: []
 paths:
   /dnszone/{zoneId}/records:
     put:
       tags:
         - DNS Zone
       summary: Add DNS Record
-      description: |-
-        Scoped API key permission:
-
-        - `DnsZone.Update`
       operationId: DnsZonePublic_AddRecord
       parameters:
         - name: zoneId
           in: path
-          required: true
           description: The DNS Zone ID to which the record will be added.
           schema:
             type: integer
             format: int64
-          x-position: 1
+          required: true
       requestBody:
-        x-name: recordModel
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AddDnsRecordModel'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/AddDnsRecordModel'
         required: true
-        x-position: 2
       responses:
         '201':
-          description: The DNS record was successfully added.
+          description: The DNS record was successfuly added.
+          x-nullable: false
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DnsRecordModel'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/DnsRecordModel'
         '400':
           description: Failed adding the DNS record. Model validation failed.
+          x-nullable: false
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiErrorData'
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
+            application/xml:
+              schema:
+                $ref: f2306f15-d639-43bc-ba70-80858292260c
         '401':
           description: The request authorization failed
         '404':
           description: The DNS Zone with the requested ID does not exist.
         '500':
           description: Internal Server Error
+        '503':
+          description: The service is currently unavailable
       security:
-        - Scoped API Key: []
-        - AccessKey: []
+        - AccessKey:
+            - SubuserAPIDns
+            - SubuserAPIManage
+            - SubuserDns
+            - SubuserManage
+            - User
+            - UserApi
 components:
   schemas:
     AddDnsRecordModel:
@@ -112,33 +100,9 @@ components:
       additionalProperties: false
       properties:
         Type:
-          description: |-
-            <details>
-            <summary>Show all 16 values</summary>
-
-            | Value | Name |
-            |---|---|
-            | `0` | A |
-            | `1` | AAAA |
-            | `2` | CNAME |
-            | `3` | TXT |
-            | `4` | MX |
-            | `5` | Redirect |
-            | `6` | Flatten |
-            | `7` | Pull Zone |
-            | `8` | SRV |
-            | `9` | CAA |
-            | `10` | PTR |
-            | `11` | Script |
-            | `12` | NS |
-            | `13` | SVCB |
-            | `14` | HTTPS |
-            | `15` | TLSA |
-
-            </details>
-          nullable: true
-          oneOf:
+          allOf:
             - $ref: '#/components/schemas/DnsRecordTypes'
+          nullable: true
         Ttl:
           type: integer
           format: int32
@@ -159,7 +123,8 @@ components:
           nullable: true
         Flags:
           type: integer
-          format: byte
+          minimum: 0
+          maximum: 255
           nullable: true
         Tag:
           type: string
@@ -180,14 +145,9 @@ components:
           type: boolean
           nullable: true
         MonitorType:
-          description: |-
-            0 = None
-            1 = Ping
-            2 = HTTP
-            3 = Monitor
-          nullable: true
-          oneOf:
+          allOf:
             - $ref: '#/components/schemas/DnsMonitoringType'
+          nullable: true
         GeolocationLatitude:
           type: number
           format: double
@@ -200,21 +160,17 @@ components:
           type: string
           nullable: true
         SmartRoutingType:
-          description: |-
-            0 = None
-            1 = Latency
-            2 = Geolocation
-          nullable: true
-          oneOf:
+          allOf:
             - $ref: '#/components/schemas/DnsSmartRoutingType'
+          nullable: true
         Disabled:
           type: boolean
           nullable: true
         EnviromentalVariables:
           type: array
-          nullable: true
           items:
             $ref: '#/components/schemas/DnsRecordEnviromentalVariableModel'
+          nullable: true
         Comment:
           type: string
           nullable: true
@@ -229,32 +185,7 @@ components:
           type: integer
           format: int64
         Type:
-          description: |-
-            <details>
-            <summary>Show all 16 values</summary>
-
-            | Value | Name |
-            |---|---|
-            | `0` | A |
-            | `1` | AAAA |
-            | `2` | CNAME |
-            | `3` | TXT |
-            | `4` | MX |
-            | `5` | Redirect |
-            | `6` | Flatten |
-            | `7` | Pull Zone |
-            | `8` | SRV |
-            | `9` | CAA |
-            | `10` | PTR |
-            | `11` | Script |
-            | `12` | NS |
-            | `13` | SVCB |
-            | `14` | HTTPS |
-            | `15` | TLSA |
-
-            </details>
-          oneOf:
-            - $ref: '#/components/schemas/DnsRecordTypes'
+          $ref: '#/components/schemas/DnsRecordTypes'
         Ttl:
           type: integer
           format: int32
@@ -275,7 +206,8 @@ components:
           format: int32
         Flags:
           type: integer
-          format: byte
+          minimum: 0
+          maximum: 255
         Tag:
           type: string
           nullable: true
@@ -296,20 +228,11 @@ components:
           oneOf:
             - $ref: '#/components/schemas/DnsRecordGeoLocationInfo'
         MonitorStatus:
-          description: |-
-            0 = Unknown
-            1 = Online
-            2 = Offline
+          nullable: true
           oneOf:
             - $ref: '#/components/schemas/DnsMonitoringStatus'
         MonitorType:
-          description: |-
-            0 = None
-            1 = Ping
-            2 = HTTP
-            3 = Monitor
-          oneOf:
-            - $ref: '#/components/schemas/DnsMonitoringType'
+          $ref: '#/components/schemas/DnsMonitoringType'
         GeolocationLatitude:
           type: number
           format: double
@@ -318,19 +241,14 @@ components:
           format: double
         EnviromentalVariables:
           type: array
-          nullable: true
           items:
             $ref: '#/components/schemas/DnsRecordEnviromentalVariableModel'
+          nullable: true
         LatencyZone:
           type: string
           nullable: true
         SmartRoutingType:
-          description: |-
-            0 = None
-            1 = Latency
-            2 = Geolocation
-          oneOf:
-            - $ref: '#/components/schemas/DnsSmartRoutingType'
+          $ref: '#/components/schemas/DnsSmartRoutingType'
         Disabled:
           type: boolean
         Comment:
@@ -338,54 +256,31 @@ components:
           nullable: true
         AutoSslIssuance:
           type: boolean
-        AccelerationStatus:
-          description: |-
-            0 = None
-            1 = Pending
-            2 = Processing
-            3 = Completed
-            4 = Failed
-          oneOf:
-            - $ref: '#/components/schemas/AcceleratedStatus'
-    ApiErrorData:
-      type: object
-      additionalProperties: false
-      properties:
-        ErrorKey:
-          type: string
-          nullable: true
-        Field:
-          type: string
-          nullable: true
-        Message:
-          type: string
-          nullable: true
+      required:
+        - Id
+        - Ttl
+        - Weight
+        - Priority
+        - Port
+        - Accelerated
+        - AcceleratedPullZoneId
+        - GeolocationLatitude
+        - GeolocationLongitude
+        - Disabled
+        - AutoSslIssuance
     DnsRecordTypes:
-      type: integer
-      description: |-
-        0 = A
-        1 = AAAA
-        2 = CNAME
-        3 = TXT
-        4 = MX
-        5 = Redirect
-        6 = Flatten
-        7 = Pull Zone
-        8 = SRV
-        9 = CAA
-        10 = PTR
-        11 = Script
-        12 = NS
-        13 = SVCB
-        14 = HTTPS
-        15 = TLSA
+      type: string
+      description: >-
+        0 = A<br/>1 = AAAA<br/>2 = CNAME<br/>3 = TXT<br/>4 = MX<br/>5 =
+        SPF<br/>6 = Flatten<br/>7 = PullZone<br/>8 = SRV<br/>9 = CAA<br/>10 =
+        PTR<br/>11 = Script<br/>12 = NS
       x-enumNames:
         - A
         - AAAA
         - CNAME
         - TXT
         - MX
-        - Redirect
+        - SPF
         - Flatten
         - PullZone
         - SRV
@@ -393,57 +288,70 @@ components:
         - PTR
         - Script
         - NS
-        - SVCB
-        - HTTPS
-        - TLSA
       enum:
-        - 0
-        - 1
-        - 2
-        - 3
-        - 4
-        - 5
-        - 6
-        - 7
-        - 8
-        - 9
-        - 10
-        - 11
-        - 12
-        - 13
-        - 14
-        - 15
+        - A
+        - AAAA
+        - CNAME
+        - TXT
+        - MX
+        - SPF
+        - Flatten
+        - PullZone
+        - SRV
+        - CAA
+        - PTR
+        - Script
+        - NS
+      x-enum-varnames:
+        - A
+        - AAAA
+        - CNAME
+        - TXT
+        - MX
+        - SPF
+        - Flatten
+        - PullZone
+        - SRV
+        - CAA
+        - PTR
+        - Script
+        - NS
+      example: A
     DnsMonitoringType:
-      type: integer
-      description: |-
-        0 = None
-        1 = Ping
-        2 = HTTP
-        3 = Monitor
+      type: string
+      description: 0 = None<br/>1 = Ping<br/>2 = Http<br/>3 = Monitor
       x-enumNames:
         - None
         - Ping
         - Http
         - Monitor
       enum:
-        - 0
-        - 1
-        - 2
-        - 3
+        - None
+        - Ping
+        - Http
+        - Monitor
+      x-enum-varnames:
+        - None
+        - Ping
+        - Http
+        - Monitor
+      example: None
     DnsSmartRoutingType:
-      type: integer
-      description: |-
-        0 = None
-        1 = Latency
-        2 = Geolocation
+      type: string
+      description: 0 = None<br/>1 = Latency<br/>2 = Geolocation
       x-enumNames:
         - None
         - Latency
         - Geolocation
       enum:
-        - 0
-        - 1
-        - 2
+        - None
+        - Latency
+        - Geolocation
+      x-enum-varnames:
+        - None
+        - Latency
+        - Geolocation
+      example: None
     DnsRecordEnviromentalVariableModel:
       type: object
       additionalProperties: false
@@ -460,24 +368,27 @@ components:
       properties:
         CountryCode:
           type: string
-          description: The ISO country code of the location
           nullable: true
+          description: The ISO country code of the location
         Country:
           type: string
-          description: The name of the country of the location
           nullable: true
+          description: The name of the country of the location
         ASN:
           type: integer
-          description: The ASN of the IP organization
           format: int64
+          description: The ASN of the IP organization
         OrganizationName:
           type: string
-          description: The mame of the organization that owns the IP
           nullable: true
+          description: The mame of the organization that owns the IP
         City:
           type: string
-          description: The name of the city of the location
           nullable: true
+          description: The name of the city of the location
+      required:
+        - ASN
+      description: Billing model contains data summary about the user's billing
     DnsRecordGeoLocationInfo:
       type: object
       additionalProperties: false
@@ -494,54 +405,30 @@ components:
         Longitude:
           type: number
           format: double
+      required:
+        - Latitude
+        - Longitude
     DnsMonitoringStatus:
-      type: integer
-      description: |-
-        0 = Unknown
-        1 = Online
-        2 = Offline
+      type: string
+      description: 0 = Unknown<br/>1 = Online<br/>2 = Offline
       x-enumNames:
         - Unknown
         - Online
         - Offline
       enum:
-        - 0
-        - 1
-        - 2
-    AcceleratedStatus:
-      type: integer
-      description: |-
-        0 = None
-        1 = Pending
-        2 = Processing
-        3 = Completed
-        4 = Failed
-      x-enumNames:
-        - None
-        - Pending
-        - Processing
-        - Completed
-        - Failed
-      enum:
-        - 0
-        - 1
-        - 2
-        - 3
-        - 4
+        - Unknown
+        - Online
+        - Offline
+      x-enum-varnames:
+        - Unknown
+        - Online
+        - Offline
+      example: Unknown
   securitySchemes:
     AccessKey:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
       in: header
-    Scoped API Key:
-      type: apiKey
-      description: >-
-        A scoped API key with one of the permissions listed in the endpoint
-        description.
-      name: AccessKey
-      in: header
 
 ````
-
-This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.
