@@ -232,8 +232,8 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 		slices.Sort(list)
 		r.Findings = append(r.Findings, fmt.Sprintf("refused in another way, %d times. %s. Calls: %s", n, text, strings.Join(slices.Compact(list), ", ")))
 	}
-	for cl, n := range ch.noAnswer {
-		if n >= giveUpAfter {
+	for _, cl := range all {
+		if n := ch.noAnswer[cl]; n >= giveUpAfter {
 			r.Findings = append(r.Findings, fmt.Sprintf("%s: skipped for the other keys, after no usable answer for %d", cl.label(), n))
 		}
 	}
