@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,7 +152,8 @@ func TestZoneList_PagesAndSearch(t *testing.T) {
 }
 
 // TestZoneList_SameItemAsGetZone: a listed zone has the same fields as in
-// GET /dnszone/{id}, and the same as in bunny.net's own list.
+// GET /dnszone/{id}, and the same as in bunny.net's own list, except for the
+// two fields of a record that a scoped token gets as null.
 func TestZoneList_SameItemAsGetZone(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newMatrixEnv(t)
@@ -166,7 +168,8 @@ func TestZoneList_SameItemAsGetZone(t *testing.T) {
 	}
 	scoped := e.listZones(t, "all types", "")
 	admin := e.listZones(t, roleAdmin, "?search=allowed.example")
-	if len(admin.raw) != 1 || !bytes.Equal(admin.raw[0], scoped.raw[0]) {
+	hidden := regexp.MustCompile(`"(LinkName|EnviromentalVariables)":("[^"]*"|\[[^\]]*\])`)
+	if len(admin.raw) != 1 || !bytes.Equal(hidden.ReplaceAll(admin.raw[0], []byte(`"$1":null`)), scoped.raw[0]) {
 		t.Errorf("list for all types %s\ndiffers from the admin's %s", scoped.raw, admin.raw)
 	}
 }

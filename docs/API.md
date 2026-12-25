@@ -349,7 +349,7 @@ The proxy implements 18 of the 19 DNS zone endpoints of bunny.net's API, at the 
 | Disable DNSSEC | DELETE | `/dnszone/{zoneID}/dnssec` | admin |
 | Issue Wildcard Certificate | POST | `/dnszone/{zoneID}/certificate/issue` | admin |
 | Get DNS Query Statistics | GET | `/dnszone/{zoneID}/statistics` | admin |
-| Trigger DNS Record Scan | POST | `/dnszone/records/scan` | admin |
+| Trigger DNS Record Scan (`ZoneId` or `Domain`, not both) | POST | `/dnszone/records/scan` | admin |
 | Get DNS Record Scan Result | GET | `/dnszone/{zoneID}/records/scan` | admin |
 
 Admin-only endpoints answer a scoped token with `403`. Opening them to scoped tokens needs a permission model beyond record permissions; see "Permission Groups" in `.claude/dev/FUTURE_ENHANCEMENTS.md`.
@@ -502,7 +502,18 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 - `Name` - Subdomain name (e.g., "www" or "_acme-challenge")
 - `Value` - Record value (IP address, domain, text, etc.)
 
-**Optional Fields:** `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`
+**Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net chooses the value of a field that you leave out. `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
+
+**Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them, whatever its value, gets `400` and nothing is changed:
+
+```json
+{
+  "error": "admin_only_field",
+  "message": "Only an admin token may set these fields: PullZoneId. Leave them out."
+}
+```
+
+**In answers**, a scoped token always gets `null` for `LinkName` and `EnviromentalVariables`, because they can show names and settings of other resources in the account.
 
 **Example Request (ACME DNS-01):**
 ```bash
@@ -528,9 +539,9 @@ See [Official Documentation](bunny-api-official-docs/dnszone-add-record.md) for 
 Update an existing DNS record, like bunny.net's endpoint of the same path.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `update_record` action. Both the record type in the request body and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record)
+**Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type of a record
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...)
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. Send every field that must keep its value: bunny.net does not document what happens to a field that you leave out.
 
 **Example Request (rotate an ACME challenge value):**
 ```bash

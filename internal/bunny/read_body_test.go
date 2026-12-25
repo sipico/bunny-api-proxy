@@ -42,7 +42,7 @@ func TestClient_BrokenBody(t *testing.T) {
 		"DisableDNSSEC":         func() error { _, err := c.DisableDNSSEC(ctx, 1); return err },
 		"IssueCertificate":      func() error { return c.IssueCertificate(ctx, 1, "a.example") },
 		"GetZoneStatistics":     func() error { _, err := c.GetZoneStatistics(ctx, 1, "", ""); return err },
-		"TriggerDNSScan":        func() error { _, err := c.TriggerDNSScan(ctx, "a.example"); return err },
+		"TriggerDNSScan":        func() error { _, err := c.TriggerDNSScan(ctx, &DNSScanRequest{Domain: new("a.example")}); return err },
 		"GetDNSScanResult":      func() error { _, err := c.GetDNSScanResult(ctx, 1); return err },
 	} {
 		err := call()

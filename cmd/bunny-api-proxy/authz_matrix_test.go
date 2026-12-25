@@ -102,7 +102,9 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		mock.AddZone(fmt.Sprintf("filler%d.example", i))
 	}
 	allowedRecs := []mockbunny.Record{
-		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300},
+		// With two fields that a scoped token never sees, see leakCheck.
+		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300, LinkName: "linked-resource",
+			EnviromentalVariables: []mockbunny.RecordVariable{{Name: new("KEY"), Value: new("secret-setting")}}},
 		{Type: aType, Name: "secret-host", Value: "192.0.2.7", TTL: 300},
 	}
 	e.allowedZone = mock.AddZoneWithRecords("allowed.example", allowedRecs)
@@ -258,7 +260,7 @@ func matrixCases() []matrixCase {
 			req: func(e *matrixEnv) (string, string, string) { return http.MethodGet, path, "" }}
 	}
 
-	return []matrixCase{
+	cases := []matrixCase{
 		// Public health endpoints.
 		public("GET /health", "/health"),
 		public("GET /ready", "/ready"),
@@ -339,12 +341,16 @@ func matrixCases() []matrixCase {
 		adminOnly("DELETE /dnszone/{zoneID}/dnssec", http.MethodDelete, func(e *matrixEnv) string { return z(e.allowedZone, "/dnssec") }, ""),
 		adminOnly("POST /dnszone/{zoneID}/certificate/issue", http.MethodPost, func(e *matrixEnv) string { return z(e.allowedZone, "/certificate/issue") }, `{"Domain":"*.allowed.example"}`),
 		adminOnly("GET /dnszone/{zoneID}/statistics", http.MethodGet, func(e *matrixEnv) string { return z(e.allowedZone, "/statistics") }, ""),
-		// The proxy only scans by domain: a zone ID gets 400.
-		{route: "POST /dnszone/records/scan", name: "admin only", local: true,
+		{route: "POST /dnszone/records/scan", name: "by zone ID",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d}`, e.allowedZone)
 			},
-			want: map[string]int{roleAdmin: allowed, roleScoped: http.StatusForbidden}},
+			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusForbidden}},
+		{route: "POST /dnszone/records/scan", name: "by zone ID and domain", local: true,
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d,"Domain":"allowed.example"}`, e.allowedZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden}},
 		{route: "POST /dnszone/records/scan", name: "by domain",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/dnszone/records/scan", `{"Domain":"allowed.example"}`
@@ -380,7 +386,31 @@ func matrixCases() []matrixCase {
 		recordCase(http.MethodDelete, "A record (a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, "", http.StatusNotFound),
+
+		// Records: update without a type in the body.
+		recordCase(http.MethodPost, "TXT record, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, `{"Value":"matrix"}`, http.StatusNoContent),
+		recordCase(http.MethodPost, "A record, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, `{"Value":"matrix"}`, http.StatusForbidden),
+		recordCase(http.MethodPost, "record of the other zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusForbidden),
+		recordCase(http.MethodPost, "other zone's record through the allowed zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusNotFound),
 	}
+
+	// Records: fields that only an admin may set. TestRecordFields_ScopedToken
+	// checks that these are all of them.
+	for _, field := range adminOnlyRecordFields {
+		body := strings.TrimSuffix(txtBody("_acme-challenge"), "}") + "," + field + "}"
+		for _, method := range []string{http.MethodPut, http.MethodPost} {
+			cases = append(cases, addCase(method, "admin only field "+field, func(e *matrixEnv) int64 { return e.allowedZone }, body, http.StatusBadRequest))
+		}
+		cases = append(cases, recordCase(http.MethodPost, "admin only field "+field,
+			func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, body, http.StatusBadRequest))
+	}
+	return cases
+}
+
+// adminOnlyRecordFields are the fields of a record that reach beyond it.
+var adminOnlyRecordFields = []string{
+	`"PullZoneId":42`, `"ScriptId":43`, `"Accelerated":true`, `"EnviromentalVariables":[{"Name":"K","Value":"V"}]`,
+	`"AutoSslIssuance":true`, `"MonitorType":1`,
 }
 
 // seesOnlyAllowedZone checks that a zone list has the allowed zone and
@@ -513,8 +543,9 @@ func TestAuthzMatrix_CoversEveryRoute(t *testing.T) {
 }
 
 // leakCheck returns what a scoped answer shows outside the scoped token's
-// grant (allowed zone, TXT records): the other zone, its domain, or a record
-// of another type. It walks any JSON shape, so it applies to every endpoint.
+// grant (allowed zone, TXT records): the other zone, its domain, a record of
+// another type, or what a record says about other resources of the account
+// (LinkName, EnviromentalVariables). It walks any JSON shape, so it applies to every endpoint.
 func leakCheck(e *matrixEnv, body []byte) []string {
 	var v any
 	if json.Unmarshal(body, &v) != nil {
@@ -539,6 +570,11 @@ func leakCheck(e *matrixEnv, body []byte) []string {
 			if typ, ok := x["Type"].(float64); ok {
 				if _, isRecord := x["Value"]; isRecord && int(typ) != txtType {
 					leaks = append(leaks, fmt.Sprintf("record %v of type %d (%v)", x["Name"], int(typ), x["Value"]))
+				}
+			}
+			for _, field := range []string{"LinkName", "EnviromentalVariables"} {
+				if x[field] != nil {
+					leaks = append(leaks, fmt.Sprintf("%s %v", field, x[field]))
 				}
 			}
 			for _, child := range x {

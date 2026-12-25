@@ -105,7 +105,7 @@ func TestRefusedKey_Answers(t *testing.T) { // not parallel: replaces the defaul
 			return nil, forbidden
 		},
 		getZoneFunc: func(context.Context, int64) (*bunny.Zone, error) { return nil, forbidden },
-		triggerDNSScanFunc: func(context.Context, string) (*bunny.DNSScanTriggerResponse, error) {
+		triggerDNSScanFunc: func(context.Context, *bunny.DNSScanRequest) (*bunny.DNSScanTriggerResponse, error) {
 			return nil, forbidden
 		},
 	}

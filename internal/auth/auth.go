@@ -163,7 +163,16 @@ var (
 type Request struct {
 	Action     Action
 	ZoneID     int64  // 0 for list_zones
-	RecordType string // Only for add_record
+	RecordType string // Only for add_record and update_record
+
+	// NoRecordType means that an update_record names no record type. A type
+	// cannot change, so the type of the existing record decides. The handler
+	// checks that one for every update, see authorizeExistingRecord.
+	NoRecordType bool
+
+	// AdminOnlyFields are the fields in the body of an add_record or
+	// update_record that a scoped token may not set.
+	AdminOnlyFields []string
 }
 
 // KeyInfo contains validated key information.
@@ -213,7 +222,7 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 
 	// add_record and update_record: also check record type
 	if req.Action == ActionAddRecord || req.Action == ActionUpdateRecord {
-		typeAllowed := false
+		typeAllowed := req.NoRecordType && len(zonePerm.RecordTypes) > 0
 		for _, t := range zonePerm.RecordTypes {
 			if t == req.RecordType {
 				typeAllowed = true

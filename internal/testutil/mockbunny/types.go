@@ -108,32 +108,38 @@ func (t *MockBunnyTime) UnmarshalJSON(b []byte) error {
 //     answer to the add still has null), for example
 //     {"CountryCode":"SE","Country":"Sweden","ASN":0,"OrganizationName":null,"City":null}.
 type Record struct {
-	ID                    int64         `json:"Id"`
-	Type                  int           `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
-	TTL                   int32         `json:"Ttl"`
-	Value                 string        `json:"Value"`
-	Name                  string        `json:"Name"`
-	Weight                int32         `json:"Weight"`
-	Priority              int32         `json:"Priority"`
-	Port                  int32         `json:"Port"`
-	Flags                 int           `json:"Flags"`
-	Tag                   string        `json:"Tag"`
-	Accelerated           bool          `json:"Accelerated"`
-	AcceleratedPullZoneID int64         `json:"AcceleratedPullZoneId"`
-	LinkName              string        `json:"LinkName"`
-	IPGeoLocationInfo     interface{}   `json:"IPGeoLocationInfo"`
-	GeolocationInfo       interface{}   `json:"GeolocationInfo"`
-	MonitorStatus         int           `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
-	MonitorType           int           `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
-	GeolocationLatitude   float64       `json:"GeolocationLatitude"`
-	GeolocationLongitude  float64       `json:"GeolocationLongitude"`
-	EnviromentalVariables []interface{} `json:"EnviromentalVariables"`
-	LatencyZone           *string       `json:"LatencyZone"`
-	SmartRoutingType      int           `json:"SmartRoutingType"` // 0 = None, 1 = Latency, 2 = Geolocation
-	Disabled              bool          `json:"Disabled"`
-	Comment               string        `json:"Comment"`
-	AutoSslIssuance       bool          `json:"AutoSslIssuance"`
-	AccelerationStatus    int           `json:"AccelerationStatus"`
+	ID                    int64            `json:"Id"`
+	Type                  int              `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
+	TTL                   int32            `json:"Ttl"`
+	Value                 string           `json:"Value"`
+	Name                  string           `json:"Name"`
+	Weight                int32            `json:"Weight"`
+	Priority              int32            `json:"Priority"`
+	Port                  int32            `json:"Port"`
+	Flags                 int              `json:"Flags"`
+	Tag                   string           `json:"Tag"`
+	Accelerated           bool             `json:"Accelerated"`
+	AcceleratedPullZoneID int64            `json:"AcceleratedPullZoneId"`
+	LinkName              string           `json:"LinkName"`
+	IPGeoLocationInfo     interface{}      `json:"IPGeoLocationInfo"`
+	GeolocationInfo       interface{}      `json:"GeolocationInfo"`
+	MonitorStatus         int              `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
+	MonitorType           int              `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
+	GeolocationLatitude   float64          `json:"GeolocationLatitude"`
+	GeolocationLongitude  float64          `json:"GeolocationLongitude"`
+	EnviromentalVariables []RecordVariable `json:"EnviromentalVariables"`
+	LatencyZone           *string          `json:"LatencyZone"`
+	SmartRoutingType      int              `json:"SmartRoutingType"` // 0 = None, 1 = Latency, 2 = Geolocation
+	Disabled              bool             `json:"Disabled"`
+	Comment               *string          `json:"Comment"`
+	AutoSslIssuance       bool             `json:"AutoSslIssuance"`
+	AccelerationStatus    int              `json:"AccelerationStatus"`
+}
+
+// RecordVariable is a setting for the edge script of a Script record.
+type RecordVariable struct {
+	Name  *string `json:"Name"`
+	Value *string `json:"Value"`
 }
 
 // Zone represents a DNS zone.

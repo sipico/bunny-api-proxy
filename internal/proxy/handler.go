@@ -60,8 +60,8 @@ type BunnyClient interface {
 	IssueCertificate(ctx context.Context, zoneID int64, domain string) error
 	// GetZoneStatistics retrieves DNS query statistics for a zone.
 	GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*bunny.ZoneStatisticsResponse, error)
-	// TriggerDNSScan triggers a background DNS record scan for a domain.
-	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanTriggerResponse, error)
+	// TriggerDNSScan triggers a background DNS record scan of a zone or a domain.
+	TriggerDNSScan(ctx context.Context, req *bunny.DNSScanRequest) (*bunny.DNSScanTriggerResponse, error)
 
 	// GetDNSScanResult retrieves the latest DNS record scan result.
 	GetDNSScanResult(ctx context.Context, zoneID int64) (*bunny.DNSScanResult, error)
@@ -249,27 +249,54 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	return false
 }
 
-// filterRecordsByPermission filters zone records based on the scoped key's permitted record types.
-// Returns the original records if no type restriction applies.
+// filterRecordsByPermission returns the records that a token may see: for an
+// admin (keyInfo nil) all of them, for a scoped token those of its record
+// types, see scopedRecord.
 func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zoneID int64) []bunny.Record {
-	if keyInfo == nil {
+	if keyInfo == nil || records == nil {
 		return records
 	}
-	permittedTypes := auth.GetPermittedRecordTypes(keyInfo, zoneID)
-	if permittedTypes == nil {
-		return records
-	}
-	typeSet := make(map[string]bool, len(permittedTypes))
-	for _, t := range permittedTypes {
-		typeSet[t] = true
-	}
+	permitted := auth.GetPermittedRecordTypes(keyInfo, zoneID)
 	filtered := make([]bunny.Record, 0, len(records))
 	for _, record := range records {
-		if typeSet[auth.MapRecordTypeToString(record.Type)] {
-			filtered = append(filtered, record)
+		if permitted == nil || slices.Contains(permitted, auth.MapRecordTypeToString(record.Type)) {
+			filtered = append(filtered, scopedRecord(record))
 		}
 	}
 	return filtered
+}
+
+// scopedRecord returns a record as a scoped token sees it. Two fields are
+// null, because they are not about the record but about another resource of
+// the account: the settings of an edge script, which may be secrets, and the
+// name of the resource the record is linked to.
+func scopedRecord(record bunny.Record) bunny.Record {
+	record.EnviromentalVariables = nil
+	record.LinkName = nil
+	return record
+}
+
+// answerRecord returns bunny.net's answer to an added or updated record as
+// the token of the request may see it.
+func answerRecord(r *http.Request, record *bunny.Record) *bunny.Record {
+	if auth.GetKeyInfo(r.Context()) == nil {
+		return record
+	}
+	return new(scopedRecord(*record))
+}
+
+// readRecordRequest reads the body of a request to add or update a record. If
+// it cannot, it answers 400 and returns nil.
+func readRecordRequest(w http.ResponseWriter, r *http.Request) *bunny.AddRecordRequest {
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		var req *bunny.AddRecordRequest
+		if req, err = bunny.ParseRecordRequest(body); err == nil {
+			return req
+		}
+	}
+	writeError(w, http.StatusBadRequest, "invalid request body")
+	return nil
 }
 
 // pageBounds returns the slice bounds of a page (from 1) in a list of total
@@ -800,30 +827,30 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// HandleTriggerScan triggers a background DNS record scan for a domain.
+// HandleTriggerScan starts a DNS record scan of a zone or a domain.
 // POST /dnszone/records/scan
 // Admin only — operational/maintenance action.
 func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Domain string `json:"Domain"`
-	}
+	var req bunny.DNSScanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-
-	if req.Domain == "" {
-		writeError(w, http.StatusBadRequest, "missing domain")
+	if req.Domain != nil && *req.Domain == "" {
+		req.Domain = nil // counts as left out
+	}
+	if (req.ZoneID == nil) == (req.Domain == nil) {
+		writeError(w, http.StatusBadRequest, "either ZoneId or Domain must be given, but not both")
 		return
 	}
 
-	result, err := h.client.TriggerDNSScan(r.Context(), req.Domain)
+	result, err := h.client.TriggerDNSScan(r.Context(), &req)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
 	}
 
-	h.logger.Info("trigger DNS scan", "domain", req.Domain)
+	h.logger.Info("trigger DNS scan", "zone_id", req.ZoneID, "domain", req.Domain)
 
 	writeJSON(w, http.StatusOK, result)
 }
@@ -950,14 +977,13 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decode request body
-	var req bunny.AddRecordRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readRecordRequest(w, r)
+	if req == nil {
 		return
 	}
 
 	// Call client to add record
-	record, err := h.client.AddRecord(r.Context(), zoneID, &req)
+	record, err := h.client.AddRecord(r.Context(), zoneID, req)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
@@ -967,7 +993,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("add record", "zone_id", zoneID, "type", req.Type, "name", req.Name)
 
 	// Return 201 Created with the record
-	writeJSON(w, http.StatusCreated, record)
+	writeJSON(w, http.StatusCreated, answerRecord(r, record))
 }
 
 // HandleUpdateRecord updates an existing DNS record in the specified zone.
@@ -997,21 +1023,20 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decode request body
-	var req bunny.AddRecordRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readRecordRequest(w, r)
+	if req == nil {
 		return
 	}
 
-	// The middleware checked the record type in the body; the record being
-	// changed must be of a permitted type too.
+	// The middleware checked the record type in the body, if there is one; the
+	// record being changed must be of a permitted type too.
 	if !h.authorizeExistingRecord(w, r, zoneID, recordID) {
 		return
 	}
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
-	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, &req)
+	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, req)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
@@ -1027,7 +1052,7 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return 200 OK with the record
-	writeJSON(w, http.StatusOK, record)
+	writeJSON(w, http.StatusOK, answerRecord(r, record))
 }
 
 // HandleDeleteRecord removes a DNS record from the specified zone.

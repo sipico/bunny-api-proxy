@@ -187,6 +187,13 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			return
 		}
 
+		// Refused, not dropped: a client must not believe that it set them.
+		if len(req.AdminOnlyFields) > 0 {
+			writeJSONErrorWithCode(w, http.StatusBadRequest, "admin_only_field",
+				"Only an admin token may set these fields: "+strings.Join(req.AdminOnlyFields, ", ")+". Leave them out.")
+			return
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
