@@ -109,6 +109,10 @@ func TestUpstreamKey_NotAllowed(t *testing.T) {
 		t.Run(fmt.Sprintf("%s/%s/zone", c.route, c.name), func(t *testing.T) {
 			key := upstreamKey(allDNSPermissions...)
 			key.ZoneIDs = []int64{999999}
+			if c.name == "by domain" { // a scan by domain names no zone: bunny.net accepts it
+				checkCase(t, newMatrixEnvWithKey(t, key), c, roleAdmin)
+				return
+			}
 			checkUpstreamRefused(t, c, key)
 		})
 	}
