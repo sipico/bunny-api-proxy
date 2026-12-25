@@ -150,7 +150,13 @@ func TestUpstreamSwitchingProtocols(t *testing.T) {
 // complete. A larger one gives 502, never a part of it, at any log level, and
 // the proxy stops reading it.
 func TestUpstreamAnswerSize(t *testing.T) {
-	const limit = bunny.MaxResponseSize
+	const (
+		limit = bunny.MaxResponseSize
+		chunk = 1 << 20
+		// What the upstream can write after the limit: the rest of the chunk,
+		// and what Go still reads when it closes the body (at most 256 KiB).
+		margin = 2 * chunk
+	)
 	for _, tc := range []struct {
 		name, method, path string
 		status, size       int
@@ -166,11 +172,24 @@ func TestUpstreamAnswerSize(t *testing.T) {
 				logs := captureStdout(t)
 				synctest.Test(t, func(t *testing.T) {
 					answer := strings.Repeat("a", tc.size)
-					written := make(chan error, 1)
+					written := make(chan int, 1)
 					p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
 						w.WriteHeader(tc.status)
-						_, err := io.WriteString(w, answer)
-						written <- err
+						n := 0
+						for n < len(answer) {
+							m, err := io.WriteString(w, answer[n:min(n+chunk, len(answer))])
+							n += m
+							if err != nil {
+								break
+							}
+							// The connection buffers without limit, so a write
+							// shows nothing about the reader. The fake clock
+							// moves only when nobody can do anything more:
+							// the proxy has then read this chunk, or closed.
+							_ = http.NewResponseController(w).Flush()
+							time.Sleep(time.Millisecond)
+						}
+						written <- n
 					})
 					status, body, err := p.do(t, p.admin, tc.method, tc.path, recordBody)
 					if tc.size == limit {
@@ -182,8 +201,8 @@ func TestUpstreamAnswerSize(t *testing.T) {
 					if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, "aaaa") {
 						t.Errorf("answer %d %.300s (error %v), want 502 with the reason, the hint, and nothing of the large answer", status, body, err)
 					}
-					if tc.size > limit+1 && <-written == nil {
-						t.Error("the proxy read the whole answer, want it to stop at the limit")
+					if n := <-written; n > limit+margin {
+						t.Errorf("bunny.net could write %d bytes, want the proxy to stop reading at %d", n, limit)
 					}
 					log := logs()
 					if want := fmt.Sprintf(`"msg":"answer from bunny.net is too large","status":%d,"limit_bytes":33554432`, tc.status); !strings.Contains(log, want) {
