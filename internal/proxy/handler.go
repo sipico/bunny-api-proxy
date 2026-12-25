@@ -331,15 +331,6 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 	}, nil
 }
 
-// isKeyRefusal reports bunny.net's own refusal of a scoped API key: it lacks
-// the permission or the zone. A 403 without this error key comes from
-// something else, such as a gateway, and says nothing about the zone.
-func isKeyRefusal(err error) bool {
-	var apiErr *bunny.APIError
-	return errors.Is(err, bunny.ErrForbidden) && errors.As(err, &apiErr) &&
-		strings.EqualFold(apiErr.ErrorKey, "scopedApiKey.forbidden")
-}
-
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
 // bunny.net key may not use. If no zone could be read and the key was refused
@@ -389,7 +380,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					zones[i] = zone
 					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case isKeyRefusal(err):
+				case bunny.IsKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })

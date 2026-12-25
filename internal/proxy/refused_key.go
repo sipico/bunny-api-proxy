@@ -86,7 +86,7 @@ func handleRefusedKey(w http.ResponseWriter, r *http.Request, err error) {
 	} else if errors.As(err, &refused) {
 		attrs = append(attrs, "zone_ids", refused.zoneIDs)
 	}
-	keyNamed := isKeyRefusal(err)
+	keyNamed := bunny.IsKeyRefusal(err)
 	msg := "bunny.net refused a request, without naming the proxy's API key as the cause"
 	if keyNamed {
 		msg = "bunny.net refused the proxy's API key"

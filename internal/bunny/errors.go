@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // APIError represents a structured error from the bunny.net API.
@@ -70,3 +71,12 @@ var (
 	// address. The error itself is an *APIError with bunny.net's own text.
 	ErrForbidden = errors.New("bunny: forbidden (the API key is not allowed to do this)")
 )
+
+// IsKeyRefusal reports bunny.net's own refusal of a scoped API key: it lacks
+// the permission or the zone. A 403 without this error key comes from
+// something else, such as a gateway, and says nothing about the zone.
+func IsKeyRefusal(err error) bool {
+	var apiErr *APIError
+	return errors.Is(err, ErrForbidden) && errors.As(err, &apiErr) &&
+		strings.EqualFold(apiErr.ErrorKey, "scopedApiKey.forbidden")
+}

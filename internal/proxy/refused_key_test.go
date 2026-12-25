@@ -158,14 +158,18 @@ func TestRefusedKey_OtherCause(t *testing.T) { // not parallel: replaces the def
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	defer slog.SetDefault(old)
-	for _, admin := range []bool{true, false} {
+	for admin, want := range map[bool]string{
+		true: "bunny.net refused this request (HTTP 403), but did not say that the proxy's key is the cause. " +
+			"The key may not be allowed from the proxy's IP address, or something between the proxy and bunny.net refused the request. See the proxy's log.",
+		false: keyNotAllowed + "Your own token is not the problem; ask the administrator of the proxy.",
+	} {
 		logs.Reset()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/dnszone", nil)
 		handleBunnyError(w, r.WithContext(auth.WithAdmin(r.Context(), admin)), &bunny.APIError{StatusCode: http.StatusForbidden})
-		blamesKey := strings.Contains(w.Body.String(), "key is not allowed")
-		if w.Code != http.StatusBadGateway || blamesKey == admin || strings.Contains(w.Body.String(), "HTTP 403") != admin || strings.Contains(w.Body.String(), "DnsZone.") {
-			t.Errorf("admin %v: %d %s", admin, w.Code, w.Body)
+		var answer struct{ Error string }
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != http.StatusBadGateway || answer.Error != want {
+			t.Errorf("admin %v: %d %s, want 502 %q", admin, w.Code, w.Body, want)
 		}
 		if !strings.Contains(logs.String(), "without naming the proxy's API key") || strings.Contains(logs.String(), "needs_any_of") {
 			t.Errorf("admin %v: log %s", admin, logs.String())
