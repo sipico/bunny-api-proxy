@@ -323,7 +323,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 
 1. **Which key to use**
 
-   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Give the key these permissions, always for **all** DNS zones:
+   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Give the key these permissions:
 
    | Use | Permissions |
    |---|---|
@@ -333,7 +333,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    These permissions are checked against the real bunny.net API: the end-to-end tests run with a DNS-only key, and a weekly check tries every combination.
 
    - Add no other products, and do not choose "Grant all permissions and resources".
-   - **Selected zones:** do not limit the key to selected zones. bunny.net then refuses to list zones, so `GET /dnszone` fails for every token, and the certbot hook uses it to find the zone. Limit the zones in the proxy's scoped tokens instead.
+   - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list zones, so for admin tokens `GET /dnszone` gives `502` (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
    - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
    - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used, with bunny.net's reason in the log.

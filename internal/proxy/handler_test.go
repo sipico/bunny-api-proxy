@@ -1398,11 +1398,7 @@ func TestHandleListZones_FiltersToPermittedZones(t *testing.T) {
 		TotalItems: 3,
 	}
 
-	client := &mockBunnyClient{
-		listZonesFunc: func(ctx context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			return zones, nil
-		},
-	}
+	client := clientWithZones(t, zones.Items...)
 
 	// Key with permission for zones 1 and 2 only
 	keyInfo := &auth.KeyInfo{
@@ -1511,11 +1507,7 @@ func TestHandleListZones_EmptyAfterFilter(t *testing.T) {
 		TotalItems: 2,
 	}
 
-	client := &mockBunnyClient{
-		listZonesFunc: func(ctx context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			return zones, nil
-		},
-	}
+	client := clientWithZones(t, zones.Items...)
 
 	// Key with permission for zone 999 (doesn't exist in response)
 	keyInfo := &auth.KeyInfo{
@@ -2821,7 +2813,7 @@ func TestHandleListZones_FiltersRecordsForScopedTokens(t *testing.T) {
 	client := &mockBunnyClient{listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
 		return list(), nil
 	}}
-	h := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(clientWithZones(t, list().Items...), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	w := httptest.NewRecorder()
 	h.HandleListZones(w, scopedTXTRequest(http.MethodGet, "/dnszone", nil, nil))
@@ -2833,6 +2825,7 @@ func TestHandleListZones_FiltersRecordsForScopedTokens(t *testing.T) {
 		t.Errorf("scoped token sees %+v, want zone 1 with only the TXT record", scoped.Items)
 	}
 
+	h = NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 	r = r.WithContext(auth.WithAdmin(auth.WithToken(r.Context(), &storage.Token{ID: 1, IsAdmin: true}), true))
 	w = httptest.NewRecorder()

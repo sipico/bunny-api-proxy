@@ -58,10 +58,16 @@ var allRoles = []string{roleAdmin, roleScoped, roleExpired, roleNoKey, roleInval
 // (< 500). Used for admin calls whose exact status depends on the request.
 const allowed = -1
 
-// matrixEnv is one fresh proxy with two zones and the tokens of every role.
+// fillerZones zones come before the two zones of the matrix, so that both are
+// beyond the first page of bunny.net's list with its smallest page size (5).
+const fillerZones = 6
+
+// matrixEnv is one fresh proxy with two zones (and the filler zones) and the
+// tokens of every role.
 type matrixEnv struct {
 	handler http.Handler
 	mock    *mockbunny.Server
+	store   storage.Storage
 
 	allowedZone, otherZone int64
 	txtRecord, aRecord     int64 // in the allowed zone
@@ -91,6 +97,9 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	}
 
 	e := &matrixEnv{mock: mock, otherZoneDomain: "other.example", tokens: map[string]string{}}
+	for i := range fillerZones {
+		mock.AddZone(fmt.Sprintf("filler%d.example", i))
+	}
 	allowedRecs := []mockbunny.Record{
 		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300},
 		{Type: aType, Name: "secret-host", Value: "192.0.2.7", TTL: 300},
@@ -117,7 +126,7 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		t.Fatalf("initializeComponents: %v", err)
 	}
 	t.Cleanup(func() { _ = c.store.Close() })
-	e.handler = c.mainRouter
+	e.handler, e.store = c.mainRouter, c.store
 
 	admin := e.createToken(t, upstreamKey, `{"name":"matrix-admin","is_admin":true}`)
 	e.tokens[roleAdmin] = admin.Token
@@ -220,6 +229,8 @@ type matrixCase struct {
 	want   map[string]int
 	// check runs on the admin's answer when set (e.g. sees every zone).
 	adminCheck func(t *testing.T, e *matrixEnv, body []byte)
+	// scopedCheck runs on a 2xx answer to the scoped token, after leakCheck.
+	scopedCheck func(t *testing.T, e *matrixEnv, body []byte)
 }
 
 func txtBody(name string) string {
@@ -296,7 +307,15 @@ func matrixCases() []matrixCase {
 						t.Errorf("admin does not see zone %d in GET /dnszone: %s", id, body)
 					}
 				}
-			}},
+			}, scopedCheck: seesOnlyAllowedZone},
+		{route: "GET /dnszone", name: "more zones than one page",
+			req:  get(func(e *matrixEnv) string { return "/dnszone?perPage=5" }),
+			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusOK},
+			adminCheck: func(t *testing.T, _ *matrixEnv, body []byte) {
+				if l := parseZoneList(t, body); len(l.Items) != 5 || l.TotalItems != fillerZones+2 || !l.HasMoreItems {
+					t.Errorf("admin should get bunny.net's own first page: %s", body)
+				}
+			}, scopedCheck: seesOnlyAllowedZone},
 		adminOnly("POST /dnszone", http.MethodPost, func(e *matrixEnv) string { return "/dnszone" }, `{"Domain":"new.example"}`),
 		{route: "GET /dnszone/{zoneID}", name: "allowed zone",
 			req:  get(func(e *matrixEnv) string { return z(e.allowedZone, "") }),
@@ -359,6 +378,16 @@ func matrixCases() []matrixCase {
 		recordCase(http.MethodDelete, "A record (a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, "", http.StatusNotFound),
+	}
+}
+
+// seesOnlyAllowedZone checks that a zone list has the allowed zone and
+// nothing else, and does not count the other zones either.
+func seesOnlyAllowedZone(t *testing.T, e *matrixEnv, body []byte) {
+	t.Helper()
+	l := parseZoneList(t, body)
+	if len(l.Items) != 1 || l.Items[0].ID != e.allowedZone || l.TotalItems != 1 || l.HasMoreItems {
+		t.Errorf("scoped token should see and count only zone %d: %s", e.allowedZone, body)
 	}
 }
 
@@ -431,6 +460,9 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 	if role == roleAdmin && c.adminCheck != nil && status < 300 {
 		c.adminCheck(t, e, resp)
 	}
+	if role == roleScoped && c.scopedCheck != nil && status < 300 {
+		c.scopedCheck(t, e, resp)
+	}
 	return status
 }
 
@@ -488,7 +520,7 @@ func leakCheck(e *matrixEnv, body []byte) []string {
 	walk = func(n any) {
 		switch x := n.(type) {
 		case map[string]any:
-			if d, ok := x["Domain"].(string); ok && d == e.otherZoneDomain {
+			if d, ok := x["Domain"].(string); ok && (d == e.otherZoneDomain || strings.HasPrefix(d, "filler")) {
 				leaks = append(leaks, "zone "+d)
 			}
 			if id, ok := x["Id"].(float64); ok {

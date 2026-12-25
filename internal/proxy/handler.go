@@ -11,7 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
@@ -257,7 +262,135 @@ func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zo
 	return filtered
 }
 
-// HandleListZones lists all DNS zones with optional filtering.
+// pageBounds returns the slice bounds of a page (from 1) in a list of total
+// items. A page past the end is empty. It compares before it multiplies,
+// because (page-1)*perPage overflows for very large page numbers.
+func pageBounds(page, perPage, total int) (from, to int) {
+	from = total
+	if page-1 <= total/perPage {
+		from = min((page-1)*perPage, total)
+	}
+	return from, min(from+perPage, total)
+}
+
+const (
+	// zonesMaxPerPage is bunny.net's default and maximum for GET /dnszone.
+	zonesMaxPerPage = 1000
+	// zonesAtOnce is how many zones one request reads at the same time.
+	zonesAtOnce = 5
+)
+
+// listNamedZones answers GET /dnszone for a token limited to named zones. It
+// reads those zones by ID, because bunny.net's list has pages, and a
+// bunny.net key limited to selected zones may not list at all. Search, order
+// and paging work like at bunny.net, but only over the zones and record types
+// the token may see.
+func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
+	ids := auth.GetPermittedZoneIDs(keyInfo)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	fetched, err := h.fetchZones(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	search := strings.ToLower(opts.Search)
+	zones := []bunny.Zone{} // Items is always a list, never null
+	for i, zone := range fetched {
+		if zone != nil && strings.Contains(strings.ToLower(zone.Domain), search) {
+			zone.Records = filterRecordsByPermission(zone.Records, keyInfo, ids[i])
+			zones = append(zones, *zone)
+		}
+	}
+
+	// Values below 1 count as not given, as for the other tokens.
+	page, perPage := max(opts.Page, 1), zonesMaxPerPage
+	if opts.PerPage > 0 {
+		perPage = min(opts.PerPage, zonesMaxPerPage)
+	}
+	from, to := pageBounds(page, perPage, len(zones))
+	return &bunny.ListZonesResponse{
+		CurrentPage:  page,
+		TotalItems:   len(zones),
+		HasMoreItems: to < len(zones),
+		Items:        zones[from:to],
+	}, nil
+}
+
+// fetchZones reads zones by ID, a few at a time. The result has one entry per
+// ID: nil for a zone that is deleted at bunny.net, or that the proxy's
+// bunny.net key may not use. If the key may use none of the zones, or a zone
+// cannot be read for any other reason, it returns an error, so that an
+// incomplete list never looks complete. The first such error stops the rest.
+// All its goroutines have ended when it returns.
+func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	var (
+		wg      sync.WaitGroup
+		next    atomic.Int64
+		zones   = make([]*bunny.Zone, len(ids))
+		refused = make([]error, len(ids))
+
+		failOnce, panicOnce sync.Once
+		failure             error // the first; later ones may come from stop
+		panicked            any
+	)
+	for range min(zonesAtOnce, len(ids)) {
+		wg.Go(func() {
+			// A panic in a goroutine would end the whole proxy: hand it to
+			// the goroutine of the request, where the middleware handles it.
+			defer func() {
+				if value := recover(); value != nil {
+					h.logger.Error("Panic while reading a zone", "stack", string(debug.Stack()))
+					panicOnce.Do(func() { panicked = value })
+					stop()
+				}
+			}()
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(ids) {
+					return
+				}
+				zone, err := h.client.GetZone(ctx, ids[i])
+				switch {
+				case err == nil:
+					zones[i] = zone
+				case errors.Is(err, bunny.ErrNotFound):
+				case errors.Is(err, bunny.ErrForbidden):
+					refused[i] = err
+				default:
+					failOnce.Do(func() { failure = err })
+					stop()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	if failure != nil {
+		return nil, failure
+	}
+	if err := ctx.Err(); err != nil { // the request ended between two zones
+		return nil, err
+	}
+
+	if len(ids) > 0 && !slices.Contains(refused, nil) {
+		return nil, refused[0]
+	}
+	for i, err := range refused {
+		if err != nil {
+			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+		}
+	}
+	return zones, nil
+}
+
+// HandleListZones lists the DNS zones the token may see, with optional
+// filtering. Admins and tokens for all zones get bunny.net's own list.
 func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	opts := &bunny.ListZonesOptions{}
 
@@ -284,36 +417,23 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 		opts.Search = search
 	}
 
-	// Call client to list zones
-	result, err := h.client.ListZones(r.Context(), opts)
+	keyInfo := auth.GetKeyInfo(r.Context())
+	var result *bunny.ListZonesResponse
+	var err error
+	if keyInfo != nil && !auth.HasAllZonesPermission(keyInfo) {
+		result, err = h.listNamedZones(r.Context(), keyInfo, opts)
+	} else {
+		result, err = h.client.ListZones(r.Context(), opts)
+	}
 	if err != nil {
 		handleBunnyError(w, err)
 		return
 	}
 
-	// Filter zones by permission if scoped key
-	keyInfo := auth.GetKeyInfo(r.Context())
-	if keyInfo != nil && !auth.HasAllZonesPermission(keyInfo) {
-		permittedIDs := auth.GetPermittedZoneIDs(keyInfo)
-		idSet := make(map[int64]bool)
-		for _, id := range permittedIDs {
-			idSet[id] = true
-		}
-
-		filtered := make([]bunny.Zone, 0)
-		for _, zone := range result.Items {
-			if idSet[zone.ID] {
-				filtered = append(filtered, zone)
-			}
-		}
-		result.Items = filtered
-		result.TotalItems = len(filtered)
-		result.HasMoreItems = false
-	}
-
-	// Zones in the list carry their records: show a scoped token only the
-	// record types it may see, as GET /dnszone/{id} and the record list do.
-	if keyInfo != nil {
+	// Zones in the list carry their records: show a token for all zones only
+	// the record types it may see, as GET /dnszone/{id} and the record list
+	// do. (listNamedZones has already done this for its zones.)
+	if auth.HasAllZonesPermission(keyInfo) {
 		for i := range result.Items {
 			result.Items[i].Records = filterRecordsByPermission(result.Items[i].Records, keyInfo, result.Items[i].ID)
 		}
@@ -778,12 +898,7 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		visible = []bunny.Record{} // Items is always a list, never null
 	}
 
-	// (page-1)*perPage overflows for very large page numbers, so compare first.
-	from := len(visible)
-	if page-1 <= len(visible)/perPage {
-		from = min((page-1)*perPage, len(visible))
-	}
-	to := min(from+perPage, len(visible))
+	from, to := pageBounds(page, perPage, len(visible))
 	h.logger.Info("list records", "zone_id", zoneID, "visible", len(visible), "page", page)
 	writeJSON(w, http.StatusOK, bunny.ListRecordsResponse{
 		CurrentPage:  page,

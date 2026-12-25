@@ -1,0 +1,143 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
+)
+
+// clientWithZones is a bunny.net that has these zones. It may not be asked
+// for its list: a token for named zones must work without it.
+func clientWithZones(t *testing.T, zones ...bunny.Zone) *mockBunnyClient {
+	return &mockBunnyClient{
+		getZoneFunc: func(_ context.Context, id int64) (*bunny.Zone, error) {
+			for _, z := range zones {
+				if z.ID == id {
+					return &z, nil
+				}
+			}
+			return nil, bunny.ErrNotFound
+		},
+		listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
+			t.Error("bunny.net's zone list was requested")
+			return nil, errors.New("not allowed")
+		},
+	}
+}
+
+// listZonesAs runs HandleListZones for a token with permissions for the
+// given zones (0 = all zones), all without a limit of record types.
+func listZonesAs(client BunnyClient, log io.Writer, zoneIDs ...int64) *httptest.ResponseRecorder {
+	keyInfo := &auth.KeyInfo{KeyID: 1}
+	for _, id := range zoneIDs {
+		keyInfo.Permissions = append(keyInfo.Permissions, &storage.Permission{ZoneID: id})
+	}
+	w := httptest.NewRecorder()
+	NewHandler(client, slog.New(slog.NewTextHandler(log, nil))).
+		HandleListZones(w, newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo))
+	return w
+}
+
+// TestHandleListZones_AllZonesAndNamedZone: a permission for all zones makes
+// the list bunny.net's own, also next to a permission for a named zone. In
+// that zone the record types of the named permission count, in the others
+// those of the permission for all zones, whatever their order.
+func TestHandleListZones_AllZonesAndNamedZone(t *testing.T) {
+	t.Parallel()
+	all := &storage.Permission{ZoneID: 0, RecordTypes: []string{"A"}}
+	named := &storage.Permission{ZoneID: 1, RecordTypes: []string{"TXT"}}
+	for _, perms := range [][]*storage.Permission{{all, named}, {named, all}} {
+		client := &mockBunnyClient{listZonesFunc: func(_ context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
+			if *opts != (bunny.ListZonesOptions{Page: 2, PerPage: 5, Search: "x"}) {
+				t.Errorf("bunny.net was asked for %+v", *opts)
+			}
+			second := zoneWithTXTAndA()
+			second.ID = 2
+			return &bunny.ListZonesResponse{CurrentPage: 2, TotalItems: 99, HasMoreItems: true, Items: []bunny.Zone{*zoneWithTXTAndA(), *second}}, nil
+		}}
+		w := httptest.NewRecorder()
+		NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).HandleListZones(w,
+			newTestRequestWithKeyInfo("/dnszone?page=2&perPage=5&search=x", map[string]string{}, &auth.KeyInfo{KeyID: 1, Permissions: perms}))
+		var got bunny.ListZonesResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 2 || got.TotalItems != 99 || got.CurrentPage != 2 || !got.HasMoreItems {
+			t.Fatalf("want bunny.net's page 2 of 99 zones, got %s (%v)", w.Body, err)
+		}
+		for i, want := range []int{3, 0} {
+			if recs := got.Items[i].Records; len(recs) != 1 || recs[0].Type != want {
+				t.Errorf("zone %d shows %+v, want one record of type %d", got.Items[i].ID, recs, want)
+			}
+		}
+	}
+}
+
+// TestHandleListZones_RefusedZone: zones that the proxy's bunny.net key may
+// not use are left out with one warning each; if they are all of the token's
+// zones, the answer is 502.
+func TestHandleListZones_RefusedZone(t *testing.T) {
+	t.Parallel()
+	client := clientWithZones(t, bunny.Zone{ID: 1, Domain: "one.example"})
+	known := client.getZoneFunc
+	client.getZoneFunc = func(ctx context.Context, id int64) (*bunny.Zone, error) {
+		if id >= 700 {
+			return nil, &bunny.APIError{StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden", Message: "text of bunny.net"}
+		}
+		return known(ctx, id)
+	}
+
+	var log bytes.Buffer
+	w := listZonesAs(client, &log, 701, 1, 702)
+	var got bunny.ListZonesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Items) != 1 || got.TotalItems != 1 {
+		t.Errorf("answer %d %s, want zone 1 only", w.Code, w.Body)
+	}
+	for _, id := range []int{701, 702} {
+		if n := strings.Count(log.String(), fmt.Sprintf("zone_id=%d", id)); n != 1 {
+			t.Errorf("zone %d is in %d log entries, want 1:\n%s", id, n, log.String())
+		}
+	}
+	if n := strings.Count(log.String(), "level=WARN"); n != 2 {
+		t.Errorf("%d warnings, want 2:\n%s", n, log.String())
+	}
+
+	w = listZonesAs(client, io.Discard, 701, 702)
+	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "text of bunny.net") {
+		t.Errorf("all zones refused: %d %s, want 502 without bunny.net's text", w.Code, w.Body)
+	}
+}
+
+// TestHandleListZones_Panic: a panic while a zone is read reaches the
+// goroutine of the request, where the middleware logs it and answers 500. In
+// any other goroutine it would end the whole proxy.
+func TestHandleListZones_Panic(t *testing.T) {
+	t.Parallel()
+	client := &mockBunnyClient{getZoneFunc: func(ctx context.Context, id int64) (*bunny.Zone, error) {
+		if id == 3 {
+			panic("boom")
+		}
+		<-ctx.Done() // the other reads must be stopped
+		return nil, ctx.Err()
+	}}
+	var log bytes.Buffer
+	defer func() {
+		if value := recover(); value != "boom" {
+			t.Errorf("recovered %v, want the panic of the zone", value)
+		}
+		if !strings.Contains(log.String(), "TestHandleListZones_Panic") {
+			t.Errorf("the log should show where it happened:\n%s", log.String())
+		}
+	}()
+	listZonesAs(client, &log, 1, 2, 3)
+	t.Error("no panic")
+}
