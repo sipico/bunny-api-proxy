@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 const (
@@ -14,13 +16,15 @@ const (
 	scopedKeyPrefix = "bnyscpd_"
 	// zonesMinPerPage is the smallest page bunny.net's GET /dnszone allows.
 	zonesMinPerPage = 5
+	// maxCheckedZones is how many zones the check reads at most.
+	maxCheckedZones = 20
 )
 
-// checkBunnyKey tries the proxy's bunny.net key with one harmless read and
-// logs the result, so that a wrong, expired or too narrow key is noticed at
-// startup. A key cannot look up its own permissions. When ctx ends (shutdown)
-// it returns without logging.
-func checkBunnyKey(ctx context.Context, client *bunny.Client, key string, logger *slog.Logger) {
+// checkBunnyKey tries the proxy's bunny.net key with harmless reads and logs
+// the result in one line, so that a wrong, expired or too narrow key is
+// noticed at startup. A key cannot look up its own permissions. When ctx ends
+// (shutdown) it returns without logging.
+func checkBunnyKey(ctx context.Context, client *bunny.Client, store storage.Storage, key string, logger *slog.Logger) {
 	keyType := "account"
 	if strings.HasPrefix(key, scopedKeyPrefix) {
 		keyType = "scoped"
@@ -38,9 +42,82 @@ func checkBunnyKey(ctx context.Context, client *bunny.Client, key string, logger
 	case errors.Is(err, bunny.ErrUnauthorized):
 		logger.Error("bunny.net key is invalid, expired or deleted")
 	case errors.Is(err, bunny.ErrForbidden):
-		logger.Warn("bunny.net key cannot list all zones: it lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, " +
-			"or may not be used from this IP address. Requests for its own zones by ID may still work")
+		checkTokenZones(ctx, client, store, logger)
 	default:
 		logger.Warn("could not check the bunny.net key", "error", err)
 	}
+}
+
+// checkTokenZones is for a key that may not list zones. It reads the zones of
+// the proxy's tokens by ID, one after another, and logs which ones the key
+// may read. It never tries a change, so the log does not promise that changes
+// work.
+func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.Storage, logger *slog.Logger) {
+	zones, err := tokenZones(ctx, store)
+	checked := min(len(zones), maxCheckedZones)
+	ok, refused, notFound := []int64{}, []int64{}, []int64{}
+	for i, id := range zones[:checked] {
+		_, zoneErr := client.GetZone(ctx, id)
+		switch {
+		case zoneErr == nil:
+			ok = append(ok, id)
+		case errors.Is(zoneErr, bunny.ErrForbidden):
+			refused = append(refused, id)
+		case errors.Is(zoneErr, bunny.ErrNotFound):
+			notFound = append(notFound, id)
+		default:
+			// bunny.net does not answer normally: do not try the other zones.
+			err = zoneErr
+			checked = i
+		}
+		if err != nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	msg := "bunny.net key is limited: it cannot list all zones."
+	if len(ok) == 0 {
+		msg += " It lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, or may not be used from this IP address."
+	} else {
+		msg += " It can read zones_ok; whether it can also change them was not checked."
+	}
+	if len(refused) > 0 {
+		msg += " Tokens for zones_refused do not work with this key."
+	}
+	if len(notFound) > 0 {
+		msg += " Tokens for zones_not_found do not work: bunny.net has no such zones."
+	}
+	attrs := []any{"zones_ok", ok, "zones_refused", refused, "zones_not_found", notFound}
+	if n := len(zones) - checked; n > 0 {
+		attrs = append(attrs, "zones_not_checked", n)
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	logger.Warn(msg, attrs...)
+}
+
+// tokenZones returns the IDs of all zones named in a token, sorted.
+func tokenZones(ctx context.Context, store storage.Storage) ([]int64, error) {
+	tokens, err := store.ListTokens(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for _, token := range tokens {
+		perms, err := store.GetPermissionsForToken(ctx, token.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range perms {
+			if p.ZoneID > 0 { // 0 stood for all zones in old versions
+				ids = append(ids, p.ZoneID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }

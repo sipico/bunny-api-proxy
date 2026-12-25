@@ -30,12 +30,20 @@ Use the proxy when a client should get less than bunny.net's keys can express:
 
 ### Which bunny.net key to give the proxy
 
-The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only these permissions is safer. Give it access to **all** DNS zones:
+The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only the permissions you need is safer:
 
-| Use | Permissions |
-|---|---|
-| Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
-| All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+- **ACME and other record changes:** `DnsZone.Update`. It includes reading; adding `DnsZone.Read` does nothing extra, but is harmless.
+- **Reading only:** `DnsZone.Read`.
+- **All admin endpoints:** `DnsZone.Update`, `DnsZone.Create`, `DnsZone.Delete` and `DnsZone.Statistics`.
+
+Limit the key to the zones of your tokens. Choose **all** DNS zones only if admins list or create zones through the proxy. A zone that you make later is not covered by a key limited to selected zones.
+
+| bunny.net key | Admin tokens can | Scoped tokens can |
+|---|---|---|
+| `DnsZone.Update` | Do everything except create zones, delete zones and read statistics | Do everything they were granted |
+| `DnsZone.Read` only | Only read, without statistics | Only read |
+| plus `DnsZone.Create`, `DnsZone.Delete` or `DnsZone.Statistics` | Also create zones, delete zones or read statistics | No difference |
+| Limited to selected zones | Use those zones by ID, and scan their domains. Not list or create zones, or check the availability of a domain | Do everything they were granted in those zones, also list them |
 
 See [docs/SECURITY.md](docs/SECURITY.md#bunnynet-master-api-key-management) for expiry, IP allow-list and how to replace the key.
 

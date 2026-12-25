@@ -215,6 +215,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 7. Create admin handler and router
 	adminHandler := admin.NewHandler(store, logLevel, logger)
 	adminHandler.SetBootstrapService(bootstrapService)
+	adminHandler.SetZoneGetter(bunnyClient)
 	// Warn about permissions with record types bunny.net no longer has (e.g. "SPF")
 	adminHandler.LogDeprecatedPermissions(context.Background())
 	adminRouter := adminHandler.NewRouter()
@@ -398,7 +399,7 @@ func run() error {
 	checkCtx, stopCheck := context.WithCancel(context.Background())
 	defer stopCheck()
 	mainServer.RegisterOnShutdown(stopCheck)
-	go checkBunnyKey(checkCtx, components.bunnyClient, cfg.BunnyAPIKey, components.logger)
+	go checkBunnyKey(checkCtx, components.bunnyClient, components.store, cfg.BunnyAPIKey, components.logger)
 
 	// Start main server and handle graceful shutdown for both
 	return startServersAndWaitForShutdown(components.logger, mainServer, metricsServer, metricsErrors)

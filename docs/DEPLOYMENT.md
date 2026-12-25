@@ -59,7 +59,7 @@ Before deployment, you'll need:
 
 1. **bunny.net API Key** (called the master key in this guide)
    - Used for every request to bunny.net, and once to create the first admin token
-   - Recommended: a scoped bunny.net key with only `DnsZone` permissions, for all DNS zones. See [which key to use](SECURITY.md#bunnynet-master-api-key-management). The account key works too, but gives access to your whole bunny.net account
+   - Recommended: a scoped bunny.net key with only the `DnsZone` permissions and zones you need. See [which key to use](SECURITY.md#bunnynet-master-api-key-management). The account key works too, but gives access to your whole bunny.net account
 
 ## Quick Start (Docker)
 
@@ -1114,7 +1114,7 @@ docker logs bunny-api-proxy
 |-------|----------|
 | `BUNNY_API_KEY environment variable is required` | Add `-e BUNNY_API_KEY=...` to docker run with your bunny.net API key |
 | `bunny.net key is invalid, expired or deleted` (the proxy runs, but every request to bunny.net fails) | [Replace the key](SECURITY.md#bunnynet-master-api-key-management) |
-| `bunny.net key cannot list all zones` | Check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
+| `bunny.net key is limited: it cannot list all zones` | Fine if you limited the key to the zones of your tokens and `zones_refused` in the same line is empty. Otherwise check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
 | `address already in use` | Change port or stop existing container |
 | `permission denied` | Run with `--user 1000:1000` or ensure volume permissions |
 

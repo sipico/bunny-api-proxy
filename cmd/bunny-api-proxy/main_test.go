@@ -1686,10 +1686,17 @@ func TestDoHealthCheck500Status(t *testing.T) {
 	}
 }
 
-// TestRunHealthCheckUsesCorrectURL tests that runHealthCheck calls the correct URL
+// TestRunHealthCheckUsesCorrectURL tests that runHealthCheck calls /health on
+// the port in LISTEN_ADDR.
 func TestRunHealthCheckUsesCorrectURL(t *testing.T) {
-	// This test verifies the function exists and returns 1 when no server is running
-	// on localhost:8080 (which should be the case during unit tests)
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { path = r.URL.Path }))
+	t.Setenv("LISTEN_ADDR", server.Listener.Addr().String())
+	if result := runHealthCheck(); result != 0 || path != "/health" {
+		t.Errorf("runHealthCheck = %d after a request for %q, want 0 after /health", result, path)
+	}
+
+	server.Close() // now nothing listens on that port
 	result := runHealthCheck()
 	if result != 1 {
 		t.Errorf("expected runHealthCheck to return 1 when no server is running, got %d", result)

@@ -12,24 +12,65 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
 )
 
-const checkAccountKey = "7f3a91c4-5d2e-48b6"
+// The test keys have a letter in every 4 characters, so that no part of them
+// can be in the log by chance, for example in a timestamp or a port number.
+const (
+	checkAccountKey = "7f3a91c4-5d2e-48b6"
+	checkScopedKey  = scopedKeyPrefix + "qx7wzk9jvq"
+)
 
-// runKeyCheck runs the check and returns its only log line. The key must not
-// be in the log.
+// storeWithTokens is a database with one scoped token per list of zones, and
+// an admin token.
+func storeWithTokens(t *testing.T, tokens ...[]int64) storage.Storage {
+	t.Helper()
+	store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.CreateToken(t.Context(), "admin", true, "hash-admin"); err != nil {
+		t.Fatal(err)
+	}
+	for i, zones := range tokens {
+		token, err := store.CreateToken(t.Context(), "scoped", false, fmt.Sprintf("hash-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range zones {
+			if _, err := store.AddPermissionForToken(t.Context(), token.ID, &storage.Permission{
+				ZoneID: id, AllowedActions: []string{"add_record"}, RecordTypes: []string{"TXT"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return store
+}
+
+// runKeyCheck runs the check without tokens and returns its only log line.
 func runKeyCheck(t *testing.T, baseURL, key string, httpClient *http.Client) map[string]any {
+	t.Helper()
+	return runKeyCheckWithStore(t, baseURL, key, httpClient, storeWithTokens(t))
+}
+
+// runKeyCheckWithStore runs the check and returns its only log line. The key
+// must not be in the log.
+func runKeyCheckWithStore(t *testing.T, baseURL, key string, httpClient *http.Client, store storage.Storage) map[string]any {
 	t.Helper()
 	var logs bytes.Buffer
 	client := bunny.NewClient(key, bunny.WithBaseURL(baseURL), bunny.WithHTTPClient(httpClient))
-	checkBunnyKey(context.Background(), client, key, slog.New(slog.NewJSONHandler(&logs, nil)))
+	checkBunnyKey(context.Background(), client, store, key, slog.New(slog.NewJSONHandler(&logs, nil)))
 	var line map[string]any
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 		t.Fatalf("want exactly one log line, got %q", logs.String())
@@ -44,7 +85,7 @@ func runKeyCheck(t *testing.T, baseURL, key string, httpClient *http.Client) map
 }
 
 func TestCheckBunnyKey_Outcomes(t *testing.T) {
-	const scoped = scopedKeyPrefix + "9876543210"
+	const scoped = checkScopedKey
 	t.Setenv("BUNNY_API_KEY", checkAccountKey) // read by mockbunny.New
 	for _, tc := range []struct {
 		name, key          string
@@ -143,10 +184,154 @@ func TestCheckBunnyKey_Shutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-seen; cancel() }()
 	var logs bytes.Buffer
-	checkBunnyKey(ctx, bunny.NewClient(checkAccountKey, bunny.WithBaseURL(url)), checkAccountKey,
+	checkBunnyKey(ctx, bunny.NewClient(checkAccountKey, bunny.WithBaseURL(url)), storeWithTokens(t), checkAccountKey,
 		slog.New(slog.NewJSONHandler(&logs, nil)))
 	if logs.Len() != 0 {
 		t.Errorf("log after shutdown: %s", logs.String())
+	}
+}
+
+// TestCheckBunnyKey_TokenZones: a key that may not list zones is tried on the
+// zones of the tokens. The log says in one line which zones it can read, and
+// does not promise that changes work.
+func TestCheckBunnyKey_TokenZones(t *testing.T) {
+	const deleted = 999
+	const notPromised = "change them was not checked"
+	t.Setenv("BUNNY_API_KEY", checkAccountKey) // read by mockbunny.New
+	for _, tc := range []struct {
+		name                  string
+		permission            string
+		covered               []int64
+		tokens                [][]int64
+		ok, refused, notFound []any
+		msgParts, notInMsg    []string
+	}{
+		{"all token zones", mockbunny.PermissionRead, []int64{1, 2}, [][]int64{{2, 1}, {1}}, []any{1., 2.}, []any{}, []any{},
+			[]string{notPromised}, []string{"do not work", "It lacks"}},
+		{"one of two token zones", mockbunny.PermissionUpdate, []int64{1}, [][]int64{{1}, {2}}, []any{1.}, []any{2.}, []any{},
+			[]string{notPromised, "Tokens for zones_refused do not work with this key"}, []string{"It lacks", "zones_not_found"}},
+		{"no token zone", mockbunny.PermissionRead, []int64{3}, [][]int64{{1, 2}}, []any{}, []any{1., 2.}, []any{},
+			[]string{"DnsZone.Read or DnsZone.Update", "Tokens for zones_refused do not work"}, []string{"It can read"}},
+		{"no permission", mockbunny.PermissionStatistics, nil, [][]int64{{1}}, []any{}, []any{1.}, []any{},
+			[]string{"DnsZone.Read or DnsZone.Update", "IP address"}, []string{"It can read"}},
+		{"no tokens yet", mockbunny.PermissionRead, []int64{1}, nil, []any{}, []any{}, []any{},
+			[]string{"DnsZone.Read or DnsZone.Update", "limited to selected zones", "IP address"}, []string{"It can read", "Tokens for"}},
+		{"deleted zone", mockbunny.PermissionRead, []int64{1, deleted}, [][]int64{{1, deleted}}, []any{1.}, []any{}, []any{float64(deleted)},
+			[]string{"Tokens for zones_not_found do not work"}, []string{"zones_refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := mockbunny.New()
+			defer mock.Close()
+			for i := range 3 {
+				mock.AddZone(fmt.Sprintf("zone%d.example", i+1)) // IDs 1, 2 and 3
+			}
+			mock.AddScopedKey(mockbunny.ScopedKey{Key: checkScopedKey, Permissions: []string{tc.permission}, ZoneIDs: tc.covered})
+			line := runKeyCheckWithStore(t, mock.URL(), checkScopedKey, http.DefaultClient, storeWithTokens(t, tc.tokens...))
+			if line["level"] != "WARN" {
+				t.Errorf("level %v, want WARN", line["level"])
+			}
+			for field, want := range map[string][]any{"zones_ok": tc.ok, "zones_refused": tc.refused, "zones_not_found": tc.notFound} {
+				if !reflect.DeepEqual(line[field], any(want)) {
+					t.Errorf("%s = %v, want %v", field, line[field], want)
+				}
+			}
+			for _, field := range []string{"zones_not_checked", "error"} {
+				if v, found := line[field]; found {
+					t.Errorf("unexpected %s = %v", field, v)
+				}
+			}
+			msg, _ := line["msg"].(string)
+			for _, part := range append(tc.msgParts, "cannot list all zones") {
+				if !strings.Contains(msg, part) {
+					t.Errorf("message does not contain %q: %s", part, msg)
+				}
+			}
+			for _, part := range tc.notInMsg {
+				if strings.Contains(msg, part) {
+					t.Errorf("message contains %q: %s", part, msg)
+				}
+			}
+		})
+	}
+}
+
+// limitedBunny refuses the zone list and answers zones by ID with zone. It
+// fails the test for a request that is not a GET, or while another one is
+// still open.
+func limitedBunny(t *testing.T, zone http.HandlerFunc) (url string, asked *[]string) {
+	t.Helper()
+	asked = &[]string{}
+	var open atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || open.Add(1) != 1 {
+			t.Errorf("%s %s: want only reads, one at a time", r.Method, r.URL)
+		}
+		defer open.Add(-1)
+		if r.URL.Path == "/dnszone" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		*asked = append(*asked, r.URL.Path)
+		zone(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, asked
+}
+
+// TestCheckBunnyKey_ManyZones: at most 20 zones are read, one at a time.
+func TestCheckBunnyKey_ManyZones(t *testing.T) {
+	url, asked := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	zones := make([]int64, 25)
+	for i := range zones {
+		zones[i] = int64(i + 1)
+	}
+	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, zones))
+	ok, _ := line["zones_ok"].([]any)
+	if len(*asked) != 20 || len(ok) != 20 || line["zones_not_checked"] != 5. {
+		t.Errorf("asked for %d zones, log %v; want 20 checked and 5 not", len(*asked), line)
+	}
+}
+
+// TestCheckBunnyKey_ZoneFails: when bunny.net does not answer normally, the
+// check stops and says how many zones it did not check.
+func TestCheckBunnyKey_ZoneFails(t *testing.T) {
+	url, asked := limitedBunny(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dnszone/2" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
+	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2, 3}))
+	if len(*asked) != 2 || !reflect.DeepEqual(line["zones_ok"], any([]any{1.})) || line["zones_not_checked"] != 2. || line["error"] == nil {
+		t.Errorf("asked %v, log %v; want zone 1 ok, 2 zones not checked and the error", *asked, line)
+	}
+}
+
+// TestCheckBunnyKey_StoreFails: the tokens cannot be read.
+func TestCheckBunnyKey_StoreFails(t *testing.T) {
+	url, asked := limitedBunny(t, nil)
+	store := storeWithTokens(t, []int64{1})
+	_ = store.Close()
+	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, store)
+	if len(*asked) != 0 || line["level"] != "WARN" || line["error"] == nil {
+		t.Errorf("asked %v, log %v; want a warning with the error", *asked, line)
+	}
+}
+
+// TestCheckBunnyKey_ShutdownWhileReadingZones: like TestCheckBunnyKey_Shutdown,
+// in the second half of the check.
+func TestCheckBunnyKey_ShutdownWhileReadingZones(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	url, asked := limitedBunny(t, func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	})
+	var logs bytes.Buffer
+	checkBunnyKey(ctx, bunny.NewClient(checkScopedKey, bunny.WithBaseURL(url)), storeWithTokens(t, []int64{1, 2}), checkScopedKey,
+		slog.New(slog.NewJSONHandler(&logs, nil)))
+	if logs.Len() != 0 || len(*asked) != 1 {
+		t.Errorf("asked %v, log after shutdown: %s", *asked, logs.String())
 	}
 }
 

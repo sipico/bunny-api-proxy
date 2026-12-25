@@ -273,13 +273,11 @@ func (z *slowZones) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // zonesToken creates a token for zones 1 to n.
 func (p *timeoutProxy) zonesToken(t *testing.T, n int) string {
 	t.Helper()
-	zones := make([]int, n)
+	zones := make([]int64, n)
 	for i := range zones {
-		zones[i] = i + 1
+		zones[i] = int64(i + 1)
 	}
-	ids, _ := json.Marshal(zones)
-	return p.createToken(t, p.admin, fmt.Sprintf(
-		`{"name":"zones","is_admin":false,"zones":%s,"actions":["add_record"],"record_types":["TXT"]}`, ids))
+	return p.storeToken(t, "zones-token", zones...)
 }
 
 // TestZoneList_FailedZone: when one zone cannot be read, for another reason
