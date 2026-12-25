@@ -3,6 +3,7 @@ package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,8 +13,33 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
 
+// maxLoggedBody is how much of a request or response body is kept in memory
+// for the log, and logged at most.
+const maxLoggedBody = 64 << 10
+
+// RequestLogging creates a middleware that logs that a request arrived: only
+// method, path and size, nothing of the headers or the body. It is meant for
+// use before authentication, where anyone can send anything; HTTPLogging
+// logs the rest after it. Only active when logger level is DEBUG.
+func RequestLogging(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			logger.DebugContext(r.Context(), "HTTP Request received",
+				"request_id", GetRequestID(r.Context()),
+				"method", r.Method,
+				"url", r.URL.Path,
+				"content_length", r.ContentLength, // -1 when unknown
+			)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // HTTPLogging creates a middleware that logs HTTP requests and responses.
 // Only active when logger level is DEBUG.
+//
+// Use it after authentication: it logs headers and bodies. Of each body, at
+// most maxLoggedBody is kept and logged; the handler gets all of it.
 //
 // Parameters:
 // - logger: slog.Logger instance for writing logs
@@ -58,17 +84,26 @@ func HTTPLogging(logger *slog.Logger, allowlist []string) func(http.Handler) htt
 func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 	requestID := GetRequestID(r.Context())
 
-	// Read request body
+	// Read the start of the request body, one byte more than is logged to see
+	// whether there is more
 	var reqBody []byte
 	if r.Body != nil {
 		var err error
-		reqBody, err = io.ReadAll(r.Body)
+		reqBody, err = io.ReadAll(io.LimitReader(r.Body, maxLoggedBody+1))
+		// The handler reads the same bytes, then the rest or the same error
+		var rest io.Reader = r.Body
 		if err != nil {
+			rest = failingReader{err}
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(reqBody), rest), r.Body}
+		if err != nil {
+			// An incomplete body cannot be masked, so it is not logged
 			logger.Error("Failed to read request body", "error", err)
 			return
 		}
-		// Restore body for handler
-		r.Body = io.NopCloser(bytes.NewReader(reqBody))
 	}
 
 	// Mask request headers
@@ -125,10 +160,20 @@ func maskHeaders(headers http.Header) map[string]string {
 	return result
 }
 
-// maskBody masks sensitive data in request/response body
+// maskBody masks sensitive data in request/response body. Of a body longer
+// than maxLoggedBody, only the start is logged, marked as cut off.
 func maskBody(body []byte, allowlist []string) string {
 	if len(body) == 0 {
 		return ""
+	}
+
+	if len(body) > maxLoggedBody {
+		if allowlist != nil {
+			// Masking needs complete JSON; the start alone could show a
+			// field that has to be masked.
+			return fmt.Sprintf("[not logged: more than %d bytes]", maxLoggedBody)
+		}
+		return maskBody(cutOff(body, maxLoggedBody), nil) + fmt.Sprintf("[cut off after %d bytes]", maxLoggedBody)
 	}
 
 	// Check if body is valid UTF-8
@@ -140,6 +185,21 @@ func maskBody(body []byte, allowlist []string) string {
 	maskedBody := logging.MaskJSONBody(body, allowlist)
 
 	return string(maskedBody)
+}
+
+// cutOff returns the first n bytes of body, without a last UTF-8 character
+// that would be cut in half (the body would look like binary data).
+func cutOff(body []byte, n int) []byte {
+	start := body[:n]
+	for i := n - 1; i >= 0 && i > n-utf8.UTFMax; i-- {
+		if utf8.RuneStart(start[i]) {
+			if !utf8.FullRune(start[i:]) {
+				return start[:i]
+			}
+			break
+		}
+	}
+	return start
 }
 
 // responseRecorder captures response details for logging.
@@ -155,8 +215,16 @@ func (r *responseRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-// Write captures the response body and writes it to the response.
+// Write captures the start of the response body, one byte more than is logged,
+// and writes all of it to the response.
 func (r *responseRecorder) Write(b []byte) (int, error) {
-	r.body.Write(b) // Capture for logging
+	room := maxLoggedBody + 1 - r.body.Len()
+	r.body.Write(b[:min(len(b), room)]) // Capture for logging
 	return r.ResponseWriter.Write(b)
 }
+
+// failingReader always returns the same error.
+type failingReader struct{ err error }
+
+// Read implements io.Reader.
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }

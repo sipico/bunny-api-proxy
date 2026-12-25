@@ -278,7 +278,10 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged in full.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged.
+
+- **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
+- **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are logged in full.
 
 ---
 

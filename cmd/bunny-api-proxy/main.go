@@ -198,9 +198,13 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 6. Create proxy handler and router
 	proxyHandler := proxy.NewHandler(bunnyClient, logger)
 	proxyAuthenticator := auth.NewAuthenticator(store, bootstrapService)
-	// Chain authentication and permission checking middleware
+	// Chain authentication and permission checking middleware. Debug logging of
+	// headers and bodies sits in between: only for authenticated requests, but
+	// also for those the permission check refuses. No allowlist: the DNS API
+	// has no secrets.
+	debugLogging := appmiddleware.HTTPLogging(logger, nil)
 	proxyAuthChain := func(next http.Handler) http.Handler {
-		return proxyAuthenticator.Authenticate(proxyAuthenticator.CheckPermissions(next))
+		return proxyAuthenticator.Authenticate(debugLogging(proxyAuthenticator.CheckPermissions(next)))
 	}
 	proxyRouter := proxy.NewRouter(proxyHandler, proxyAuthChain, logger)
 
