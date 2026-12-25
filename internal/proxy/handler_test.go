@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -2680,6 +2682,8 @@ func TestHandleBunnyError_UpstreamFailures(t *testing.T) {
 		{"wrapped timeout", fmt.Errorf("failed to import records: %w", timeout), http.StatusGatewayTimeout},
 		{"deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout},
 		{"connection refused", &url.Error{Op: "Get", URL: "https://api.bunny.net/dnszone", Err: errors.New("dial tcp: connection refused")}, http.StatusBadGateway},
+		{"answer cut off", fmt.Errorf("failed to read response: %w", io.ErrUnexpectedEOF), http.StatusBadGateway},
+		{"connection reset while reading the answer", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, http.StatusBadGateway},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -855,8 +855,8 @@ func TestCreateServer(t *testing.T) {
 		t.Errorf("expected read timeout 15s, got %v", server.ReadTimeout)
 	}
 
-	if server.WriteTimeout != 15*time.Second {
-		t.Errorf("expected write timeout 15s, got %v", server.WriteTimeout)
+	if server.WriteTimeout != 40*time.Second {
+		t.Errorf("expected write timeout 40s, got %v", server.WriteTimeout)
 	}
 
 	if server.IdleTimeout != 60*time.Second {
@@ -1080,7 +1080,7 @@ func TestCreateServerTimeouts(t *testing.T) {
 		expected time.Duration
 	}{
 		{"ReadTimeout", server.ReadTimeout, 15 * time.Second},
-		{"WriteTimeout", server.WriteTimeout, 15 * time.Second},
+		{"WriteTimeout", server.WriteTimeout, 40 * time.Second},
 		{"IdleTimeout", server.IdleTimeout, 60 * time.Second},
 	}
 

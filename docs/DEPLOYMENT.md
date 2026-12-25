@@ -721,7 +721,8 @@ server {
         # Timeouts
         proxy_connect_timeout 15s;
         proxy_send_timeout 15s;
-        proxy_read_timeout 15s;
+        # Longer than the 40s after which the proxy itself gives up
+        proxy_read_timeout 45s;
     }
 
     # Health check endpoint (no proxy needed)
