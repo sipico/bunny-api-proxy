@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/scopedkeys"
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
 )
 
@@ -341,6 +343,7 @@ func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 			t.Logf("Warning: Failed to verify cleanup via direct API: %v", err)
 			return
 		}
+		resp.Items = withoutPermanentZones(resp.Items)
 		t.Logf("Cleanup verification via direct bunny.net API: found %d zones", len(resp.Items))
 		if len(resp.Items) > 0 {
 			t.Errorf("Direct API verification failed! Still found %d zones after cleanup: %+v", len(resp.Items), resp.Items)
@@ -449,6 +452,7 @@ func (e *TestEnv) VerifyEmptyState(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Failed to verify empty state via direct API: %v", err)
 		}
+		resp.Items = withoutPermanentZones(resp.Items)
 		t.Logf("Verification via direct bunny.net API: found %d zones", len(resp.Items))
 		if len(resp.Items) > 0 {
 			t.Fatalf("Direct API verification failed! Account not empty. Found %d zones: %+v", len(resp.Items), resp.Items)
@@ -671,7 +675,13 @@ func (e *TestEnv) listZonesViaProxy(t *testing.T) []bunny.Zone {
 		t.Fatalf("Failed to decode zones response: %v", err)
 	}
 
-	return result.Items
+	return withoutPermanentZones(result.Items)
+}
+
+// withoutPermanentZones leaves out the two zones that belong in the test
+// account (see internal/scopedkeys): an account with only those is "empty".
+func withoutPermanentZones(zones []bunny.Zone) []bunny.Zone {
+	return slices.DeleteFunc(zones, func(z bunny.Zone) bool { return scopedkeys.IsPermanentZone(z.Domain) })
 }
 
 // createZoneViaProxy creates a zone via HTTP request to proxy.

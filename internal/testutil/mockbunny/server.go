@@ -88,6 +88,12 @@ func New() *Server {
 		r.Put("/dnszone/{zoneId}/records", server.handleAddRecord)
 		r.Post("/dnszone/{zoneId}/records/{id}", server.handleUpdateRecord)
 		r.Delete("/dnszone/{zoneId}/records/{id}", server.handleDeleteRecord)
+
+		// Account key only: these routes are not in scopedPermissions.
+		r.Get("/apikey/scoped/permissions", server.handleScopedKeyPermissions)
+		r.Get("/apikey/scoped", server.handleListScopedKeys)
+		r.Post("/apikey/scoped", server.handleCreateScopedKey)
+		r.Delete("/apikey/scoped/{id}", server.handleDeleteScopedKey)
 	})
 
 	// Admin endpoints for test seeding (no authentication required)

@@ -3400,3 +3400,16 @@ func TestAdminTokenCache_MultipleInvalidations(t *testing.T) {
 	adminTokenCache = originalCache
 	adminTokenCacheMu.Unlock()
 }
+
+// TestPermanentZones: the two zones that belong in the test account do not
+// count as leftovers; other zones still do.
+func TestPermanentZones(t *testing.T) {
+	zones := []bunny.Zone{
+		{Domain: "zone-a-permanent-bunnyproxytest.xyz"}, {Domain: "1-abc-bap.xyz"},
+		{Domain: "zone-b-permanent-bunnyproxytest.xyz"},
+	}
+	left := withoutPermanentZones(zones)
+	if len(left) != 1 || left[0].Domain != "1-abc-bap.xyz" {
+		t.Errorf("left: %+v", left)
+	}
+}
