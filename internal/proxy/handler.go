@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
@@ -44,7 +46,7 @@ type BunnyClient interface {
 	ImportRecords(ctx context.Context, zoneID int64, body io.Reader, contentType string) (*bunny.ImportRecordsResponse, error)
 
 	// ExportRecords exports DNS records in BIND zone file format.
-	ExportRecords(ctx context.Context, zoneID int64) (string, error)
+	ExportRecords(ctx context.Context, zoneID int64) (*bunny.ExportRecordsResponse, error)
 	// EnableDNSSEC enables DNSSEC for a DNS zone.
 	EnableDNSSEC(ctx context.Context, zoneID int64) (*bunny.DNSSECResponse, error)
 	// DisableDNSSEC disables DNSSEC for a DNS zone.
@@ -54,7 +56,7 @@ type BunnyClient interface {
 	// GetZoneStatistics retrieves DNS query statistics for a zone.
 	GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*bunny.ZoneStatisticsResponse, error)
 	// TriggerDNSScan triggers a background DNS record scan for a domain.
-	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanResult, error)
+	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanTriggerResponse, error)
 
 	// GetDNSScanResult retrieves the latest DNS record scan result.
 	GetDNSScanResult(ctx context.Context, zoneID int64) (*bunny.DNSScanResult, error)
@@ -530,9 +532,20 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("export records", "zone_id", zoneID)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if namesAttachment(result.ContentDisposition) {
+		w.Header().Set("Content-Disposition", result.ContentDisposition)
+	}
 	w.WriteHeader(http.StatusOK)
 	//nolint:errcheck
-	w.Write([]byte(result))
+	w.Write(result.ZoneFile)
+}
+
+// namesAttachment reports whether a Content-Disposition header is a valid
+// attachment header with a file name that is not a path.
+func namesAttachment(header string) bool {
+	disposition, params, err := mime.ParseMediaType(header)
+	name := params["filename"]
+	return err == nil && disposition == "attachment" && name != "" && !strings.ContainsAny(name, `/\`)
 }
 
 // HandleEnableDNSSEC enables DNSSEC for a DNS zone.

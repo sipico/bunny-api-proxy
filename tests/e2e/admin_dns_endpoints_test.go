@@ -349,6 +349,10 @@ func TestE2E_ExportRecords_Success(t *testing.T) {
 	contentType := resp.Header.Get("Content-Type")
 	require.Contains(t, contentType, "text/plain")
 
+	// bunny.net's file name for the zone reaches the client
+	require.Equal(t, "attachment; filename=zone_file_"+strings.ReplaceAll(zone.Domain, ".", "_")+".bind",
+		resp.Header.Get("Content-Disposition"))
+
 	bodyBytes, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	bodyStr := string(bodyBytes)
@@ -430,12 +434,16 @@ func TestE2E_DisableDNSSEC_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var result struct {
-		Enabled bool `json:"Enabled"`
-	}
+	var result map[string]any
 	err := json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
-	require.False(t, result.Enabled, "DNSSEC should be disabled")
+	require.Equal(t, false, result["Enabled"], "DNSSEC should be disabled")
+	// Without DNSSEC these fields are null, not an empty text.
+	for _, field := range []string{"DsRecord", "Digest", "DigestType", "PublicKey"} {
+		value, present := result[field]
+		assert.True(t, present, "%s is missing", field)
+		assert.Nil(t, value, "%s should be null", field)
+	}
 }
 
 // TestE2E_EnableDNSSEC_ZoneNotFound verifies enabling DNSSEC on non-existent zone returns 404.
@@ -501,8 +509,7 @@ func TestE2E_GetStatistics_ZoneNotFound(t *testing.T) {
 
 // TestE2E_TriggerScan_Success verifies triggering a DNS scan through the proxy.
 // Uses POST /dnszone/records/scan with domain in body (matches real bunny.net API).
-// Note: The real API may return Status 0 for freshly created test zones with no real
-// DNS records, while the mock returns Status 1 (InProgress) immediately.
+// The answer has the ID of the scan job and its status, no records.
 func TestE2E_TriggerScan_Success(t *testing.T) {
 	env := testenv.Setup(t)
 	zones := env.CreateTestZones(t, 1)
@@ -515,20 +522,16 @@ func TestE2E_TriggerScan_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var result struct {
-		Status  int `json:"Status"`
-		Records []interface{}
-	}
+	var result map[string]any
 	err := json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
-	// Mock returns Status 1 (InProgress); real API may return 0 or 1 for fresh zones.
-	assert.GreaterOrEqual(t, result.Status, 0, "Status should be a valid scan status")
-	assert.LessOrEqual(t, result.Status, 3, "Status should be a valid scan status (0-3)")
+	assert.NotEmpty(t, result["JobId"], "JobId")
+	assert.EqualValues(t, 0, result["Status"], "a new scan is pending")
+	assert.NotContains(t, result, "Records")
 }
 
 // TestE2E_TriggerScan_UnknownDomain verifies triggering scan for a domain not in the account.
-// The real bunny.net API accepts any domain and returns 200 with Status 1.
-// The mock now matches this behavior (any domain accepted).
+// The real bunny.net API accepts any domain and returns 200, and so does the mock.
 func TestE2E_TriggerScan_UnknownDomain(t *testing.T) {
 	env := testenv.Setup(t)
 
@@ -542,7 +545,7 @@ func TestE2E_TriggerScan_UnknownDomain(t *testing.T) {
 
 // TestE2E_GetScanResult_Success verifies the full scan lifecycle through the proxy.
 // Triggers a scan, then polls GET /dnszone/{id}/records/scan for results.
-// The scan is async: Status 0 (NotStarted) → 1 (InProgress) → 2 (Completed).
+// The scan is async: Status 0 (Pending) → 1 (InProgress) → 2 (Completed).
 func TestE2E_GetScanResult_Success(t *testing.T) {
 	env := testenv.Setup(t)
 	zones := env.CreateTestZones(t, 1)
@@ -551,8 +554,13 @@ func TestE2E_GetScanResult_Success(t *testing.T) {
 	// Trigger scan first
 	triggerBody, _ := json.Marshal(map[string]string{"Domain": zone.Domain})
 	triggerResp := proxyRequest(t, "POST", "/dnszone/records/scan", env.AdminToken, triggerBody)
-	triggerResp.Body.Close()
+	defer triggerResp.Body.Close()
 	require.Equal(t, http.StatusOK, triggerResp.StatusCode)
+	var job struct {
+		JobID string `json:"JobId"`
+	}
+	require.NoError(t, json.NewDecoder(triggerResp.Body).Decode(&job))
+	require.NotEmpty(t, job.JobID)
 
 	// Poll for result — the scan is async, so we may need to wait
 	// Use exponential backoff to handle variable DNS scan times (especially on real API)
@@ -565,16 +573,25 @@ func TestE2E_GetScanResult_Success(t *testing.T) {
 		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records/scan", zone.ID), env.AdminToken, nil)
 
 		var result struct {
-			Status  int `json:"Status"`
-			Records []struct {
-				Type  int    `json:"Type"`
-				Name  string `json:"Name"`
-				Value string `json:"Value"`
-			} `json:"Records"`
+			JobID       string           `json:"JobId"`
+			ZoneID      int64            `json:"ZoneId"`
+			Status      int              `json:"Status"`
+			CreatedAt   string           `json:"CreatedAt"`
+			CompletedAt *string          `json:"CompletedAt"`
+			Records     []map[string]any `json:"Records"` // nil when null
 		}
 		err := json.NewDecoder(resp.Body).Decode(&result)
 		resp.Body.Close()
 		require.NoError(t, err)
+
+		require.Equal(t, job.JobID, result.JobID, "the result is of the scan that was triggered")
+		require.Equal(t, zone.ID, result.ZoneID)
+		require.NotEmpty(t, result.CreatedAt)
+		if result.Status == 1 || result.Status == 2 { // measured for these two
+			finished := result.Status == 2
+			require.Equal(t, finished, result.CompletedAt != nil, "CompletedAt is null until the scan is finished")
+			require.Equal(t, finished, result.Records != nil, "Records is null until the scan is finished")
+		}
 
 		finalStatus = result.Status
 		if result.Status == 2 {
@@ -594,7 +611,7 @@ func TestE2E_GetScanResult_Success(t *testing.T) {
 	}
 
 	// Status should reach 2 (Completed) or at least be non-zero
-	assert.GreaterOrEqual(t, finalStatus, 1, "scan should progress beyond NotStarted")
+	assert.GreaterOrEqual(t, finalStatus, 1, "scan should progress beyond Pending")
 }
 
 // TestE2E_GetScanResult_ZoneNotFound verifies getting scan result for non-existent zone returns 404.
