@@ -316,11 +316,21 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 	}, nil
 }
 
+// isKeyRefusal reports bunny.net's own refusal of a scoped API key: it lacks
+// the permission or the zone. A 403 without this error key comes from
+// something else, such as a gateway, and says nothing about the zone.
+func isKeyRefusal(err error) bool {
+	var apiErr *bunny.APIError
+	return errors.Is(err, bunny.ErrForbidden) && errors.As(err, &apiErr) &&
+		strings.EqualFold(apiErr.ErrorKey, "scopedApiKey.forbidden")
+}
+
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
-// bunny.net key may not use. If the key may use none of the zones, or a zone
-// cannot be read for any other reason, it returns an error, so that an
-// incomplete list never looks complete. The first such error stops the rest.
+// bunny.net key may not use. If no zone could be read and the key was refused
+// for at least one, or if a zone cannot be read for any other reason, it
+// returns an error, so that an incomplete list never looks complete. A
+// failure of the second kind also stops the remaining reads.
 // All its goroutines have ended when it returns.
 func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
 	ctx, stop := context.WithCancel(ctx)
@@ -329,6 +339,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 	var (
 		wg      sync.WaitGroup
 		next    atomic.Int64
+		read    atomic.Bool // at least one zone
 		zones   = make([]*bunny.Zone, len(ids))
 		refused = make([]error, len(ids))
 
@@ -353,11 +364,17 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					return
 				}
 				zone, err := h.client.GetZone(ctx, ids[i])
+				if err == nil && (zone == nil || zone.ID != ids[i]) {
+					// Never show a zone that the token was not granted.
+					err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
+						Message: fmt.Sprintf("the answer for zone %d is not that zone", ids[i])}
+				}
 				switch {
 				case err == nil:
 					zones[i] = zone
+					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case errors.Is(err, bunny.ErrForbidden):
+				case isKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })
@@ -377,13 +394,21 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 		return nil, err
 	}
 
-	if len(ids) > 0 && !slices.Contains(refused, nil) {
-		return nil, &allZonesRefusedError{refused[0], ids}
-	}
+	var refusedIDs []int64
+	var firstRefusal error
 	for i, err := range refused {
 		if err != nil {
-			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+			if firstRefusal == nil {
+				firstRefusal = err
+			}
+			refusedIDs = append(refusedIDs, ids[i])
 		}
+	}
+	if !read.Load() && firstRefusal != nil {
+		return nil, &zonesRefusedError{firstRefusal, refusedIDs}
+	}
+	for _, id := range refusedIDs {
+		h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", id)
 	}
 	return zones, nil
 }
