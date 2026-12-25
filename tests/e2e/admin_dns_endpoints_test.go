@@ -296,20 +296,16 @@ func TestE2E_ImportRecords_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"RecordsSuccessful":2,"RecordsFailed":0,"RecordsSkipped":0}`, string(answer))
 
-	// Only type and value are checked: how the real API stores the name of a
-	// record at the zone's own name, and the quotes of a TXT value, is not measured.
+	// bunny.net stores the zone's own name as an empty name, and a TXT value
+	// without its quotes.
 	page := getRecordPage(t, env.AdminToken, zone.ID, "")
-	var foundA, foundTXT bool
-	for _, record := range page.Items {
-		switch record.Type {
-		case 0: // A
-			foundA = foundA || record.Value == "1.2.3.4"
-		case 3: // TXT
-			foundTXT = foundTXT || strings.Contains(record.Value, "hello world")
-		}
+	for i := range page.Items {
+		page.Items[i].ID = 0 // differs in every run
 	}
-	assert.True(t, foundA, "imported A record not in the zone: %+v", page.Items)
-	assert.True(t, foundTXT, "imported TXT record not in the zone: %+v", page.Items)
+	assert.Equal(t, []recordItem{
+		{Type: 0, Name: "", Value: "1.2.3.4"},
+		{Type: 3, Name: "", Value: "hello world"},
+	}, page.Items)
 }
 
 // TestE2E_ImportRecords_ZoneNotFound verifies importing to non-existent zone returns 404.
@@ -351,10 +347,7 @@ func TestE2E_ExportRecords_Success(t *testing.T) {
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	bodyStr := string(bodyBytes)
-
-	// Verify the export contains the record value
-	require.Contains(t, bodyStr, "192.168.1.100", "export should contain record value")
+	require.Equal(t, ";A records\r\nwww."+zone.Domain+".\tIN\t5m\tA\t192.168.1.100\t\r\n\r\n", string(bodyBytes))
 }
 
 // TestE2E_ExportRecords_EmptyZone verifies exporting from a zone with no records.
@@ -366,12 +359,10 @@ func TestE2E_ExportRecords_EmptyZone(t *testing.T) {
 	resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/export", zone.ID), env.AdminToken, nil)
 	defer resp.Body.Close()
 
-	// Both mock and real API return 200 OK for an empty zone export
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-
-	// Read body to drain response (content varies between mock and real)
-	_, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
+	require.Empty(t, string(body), "the export of an empty zone has no body")
 }
 
 // TestE2E_ExportRecords_ZoneNotFound verifies exporting from non-existent zone returns 404.
