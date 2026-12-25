@@ -114,7 +114,7 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
-	var redirect *bunny.RedirectError
+	var unusable *bunny.UnusableStatusError
 	var tooLarge *bunny.TooLargeError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
@@ -141,10 +141,14 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Default().Error("bunny.net unreachable", "error", err)
 		writeError(w, http.StatusBadGateway,
 			"could not reach bunny.net or the connection broke. "+mayHaveBeenApplied)
-	case errors.As(err, &redirect):
-		slog.Default().Error("bunny.net answered with a redirect, which the proxy does not follow", "status", redirect.StatusCode)
+	case errors.As(err, &unusable):
+		msg := "unexpected status from bunny.net"
+		if unusable.StatusCode >= 300 {
+			msg = "bunny.net answered with a redirect, which the proxy does not follow"
+		}
+		slog.Default().Error(msg, "status", unusable.StatusCode)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", redirect.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, mayHaveBeenApplied))
 	case errors.As(err, &tooLarge):
 		slog.Default().Error("answer from bunny.net is too large",
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)

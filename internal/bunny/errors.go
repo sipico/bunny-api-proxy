@@ -40,14 +40,15 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("bunny: server error (status %d)", e.StatusCode)
 }
 
-// RedirectError is a 3xx answer. The Client does not follow it.
-type RedirectError struct {
+// UnusableStatusError is an answer with a 1xx or 3xx status. The Client does
+// not follow redirects.
+type UnusableStatusError struct {
 	StatusCode int
 }
 
-// Error implements the error interface for RedirectError.
-func (e *RedirectError) Error() string {
-	return fmt.Sprintf("bunny: redirect (status %d), not followed", e.StatusCode)
+// Error implements the error interface for UnusableStatusError.
+func (e *UnusableStatusError) Error() string {
+	return fmt.Sprintf("bunny: unexpected status %d", e.StatusCode)
 }
 
 // TooLargeError is an answer with more than MaxResponseSize bytes.

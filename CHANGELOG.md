@@ -23,7 +23,8 @@
   - At startup, a key that may not list zones is tried on the zones of your tokens (at most 20, only reading). The log message is now `bunny.net key is limited: it cannot list all zones` (was `bunny.net key cannot list all zones`), with `zones_ok`, `zones_refused` and `zones_not_found`.
   - Creating a token or adding a permission returns `warnings` when the key cannot reach the zone, or when bunny.net has no zone with that ID, for example after a typing error. The token is created anyway. Creating a token can take up to 5 seconds longer when bunny.net does not answer.
 - **The proxy never follows a redirect from bunny.net**, because its bunny.net key would go along to the new address. bunny.net's API does not redirect; every 3xx answer now gives `502`. If you see this, check `BUNNY_API_URL`.
-- **An answer from bunny.net larger than 32 MiB (about 70,000 records) gives `502`.** Before, there was no limit to what the proxy read into memory.
+- **A single answer from bunny.net larger than 32 MiB (about 70,000 records) gives `502`.** Before, the proxy read answers of any size into memory. The limit is per answer: a request that needs several, like a long record list, can use more in total.
+- With debug logging, a connection to bunny.net no longer stays open after an answer that cannot be read.
 - Timeouts are not retried. The notes for 2026.11.1 said that reads and deletes were, but the 30 seconds always covered all attempts together. Only 5xx answers to reads and deletes are retried.
 - **certbot hook** (`examples/certbot/bunny-proxy-hook.sh`): other users on the machine can no longer see the token in the process list, and Python no longer loads modules from the current directory. Replace your copy of the hook. It now needs curl 7.55 or newer.
 

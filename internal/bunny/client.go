@@ -75,15 +75,16 @@ func NoRedirects(client *http.Client) *http.Client {
 }
 
 // readBody reads the whole answer to req.
-//   - A 3xx gives a *RedirectError.
+//   - A status that is not an answer of the API (see isUnusable) gives an
+//     *UnusableStatusError, without reading the body.
 //   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
 //     the answer.
 //   - An answer that breaks off gives a *url.Error, the type http.Client uses
 //     for every other failure of the connection. The errors below it depend on
 //     the HTTP version: HTTP/2 has its own, unexported types.
 func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
-	if isRedirect(resp.StatusCode) {
-		return nil, &RedirectError{StatusCode: resp.StatusCode}
+	if isUnusable(resp.StatusCode) {
+		return nil, &UnusableStatusError{StatusCode: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
@@ -95,9 +96,12 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-// isRedirect returns true for every 3xx status code.
-func isRedirect(statusCode int) bool {
-	return statusCode >= 300 && statusCode < 400
+// isUnusable returns true for a status with which bunny.net's API never
+// answers: every 3xx, and 1xx. The only 1xx that http.Client returns is 101
+// (Switching Protocols). Its body is the open connection, which no deadline
+// ends.
+func isUnusable(statusCode int) bool {
+	return statusCode < 200 || (statusCode >= 300 && statusCode < 400)
 }
 
 // ListZones retrieves all DNS zones, optionally filtered.
