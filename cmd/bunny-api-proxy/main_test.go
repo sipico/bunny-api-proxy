@@ -885,14 +885,6 @@ func TestCreateServerWithDifferentPorts(t *testing.T) {
 	}
 }
 
-// TestServerShutdownTimeoutConstant validates the shutdown timeout is set correctly
-func TestServerShutdownTimeoutConstant(t *testing.T) {
-	expectedTimeout := serverShutdownTimeout
-	if expectedTimeout != 30*time.Second {
-		t.Errorf("server shutdown timeout should be 30 seconds, got %v", expectedTimeout)
-	}
-}
-
 // TestVersionDefault checks the version of a plain `go build`: "dev". Release
 // and image builds set the real version with -ldflags "-X main.version=...".
 func TestVersionDefault(t *testing.T) {

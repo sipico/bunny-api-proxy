@@ -8,6 +8,7 @@
 - **A read or delete that keeps getting 5xx from bunny.net returns `502`**, as documented, instead of `500`. So does a connection that breaks in the middle of bunny.net's answer.
 - **A crash in the proxy's code is visible.** For most requests a panic was not logged and counted as `status="OK"` in the metrics. Now it is one `ERROR` entry in the JSON log ("Panic while handling a request", with stack and request ID, without headers, query or body), counts as `Internal Server Error`, and the client gets `500` with `{"error":"internal server error"}`. If part of the answer was already sent, the connection is closed.
 - **A very large `page` in `GET /dnszone/{id}/records` returns an empty list**, like any page past the end, instead of `500`.
+- On shutdown the proxy waits up to 45 seconds (was 30) for requests in progress. Docker kills it after 10 seconds unless you set `stop_grace_period` (see `docs/DEPLOYMENT.md`).
 - Timeouts are not retried. The notes for 2026.11.1 said that reads and deletes were, but the 30 seconds always covered all attempts together. Only 5xx answers to reads and deletes are retried.
 
 ## Release 2026.11.1
