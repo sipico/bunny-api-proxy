@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- **Slow answers from bunny.net no longer end in a closed connection.** The proxy closed the connection to the client after 15 seconds but waited 30 seconds for bunny.net, so a client could miss that its record was added, or never see the `504`. Now each request has one deadline of 30 seconds, for all calls to bunny.net and all retries together, and the proxy keeps the connection open for 40 seconds. If a reverse proxy or client in front of it gives up earlier, raise that timeout (45 seconds in the nginx example in `docs/DEPLOYMENT.md`).
+- **A read or delete that keeps getting 5xx from bunny.net returns `502`**, as documented, instead of `500`. So does a connection that breaks in the middle of bunny.net's answer.
+- Timeouts are not retried. The notes for 2026.11.1 said that reads and deletes were, but the 30 seconds always covered all attempts together. Only 5xx answers to reads and deletes are retried.
+
 ## Release 2026.11.1
 
 **Release Date:** November 5, 2026

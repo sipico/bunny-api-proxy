@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
@@ -1144,38 +1147,14 @@ func TestRetryTransport_RetryableMethodDetection(t *testing.T) {
 	}
 }
 
-// TestRetryTransport_TimeoutErrorDetection tests timeout error detection.
-func TestRetryTransport_TimeoutErrorDetection(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		err       error
-		isTimeout bool
-	}{
-		{"nil error", nil, false},
-		{"context deadline exceeded", context.DeadlineExceeded, true},
-		{"Client.Timeout exceeded error", fmt.Errorf("Get \"https://api.bunny.net/dnszone\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"), true},
-		{"i/o timeout error", fmt.Errorf("i/o timeout"), true},
-		{"generic error", fmt.Errorf("some other error"), false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := isTimeoutError(tt.err)
-			if result != tt.isTimeout {
-				t.Errorf("isTimeoutError(%v) = %v, want %v", tt.err, result, tt.isTimeout)
-			}
-		})
-	}
-}
-
-// TestRetryTransport_NoRetryOnTimeoutForWrites checks that a timed-out
-// write is not sent again. A timeout does not mean the request missed the
+// TestRetryTransport_NoRetryOnTimeout checks that a timed-out request is not
+// sent again. For reads and deletes there is no time left: one deadline covers
+// all attempts. For writes a second attempt would be wrong: a timeout does not mean the request missed the
 // server: against the real bunny.net API, PUTs whose client gave up after
 // 50-500 ms had all created their record.
-func TestRetryTransport_NoRetryOnTimeoutForWrites(t *testing.T) {
+func TestRetryTransport_NoRetryOnTimeout(t *testing.T) {
 	t.Parallel()
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+	for _, method := range []string{http.MethodGet, http.MethodDelete, http.MethodPost, http.MethodPut, http.MethodPatch} {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
@@ -1194,7 +1173,7 @@ func TestRetryTransport_NoRetryOnTimeoutForWrites(t *testing.T) {
 				t.Error("expected the timeout error to be returned")
 			}
 			if inner.calls != 1 {
-				t.Errorf("%s was sent %d times, want 1 (a timed-out write may have been applied)", method, inner.calls)
+				t.Errorf("%s was sent %d times, want 1", method, inner.calls)
 			}
 			if strings.Contains(buf.String(), "retrying") {
 				t.Errorf("unexpected retry log for %s: %s", method, buf.String())
@@ -1224,108 +1203,16 @@ func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}, nil
 }
 
-// failOnceThenSucceedTransport is a test helper that fails once with timeout, then succeeds.
-type failOnceThenSucceedTransport struct {
-	failOnce    bool
-	failErr     error
-	successResp *http.Response
-}
-
-func (t *failOnceThenSucceedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.failOnce {
-		t.failOnce = false
-		return nil, t.failErr
-	}
-	return t.successResp, nil
-}
-
-// TestRetryTransport_RetriesIdempotentOnTimeout tests that idempotent methods are retried on timeout.
-func TestRetryTransport_RetriesIdempotentOnTimeout(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-
-	timeoutErr := fmt.Errorf("Get \"https://api.bunny.net/test\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)")
-	successResp := &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{"result":"ok"}`)),
-		Header:     make(http.Header),
-	}
-
-	rt := &RetryTransport{
-		Transport: &failOnceThenSucceedTransport{
-			failOnce:    true,
-			failErr:     timeoutErr,
-			successResp: successResp,
-		},
-		Logger: logger,
-	}
-
-	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
-	resp, err := rt.RoundTrip(req)
-
-	// Should succeed on retry
-	if err != nil {
-		t.Errorf("Expected no error after retry, got %v", err)
-	}
-	if resp == nil {
-		t.Error("Expected response after retry")
-	}
-
-	// Verify retry logs
-	logOutput := buf.String()
-	if !strings.Contains(logOutput, "retrying") {
-		t.Error("Expected retry log message")
-	}
-}
-
-// TestRetryTransport_StopsAfterMaxAttempts tests that retry stops after max attempts (4 total).
-func TestRetryTransport_StopsAfterMaxAttempts(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
-
-	timeoutErr := fmt.Errorf("Get \"https://api.bunny.net/test\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)")
-
-	// Transport that always times out
-	alwaysFailTransport := &mockRoundTripper{
-		response: nil,
-		err:      timeoutErr,
-	}
-
-	rt := &RetryTransport{
-		Transport: alwaysFailTransport,
-		Logger:    logger,
-	}
-
-	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
-	resp, err := rt.RoundTrip(req)
-
-	// Should fail with error
-	if err == nil {
-		t.Error("Expected error after all retries fail")
-	}
-	if resp != nil {
-		t.Error("Expected nil response after all retries fail")
-	}
-
-	// Verify error log
-	logOutput := buf.String()
-	if !strings.Contains(logOutput, "failed after retries") {
-		t.Error("Expected error log after max retries exceeded")
-	}
-}
-
-// TestRetryTransport_NoRetryForNonTimeoutErrors tests that non-timeout errors are not retried.
-func TestRetryTransport_NoRetryForNonTimeoutErrors(t *testing.T) {
+// TestRetryTransport_NoRetryForConnectionErrors tests that connection errors are not retried.
+func TestRetryTransport_NoRetryForConnectionErrors(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	nonTimeoutErr := fmt.Errorf("connection refused")
+	connErr := fmt.Errorf("connection refused")
 	mockTransport := &mockRoundTripper{
 		response: nil,
-		err:      nonTimeoutErr,
+		err:      connErr,
 	}
 
 	rt := &RetryTransport{
@@ -1336,12 +1223,12 @@ func TestRetryTransport_NoRetryForNonTimeoutErrors(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
 
-	// Should fail immediately, no retry for non-timeout errors
+	// Should fail immediately, no retry
 	if err == nil {
 		t.Error("Expected error")
 	}
-	if err.Error() != nonTimeoutErr.Error() {
-		t.Errorf("Expected %v, got %v", nonTimeoutErr, err)
+	if err.Error() != connErr.Error() {
+		t.Errorf("Expected %v, got %v", connErr, err)
 	}
 	if resp != nil {
 		t.Error("Expected nil response")
@@ -1349,8 +1236,8 @@ func TestRetryTransport_NoRetryForNonTimeoutErrors(t *testing.T) {
 
 	// Verify no retry logs
 	logOutput := buf.String()
-	if strings.Contains(logOutput, "timed out, retrying") {
-		t.Error("Should not retry non-timeout errors")
+	if strings.Contains(logOutput, "retrying") {
+		t.Error("Should not retry connection errors")
 	}
 }
 
@@ -1542,94 +1429,154 @@ func TestRetryTransport_NoRetryOn404(t *testing.T) {
 	}
 }
 
-// TestRetryTransport_MaxRetriesExceeded tests that retries stop after max attempts.
+// bodyTracker is a response body that, like a real one, cannot be read after
+// Close.
+type bodyTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (b *bodyTracker) Read(p []byte) (int, error) {
+	if b.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *bodyTracker) Close() error {
+	b.closed = true
+	return nil
+}
+
+// always503 answers every request with 503 and a new body.
+type always503 struct {
+	bodies []*bodyTracker
+}
+
+func (t *always503) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := &bodyTracker{Reader: strings.NewReader("attempt " + strconv.Itoa(len(t.bodies)+1))}
+	t.bodies = append(t.bodies, body)
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: body, Header: make(http.Header), Request: req}, nil
+}
+
+// checkBodiesClosed checks that no response was left open, except the last
+// one when it was returned to the caller.
+func (t *always503) checkBodiesClosed(tb testing.TB, lastReturned bool) {
+	tb.Helper()
+	for i, body := range t.bodies {
+		if want := !lastReturned || i < len(t.bodies)-1; body.closed != want {
+			tb.Errorf("body of attempt %d: closed = %v, want %v", i+1, body.closed, want)
+		}
+	}
+}
+
+// TestRetryTransport_MaxRetriesExceeded tests that retries stop after 4
+// attempts in 7 seconds, or earlier when the deadline leaves no time for the
+// next wait, and that the caller can read the last response.
 func TestRetryTransport_MaxRetriesExceeded(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
+	for _, tt := range []struct {
+		name         string
+		deadline     time.Duration
+		wantAttempts int
+		wantAfter    time.Duration
+	}{
+		{"no deadline", 0, 4, 7 * time.Second},
+		{"enough time", 30 * time.Second, 4, 7 * time.Second},
+		{"no time for the third wait", 5 * time.Second, 3, 3 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				upstream := &always503{}
+				rt := &RetryTransport{Transport: upstream, Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))}
+				ctx := context.Background()
+				if tt.deadline > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tt.deadline)
+					defer cancel()
+				}
 
-	// Transport that always returns 503
-	alwaysFail503 := &mockRoundTripper{
-		response: &http.Response{
-			StatusCode: http.StatusServiceUnavailable,
-			Body:       io.NopCloser(strings.NewReader(`{"error":"service unavailable"}`)),
-			Header:     make(http.Header),
-		},
-		err: nil,
-	}
-
-	rt := &RetryTransport{
-		Transport: alwaysFail503,
-		Logger:    logger,
-	}
-
-	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
-	resp, err := rt.RoundTrip(req)
-
-	// Should return the 503 after max retries
-	if err != nil {
-		t.Errorf("Expected no transport error, got %v", err)
-	}
-	if resp == nil {
-		t.Fatal("Expected response")
-	}
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("Expected status 503 after max retries, got %d", resp.StatusCode)
-	}
-
-	// Verify error log after max retries
-	logOutput := buf.String()
-	if !strings.Contains(logOutput, "failed after") {
-		t.Error("Expected error log after max retries exceeded")
+				start := time.Now()
+				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bunny.net/test", nil)
+				resp, err := rt.RoundTrip(req)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				upstream.checkBodiesClosed(t, true)
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if want := fmt.Sprintf("attempt %d", tt.wantAttempts); err != nil || string(body) != want || resp.StatusCode != http.StatusServiceUnavailable {
+					t.Errorf("got %d %q (error %v), want 503 %q", resp.StatusCode, body, err, want)
+				}
+				if after := time.Since(start); after != tt.wantAfter {
+					t.Errorf("returned after %v, want %v", after, tt.wantAfter)
+				}
+				if !strings.Contains(logs.String(), "no more retries") {
+					t.Errorf("missing error log: %s", logs.String())
+				}
+			})
+		})
 	}
 }
 
-// TestRetryTransport_ContextCancellation tests that retry exits on context cancellation.
+// TestRetryTransport_ContextCancellation tests that a cancellation ends the
+// wait before a retry at once, with an error and no response.
 func TestRetryTransport_ContextCancellation(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	synctest.Test(t, func(t *testing.T) {
+		upstream := &always503{}
+		rt := &RetryTransport{Transport: upstream, Logger: slog.New(slog.DiscardHandler)}
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, cancel)
 
-	// Transport that always returns 503
-	alwaysFail503 := &mockRoundTripper{
-		response: &http.Response{
-			StatusCode: http.StatusServiceUnavailable,
-			Body:       io.NopCloser(strings.NewReader(`{"error":"service unavailable"}`)),
-			Header:     make(http.Header),
-		},
-		err: nil,
-	}
-
-	rt := &RetryTransport{
-		Transport: alwaysFail503,
-		Logger:    logger,
-	}
-
-	// Create a context that we'll cancel
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// Cancel the context after a short delay
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
-	}()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bunny.net/test", nil)
-	start := time.Now()
-	resp, err := rt.RoundTrip(req)
-	duration := time.Since(start)
-
-	// Should exit early due to context cancellation
-	// Not hitting the full retry duration (which would be 1s + 2s + 4s = 7s)
-	if duration > 3*time.Second {
-		t.Errorf("Expected early exit due to context cancellation, took %v", duration)
-	}
-
-	// Should return the last 503 response or context error
-	if resp == nil && err == nil {
-		t.Error("Expected either response or error")
-	}
+		start := time.Now()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bunny.net/test", nil)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("RoundTrip = %v, %v, want no response and context.Canceled", resp, err)
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if after := time.Since(start); after != 200*time.Millisecond || len(upstream.bodies) != 1 {
+			t.Errorf("returned after %v and %d attempts, want 200ms and 1", after, len(upstream.bodies))
+		}
+		upstream.checkBodiesClosed(t, false)
+	})
 }
+
+// TestRetryTransport_ErrorOnRetry: an error on a later attempt is returned
+// without the earlier response.
+func TestRetryTransport_ErrorOnRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		upstream, broken := &always503{}, errors.New("connection reset")
+		rt := &RetryTransport{Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if len(upstream.bodies) == 1 {
+				return nil, broken
+			}
+			return upstream.RoundTrip(req)
+		})}
+		req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil || !errors.Is(err, broken) {
+			t.Errorf("RoundTrip = %v, %v, want no response and the error", resp, err)
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if !strings.Contains(logs.String(), "failed after retries") {
+			t.Errorf("missing error log: %s", logs.String())
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // TestRetryTransport_NoRetryPUTOn5xx checks that adding a record is not
 // sent again after a 5xx: bunny.net may have created the record already,

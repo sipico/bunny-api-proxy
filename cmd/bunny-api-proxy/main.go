@@ -36,6 +36,15 @@ var version = "dev"
 
 const serverShutdownTimeout = 30 * time.Second
 
+const (
+	// requestDeadline is the time for all work of one request, including
+	// every call to bunny.net and every retry. After it the client gets 504.
+	requestDeadline = 30 * time.Second
+	// serverWriteTimeout must be longer than requestDeadline: the server
+	// closes the connection after it, and the 504 has to be sent before.
+	serverWriteTimeout = 40 * time.Second
+)
+
 func main() {
 	// Handle health check subcommand for distroless container health checks
 	if len(os.Args) > 1 && os.Args[1] == "health" { // coverage-ignore: health subcommand only used in container HEALTHCHECK
@@ -174,15 +183,17 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		Logger:    logger,
 		Prefix:    "BUNNY",
 	}
-	// Wrap with RetryTransport: retries reads and deletes on timeouts and 5xx;
-	// writes are never retried (they may have been applied)
+	// Wrap with RetryTransport: retries reads and deletes on 5xx; writes are
+	// never retried (they may have been applied)
 	retryTransport := &bunny.RetryTransport{
 		Transport: loggingTransport,
 		Logger:    logger,
 	}
+	// Proxied requests bring their own deadline (see the main router). The
+	// client's timeout is for calls without a request: the key check at startup.
 	httpClient := &http.Client{
 		Transport: retryTransport,
-		Timeout:   30 * time.Second,
+		Timeout:   requestDeadline,
 	}
 	bunnyOpts = append(bunnyOpts, bunny.WithHTTPClient(httpClient))
 
@@ -213,6 +224,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	r.Use(middleware.Recoverer)
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
+	r.Use(appmiddleware.Deadline(requestDeadline))
 
 	r.Get("/health", healthHandler)
 	r.Get("/ready", readyHandler(store))
@@ -242,7 +254,7 @@ func createServer(cfg *config.Config, handler http.Handler) *http.Server {
 		Addr:         cfg.ListenAddr,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  60 * time.Second,
 	}
 }
