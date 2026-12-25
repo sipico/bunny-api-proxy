@@ -269,7 +269,9 @@ func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zo
 // scopedRecord returns a record as a scoped token sees it. Two fields are
 // null, because they are not about the record but about another resource of
 // the account: the settings of an edge script, which may be secrets, and the
-// name of the resource the record is linked to.
+// name of the resource the record is linked to. AcceleratedPullZoneId stays on
+// purpose: it is only a number that says how this record is served, and scoped
+// tokens have always seen it.
 func scopedRecord(record bunny.Record) bunny.Record {
 	record.EnviromentalVariables = nil
 	record.LinkName = nil

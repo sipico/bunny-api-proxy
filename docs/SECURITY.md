@@ -127,6 +127,8 @@ For each request:
   8. Deny if any check fails
 ```
 
+Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
+
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))
 - **Storage**: Only the hash is stored; it has a unique index for fast lookup

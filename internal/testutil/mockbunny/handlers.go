@@ -266,9 +266,9 @@ type AddRecordRequest struct {
 //     the real API does with them is not measured.
 //
 // Assumed, not measured: an update leaves the fields as they are that are not
-// in the request, and null is the same as not in the request. Measured is
-// only that the real API accepts an update without most of the fields
-// (cmd/apiprobe has the steps to find out the rest).
+// in the request, and null is the same as not in the request. Measured (CI run
+// 51865336919) is only that the real API answers 204 to an update with few
+// fields or none (cmd/apiprobe has the steps to find out the rest).
 func (req *AddRecordRequest) applyTo(rec *Record) {
 	set(&rec.TTL, req.TTL)
 	set(&rec.Value, req.Value)

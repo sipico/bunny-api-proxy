@@ -60,8 +60,8 @@ func TestRecordFields_AddAndUpdate(t *testing.T) {
 	id := s.AddZone("example.com")
 	records := fmt.Sprintf("/dnszone/%d/records", id)
 
-	// The answer of the real API to these three fields and the Ttl (measured
-	// in the API probe), here without the Ttl, whose default is not measured.
+	// Measured: the real API's answer to these fields with a Ttl (API probe),
+	// and that the Ttl is 0 without one (CI run 51865336919).
 	status, _, body := call(t, s, "PUT", records, `{"Type":3,"Name":"a","Value":"v"}`)
 	want := `{"Id":1,"Type":3,"Ttl":0,"Value":"v","Name":"a","Weight":0,"Priority":0,"Port":0,"Flags":0,"Tag":"","Accelerated":false,"AcceleratedPullZoneId":0,` +
 		`"LinkName":"","IPGeoLocationInfo":null,"GeolocationInfo":null,"MonitorStatus":0,"MonitorType":0,"GeolocationLatitude":0,"GeolocationLongitude":0,` +
