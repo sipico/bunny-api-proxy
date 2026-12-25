@@ -311,6 +311,42 @@ func TestCheckBunnyKey_ZoneFails(t *testing.T) {
 	}
 }
 
+// TestCheckBunnyKey_RefusalText: the line has bunny.net's text of a 403. One
+// that does not name the key goes first, whether the list or a zone got it.
+// The text cannot add a line or a field to the log.
+func TestCheckBunnyKey_RefusalText(t *testing.T) {
+	const byKey = `{"ErrorKey":"scopedApiKey.forbidden","Message":"No permission."}`
+	const other = `{"ErrorKey":"gateway","Message":"x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"}`
+	const otherMessage = "x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"
+	for _, tc := range []struct {
+		name, list, zone1, zone2 string
+		wantKey, wantMessage     string
+	}{
+		{"all name the key", byKey, byKey, byKey, "scopedApiKey.forbidden", "No permission."},
+		{"only the list does not", other, byKey, byKey, "gateway", otherMessage},
+		{"only the first zone does not", byKey, other, byKey, "gateway", otherMessage},
+		{"only the second zone does not", byKey, byKey, other, "gateway", otherMessage},
+		{"no structured answer", byKey, "<html>", other, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, map[string]string{"/dnszone": tc.list, "/dnszone/1": tc.zone1, "/dnszone/2": tc.zone2}[r.URL.Path])
+			}))
+			defer srv.Close()
+			line := runKeyCheckWithStore(t, srv.URL, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2}))
+			if line["error_key"] != tc.wantKey || line["error_message"] != tc.wantMessage {
+				t.Errorf("error key %q and message %q, want %q and %q", line["error_key"], line["error_message"], tc.wantKey, tc.wantMessage)
+			}
+			msg, _ := line["msg"].(string)
+			if !reflect.DeepEqual(line["zones_refused"], any([]any{1., 2.})) || !reflect.DeepEqual(line["zones_ok"], any([]any{})) ||
+				!strings.Contains(msg, "or something between the proxy and bunny.net refused the request") {
+				t.Errorf("log %v, want both zones refused and all causes", line)
+			}
+		})
+	}
+}
+
 // TestCheckBunnyKey_FirstZoneFails: without any answer about a zone, the log
 // does not say what the key lacks.
 func TestCheckBunnyKey_FirstZoneFails(t *testing.T) {
@@ -349,8 +385,8 @@ func TestCheckBunnyKey_StoreFails(t *testing.T) {
 	store := storeWithTokens(t, []int64{1})
 	_ = store.Close()
 	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, store)
-	if len(*asked) != 0 || line["level"] != "WARN" || line["error"] == nil {
-		t.Errorf("asked %v, log %v; want a warning with the error", *asked, line)
+	if msg, _ := line["msg"].(string); len(*asked) != 0 || line["level"] != "WARN" || line["error"] == nil || strings.Contains(msg, "It lacks") {
+		t.Errorf("asked %v, log %v; want a warning with the error, and not what the key lacks", *asked, line)
 	}
 }
 

@@ -312,7 +312,7 @@ func TestZoneList_FailedZone(t *testing.T) {
 		{"503", answer(http.StatusServiceUnavailable, ""), true,
 			http.StatusBadGateway, "HTTP 503", 7 * time.Second}, // after 3 retries
 		{"403 of a gateway", answer(http.StatusForbidden, "<html>"), true,
-			http.StatusBadGateway, "Your own token is not the problem", 0},
+			http.StatusBadGateway, "not allowed", 0},
 		{"another zone", answer(http.StatusOK, `{"Id":77,"Domain":"foreign.example"}`), true,
 			http.StatusBadGateway, "unexpected answer", 0},
 		{"null", answer(http.StatusOK, "null"), true,
