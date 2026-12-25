@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +110,20 @@ func TestSealOpen(t *testing.T) {
 	}
 	if _, err := Seal("", Header{}, set); err == nil {
 		t.Error("sealed without a key")
+	}
+	// The batch can be read without the account key.
+	if h, err := ReadHeader(sealed); err != nil || h.Batch != "b1" {
+		t.Errorf("ReadHeader = %+v %v", h, err)
+	}
+	path := filepath.Join(t.TempDir(), "keys.json")
+	if _, _, err := OpenFile(testAccountKey, path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file: %v", err)
+	}
+	if err := os.WriteFile(path, sealed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := OpenFile(testAccountKey, path); err != nil || len(got.Keys) != 1 {
+		t.Errorf("OpenFile = %+v %v", got, err)
 	}
 	if _, err := ReadHeader([]byte("x")); err == nil {
 		t.Error("read the header of nonsense")
