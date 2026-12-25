@@ -97,6 +97,7 @@ func checkedRetryAfter(value string) string {
 // the Client does not expect. A 5xx is a *ServerError.
 type UnexpectedStatusError struct {
 	StatusCode int
+	ErrorKey   string // as bunny.net sent it, often empty
 }
 
 // Error implements the error interface for UnexpectedStatusError.

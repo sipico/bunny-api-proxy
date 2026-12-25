@@ -75,7 +75,9 @@ func NoRedirects(client *http.Client) *http.Client {
 }
 
 // readBody reads the whole answer to req.
-//   - A 3xx gives a *RedirectError, a 429 a *RateLimitError, whatever the body.
+//   - A 3xx gives a *RedirectError, a 429 a *RateLimitError, without reading the
+//     body. (LoggingTransport reads it at DEBUG level; if the body of a 429
+//     breaks off there, the result is a *url.Error.)
 //   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
 //     the answer.
 //   - An answer that breaks off gives a *url.Error, the type http.Client uses
@@ -862,15 +864,18 @@ func parseError(statusCode int, body []byte) error {
 	default:
 		// Try to parse as structured error
 		var apiErr APIError
-		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Message != "" {
+		if err := json.Unmarshal(body, &apiErr); err != nil {
+			apiErr = APIError{}
+		}
+		if apiErr.Message != "" {
 			apiErr.StatusCode = statusCode
 			return &apiErr
 		}
-		// Fall back to an error with only the status
+		// Fall back to an error with only the status and the key, if any
 		if statusCode >= 500 {
 			return &ServerError{StatusCode: statusCode}
 		}
-		return &UnexpectedStatusError{StatusCode: statusCode}
+		return &UnexpectedStatusError{StatusCode: statusCode, ErrorKey: apiErr.ErrorKey}
 	}
 }
 

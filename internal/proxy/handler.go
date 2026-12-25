@@ -162,8 +162,12 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
+		slog.Default().Warn("bunny.net refused the request without a message", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, unexpected.StatusCode, fmt.Sprintf("bunny.net refused the request (HTTP %d).", unexpected.StatusCode))
 	case errors.As(err, &unexpected):
-		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode)
+		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
@@ -188,9 +192,21 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// mayHaveBeenApplied is added to every upstream failure except a 429: bunny.net may have
-// applied a change although it did not confirm it.
+// mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
+// may have applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
+
+// isRefusal reports a 4xx status that is about the client's own request, so
+// that the client can use it. Any other one (such as 407, 408 or 499) is about
+// the connection between the proxy and bunny.net.
+func isRefusal(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
 
 // isUpstreamTimeout reports a timeout while waiting for bunny.net,
 // including the deadline of the request itself.

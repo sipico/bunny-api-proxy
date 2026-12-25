@@ -95,8 +95,43 @@ func TestUpstreamRedirect(t *testing.T) {
 	}
 }
 
-// TestUpstreamUnexpectedStatus: a status that the endpoint does not have,
-// without an error message, gives 502 with that status and the hint.
+// TestUpstreamRefusedWithoutMessage: a 4xx about the request keeps its status
+// when bunny.net gives no message (Message is nullable in the spec). The
+// answer has a fixed text without the hint, because a refused request was not
+// applied. bunny.net's error key goes to the log only.
+func TestUpstreamRefusedWithoutMessage(t *testing.T) {
+	const key = "text-of-bunny.net"
+	for _, status := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity} {
+		for body, wantKey := range map[string]string{
+			"": "", "<html>" + key: "", `{"ErrorKey":"` + key + `","Message":null}`: key, `{"errorKey":"` + key + `"}`: key,
+		} {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				p := newTimeoutProxy(t, "info", answerAfter(0, status, body))
+				for method, path := range map[string]string{http.MethodGet: "/dnszone/1", http.MethodPut: "/dnszone/1/records", http.MethodDelete: "/dnszone/1"} {
+					before := len(logs())
+					got, answer, err := p.do(t, p.admin, method, path, recordBody)
+					want := fmt.Sprintf(`{"error":"bunny.net refused the request (HTTP %d)."}`, status)
+					if err != nil || got != status || strings.TrimSpace(answer) != want {
+						t.Errorf("%s, body %q: answer %d %s (error %v), want %d %s", method, body, got, answer, err, status, want)
+					}
+					route := strings.Replace(path, "1", "{zoneID}", 1)
+					want = fmt.Sprintf(`"level":"WARN","msg":"bunny.net refused the request without a message","method":%q,"route":%q,"status":%d,"error_key":%q}`,
+						method, route, status, wantKey)
+					if log := logs()[before:]; !strings.Contains(log, want) {
+						t.Errorf("%s, body %q: log %s, want %s", method, body, log, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestUpstreamUnexpectedStatus: a status without an error message that is
+// neither a success of the endpoint nor a refusal of the client's request
+// gives 502 with that status and the hint. A 407 or 499, for example, comes
+// from something between the proxy and bunny.net, and would mislead a client.
 func TestUpstreamUnexpectedStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -104,8 +139,9 @@ func TestUpstreamUnexpectedStatus(t *testing.T) {
 	}{
 		{http.StatusAccepted, ""},
 		{http.StatusNonAuthoritativeInfo, `{"Id":1,"Domain":"text of bunny.net"}`},
-		{http.StatusBadRequest, ""},
-		{http.StatusConflict, "<html>text of bunny.net"},
+		{http.StatusProxyAuthRequired, ""},
+		{http.StatusRequestTimeout, "<html>text of bunny.net"},
+		{499, `{"ErrorKey":"text of bunny.net","Message":null}`},
 	} {
 		logs := captureStdout(t)
 		synctest.Test(t, func(t *testing.T) {
