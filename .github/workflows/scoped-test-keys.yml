@@ -1,0 +1,77 @@
+name: Create scoped test keys
+
+# Makes the scoped bunny.net API keys that the tests use, in the test account:
+# every combination of the DNS permissions, for all zones.
+# bunny.net sends an e-mail for EVERY key (33), so run this only:
+#   - the first time;
+#   - right after replacing BUNNY_API_TEST_KEY (the file is encrypted with it,
+#     and a leaked old key still opens it; this run deletes those keys);
+#   - once a year, before the keys expire (the weekly probe fails in time).
+#
+# The result is the artifact "scoped-test-keys": one file, encrypted with
+# BUNNY_API_TEST_KEY. Commit it as .github/scoped-test-keys.json through a PR.
+# The keys now in use keep working until then; the weekly probe removes them.
+#
+# Keys for one zone are not in the file: they name the zone's ID, and no zone
+# stays in the test account. The weekly probe makes five of those itself.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scoped-test-keys
+  cancel-in-progress: false
+
+jobs:
+  create:
+    name: Create keys
+    # Only main has the file in use; without it, its keys would be deleted.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Build
+        run: go build -o "$RUNNER_TEMP/scopedkeys" ./cmd/scopedkeys
+
+      - name: Create keys
+        timeout-minutes: 25
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        # exec: a cancelled step then stops the program itself. With "go run" it
+        # would go on while the last step already cleans up.
+        run: |
+          exec "$RUNNER_TEMP/scopedkeys" create \
+            -out "$RUNNER_TEMP/scoped-test-keys.json" -report "$RUNNER_TEMP/created.md"
+
+      - name: Job summary
+        run: cat "$RUNNER_TEMP/created.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the encrypted file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scoped-test-keys
+          path: ${{ runner.temp }}/scoped-test-keys.json
+          retention-days: 7
+          if-no-files-found: error
+
+      # Without the uploaded file the new keys are lost.
+      - name: Delete the new keys after a failure
+        if: failure() || cancelled()
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        run: |
+          sleep 5  # a request that was on its way when the run was cancelled
+          "$RUNNER_TEMP/scopedkeys" clean -unused-keys

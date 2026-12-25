@@ -28,6 +28,11 @@ type ScopedKey struct {
 	Permissions []string
 	ZoneIDs     []int64   // the only zones the key may use; empty = all zones
 	ExpiresAt   time.Time // zero = never
+
+	// Set for keys made through POST /apikey/scoped.
+	id, name  string
+	resources map[string][]string
+	noZones   bool // Resources has no DNS zone: the key covers none
 }
 
 // scopedPermissions lists, per route, the permissions bunny.net accepts from
@@ -125,7 +130,7 @@ func (k *ScopedKey) hasAnyPermission(accepted []string) bool {
 // request without a zone ID (list, create, check availability), which
 // bunny.net always counts as a request for all zones.
 func (k *ScopedKey) coversZone(id int64) bool {
-	return len(k.ZoneIDs) == 0 || slices.Contains(k.ZoneIDs, id)
+	return !k.noZones && len(k.ZoneIDs) == 0 || slices.Contains(k.ZoneIDs, id)
 }
 
 // requestZoneID returns the zone ID a request names, or 0.

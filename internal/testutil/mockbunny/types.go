@@ -225,6 +225,7 @@ type State struct {
 	scanCallCount    map[int64]int         // tracks how many times scan result has been polled per zone
 	failureInjection FailureInjection      // holds failure injection state
 	scopedKeys       map[string]*ScopedKey // by key; nil = revoked
+	scopedKeyLimit   int                   // most keys POST /apikey/scoped makes; 0 = no limit
 }
 
 // NewState creates a new State instance for the mock server.
