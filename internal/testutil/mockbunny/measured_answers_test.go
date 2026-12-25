@@ -522,8 +522,7 @@ func TestMeasured_Scan(t *testing.T) {
 	running := `"Status":1,"CreatedAt":"` + moment + `","CompletedAt":null,"Records":null`
 	finished := `"Status":2,"CreatedAt":"` + moment + `","CompletedAt":"` + moment + `","Records":\[\]`
 
-	// The spelling of the domain does not matter (assumed for the scan itself;
-	// measured for the zone a scoped key needs, see scanZoneID).
+	// Capitals in the domain do not matter (assumed, not measured).
 	first := trigger(`{"Domain":"Example.COM"}`)
 	poll(first, running)
 	done := poll(first, finished)

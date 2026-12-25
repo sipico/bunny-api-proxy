@@ -545,20 +545,20 @@ Redirect records (type 5) are not exported.
 
 ### 9. DNS Scanning Operations
 
-#### Trigger Scan (POST /dnszone/{id}/records/scan)
+#### Trigger Scan (POST /dnszone/records/scan)
 
-**Request:** (no body needed)
+**Request:** `{"Domain": "example.com"}` or `{"ZoneId": 123}`, not both
 **Response:** HTTP 200
 
 ```json
 {
-  "Status": 1,
-  "Records": []
+  "JobId": "4576d62d-7370-4c02-9981-d30d87be818a",
+  "Status": 0
 }
 ```
 
 **Status Values:**
-- `0` = Not Started
+- `0` = Pending
 - `1` = In Progress
 - `2` = Completed
 - `3` = Failed
@@ -568,10 +568,21 @@ Redirect records (type 5) are not exported.
 **Response (In Progress):**
 ```json
 {
+  "JobId": "4576d62d-7370-4c02-9981-d30d87be818a",
+  "ZoneId": 123,
+  "Domain": null,
+  "AccountId": null,
   "Status": 1,
-  "Records": []
+  "CreatedAt": "2026-12-25T22:10:46.2927635+00:00",
+  "CompletedAt": null,
+  "Records": null,
+  "Error": null
 }
 ```
+
+When completed, `CompletedAt` and `Records` are set as well; the example below is
+older and shows only `Status` and `Records`. The probe and the E2E tests only saw
+scans that found no records.
 
 **Response (Completed):**
 ```json

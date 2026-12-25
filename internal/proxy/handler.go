@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
@@ -658,20 +659,26 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("export records", "zone_id", zoneID)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if namesAttachment(result.ContentDisposition) {
-		w.Header().Set("Content-Disposition", result.ContentDisposition)
+	if header := attachmentHeader(result.ContentDisposition); header != "" {
+		w.Header().Set("Content-Disposition", header)
 	}
 	w.WriteHeader(http.StatusOK)
 	//nolint:errcheck
 	w.Write(result.ZoneFile)
 }
 
-// namesAttachment reports whether a Content-Disposition header is a valid
-// attachment header with a file name that is not a path.
-func namesAttachment(header string) bool {
-	disposition, params, err := mime.ParseMediaType(header)
+// attachmentHeader returns the Content-Disposition header to send for the one
+// received from bunny.net: only the disposition and the file name that were
+// checked here, so nothing else in the received header reaches the client. It
+// returns "" if that is not an attachment with a plain file name.
+func attachmentHeader(received string) string {
+	disposition, params, err := mime.ParseMediaType(received)
 	name := params["filename"]
-	return err == nil && disposition == "attachment" && name != "" && !strings.ContainsAny(name, `/\`)
+	if err != nil || disposition != "attachment" || name == "" || name == "." || name == ".." ||
+		strings.ContainsFunc(name, func(r rune) bool { return r == '/' || r == '\\' || unicode.IsControl(r) }) {
+		return ""
+	}
+	return mime.FormatMediaType(disposition, map[string]string{"filename": name})
 }
 
 // HandleEnableDNSSEC enables DNSSEC for a DNS zone.
