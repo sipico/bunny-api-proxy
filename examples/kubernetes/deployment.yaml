@@ -28,10 +28,13 @@ spec:
       labels:
         app: bunny-api-proxy
         version: "2026.01.2"
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
-        prometheus.io/path: "/metrics"
+      # Prometheus metrics are not on port 8080, but on a second address that
+      # only the pod itself can reach. To scrape them, uncomment these lines and
+      # METRICS_LISTEN_ADDR below. Every pod in the cluster can then read them.
+      # annotations:
+      #   prometheus.io/scrape: "true"
+      #   prometheus.io/port: "9090"
+      #   prometheus.io/path: "/metrics"
 
     spec:
       # Security context (pod-level)
@@ -51,8 +54,9 @@ spec:
       # DNS policy
       dnsPolicy: ClusterFirst
 
-      # Image pull policy
-      imagePullPolicy: IfNotPresent
+      # The proxy may take 45 seconds to finish the requests in progress;
+      # by default, Kubernetes kills it after 30 seconds.
+      terminationGracePeriodSeconds: 50
 
       containers:
       - name: bunny-api-proxy
@@ -95,6 +99,8 @@ spec:
           value: ":8080"
         - name: DATABASE_PATH
           value: "/data/proxy.db"
+        # - name: METRICS_LISTEN_ADDR
+        #   value: ":9090"
         - name: DATABASE_AUTO_INIT
           value: "true"
 
@@ -155,13 +161,6 @@ spec:
           mountPath: /tmp
         - name: run
           mountPath: /run
-
-        # Lifecycle hooks (optional)
-        lifecycle:
-          preStop:
-            exec:
-              # Give proxy time to drain connections
-              command: ["/bin/sh", "-c", "sleep 15"]
 
       # Volumes
       volumes:

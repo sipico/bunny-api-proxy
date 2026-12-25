@@ -417,7 +417,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - The SQLite database contains token hashes: restrict access to it
    - The container runs as the distroless `nonroot` user (UID/GID 65532), which must own the data directory
    - **Bind mounts:** `chown 65532:65532` and `chmod 700` the host directory before the first start
-   - **Docker-managed volumes:** the image has no `/data` directory, so Docker creates a new volume owned by root. Give it to UID 65532 once, for example `docker run --rm -v <volume>:/data alpine chown 65532:65532 /data`
+   - **Docker-managed volumes:** nothing to do; Docker gives a new volume to this user. With an image up to release 2026.11.1 it belongs to root: give it to UID 65532 once, for example `docker run --rm -v <volume>:/data alpine chown 65532:65532 /data`
+   - **Another user (`--user`):** Docker also gives an empty volume that you prepared yourself to UID 65532. Prevent that with `-v <volume>:/data:nocopy`
    - Never share the database volume between multiple containers
    - See the comments in `docker-compose.yml` for both setups
 

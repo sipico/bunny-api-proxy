@@ -227,8 +227,8 @@ func TestTimeouts_Permanent5xx(t *testing.T) {
 }
 
 // TestTimeouts_IncompleteAnswer: bunny.net starts its answer to a write and
-// then breaks the connection (HTTP/1.1), resets the stream (HTTP/2, which the
-// real API speaks) or sends nothing more.
+// then breaks the connection (HTTP/1.1), resets the stream (HTTP/2, which Go
+// uses when the server offers it) or sends nothing more.
 func TestTimeouts_IncompleteAnswer(t *testing.T) {
 	partial := func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusCreated)

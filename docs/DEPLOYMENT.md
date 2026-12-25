@@ -145,6 +145,7 @@ services:
     image: ghcr.io/sipico/bunny-api-proxy:latest
     container_name: bunny-api-proxy
     restart: unless-stopped
+    stop_grace_period: 50s
 
     environment:
       BUNNY_API_KEY: ${BUNNY_API_KEY}  # Required
@@ -159,7 +160,7 @@ services:
       - bunny-proxy-data:/data
 
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "/app/bunny-api-proxy", "health"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -170,7 +171,7 @@ volumes:
     driver: local
 ```
 
-When stopped, the proxy first finishes the requests in progress, for at most 45 seconds, but Docker kills it after 10 seconds. To give it the time, add `stop_grace_period: 50s` to the service.
+When stopped, the proxy first finishes the requests in progress, for at most 45 seconds. By default, Docker kills it after 10 seconds and Kubernetes after 30. So the examples in this guide give it 50 seconds: `stop_grace_period: 50s` in Docker Compose, `terminationGracePeriodSeconds: 50` in Kubernetes and `TimeoutStopSec=50s` in systemd. With `docker run`, add `--stop-timeout 50`.
 
 ### Environment File
 
@@ -213,6 +214,7 @@ services:
     image: ghcr.io/sipico/bunny-api-proxy:latest
     container_name: bunny-api-proxy
     restart: unless-stopped
+    stop_grace_period: 50s
 
     environment:
       BUNNY_API_KEY: ${BUNNY_API_KEY}  # Required
@@ -231,7 +233,7 @@ services:
       - "traefik.http.services.bunny-api-proxy.loadbalancer.server.port=8080"
 
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "/app/bunny-api-proxy", "health"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -538,6 +540,9 @@ spec:
       labels:
         app: bunny-api-proxy
     spec:
+      terminationGracePeriodSeconds: 50
+      securityContext:
+        fsGroup: 65532  # the image's user must be able to write to the volume
       containers:
       - name: bunny-api-proxy
         image: ghcr.io/sipico/bunny-api-proxy:latest
@@ -648,7 +653,8 @@ Group=bunny
 WorkingDirectory=/var/lib/bunny-api-proxy
 
 # Environment variables
-EnvironmentFile=/etc/bunny-api-proxy/env  # Contains BUNNY_API_KEY
+# The file contains BUNNY_API_KEY
+EnvironmentFile=/etc/bunny-api-proxy/env
 Environment="LOG_LEVEL=info"
 Environment="LISTEN_ADDR=:8080"
 Environment="DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db"
@@ -664,6 +670,7 @@ ReadWritePaths=/var/lib/bunny-api-proxy
 ExecStart=/usr/local/bin/bunny-api-proxy
 Restart=on-failure
 RestartSec=10
+TimeoutStopSec=50s
 
 # Logging
 StandardOutput=journal
@@ -974,8 +981,10 @@ Already included in Dockerfile:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+  CMD ["/app/bunny-api-proxy", "health"]
 ```
+
+The image has no shell, `wget` or `curl`, so a health check of your own must use this command too.
 
 ### Monitoring with Prometheus
 
@@ -1140,7 +1149,7 @@ docker logs bunny-api-proxy
 | `bunny.net key is invalid, expired or deleted` (the proxy runs, but every request to bunny.net fails) | [Replace the key](SECURITY.md#bunnynet-master-api-key-management) |
 | `bunny.net key cannot list all zones` | Check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
 | `address already in use` | Change port or stop existing container |
-| `permission denied` | Run with `--user 1000:1000` or ensure volume permissions |
+| `permission denied` or `unable to open database file` | The container runs as UID 65532, which must own the data directory; see [Volume Permissions](SECURITY.md#44-container-security) |
 
 ### Database Errors
 
