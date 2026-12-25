@@ -198,7 +198,7 @@ func TestUpstreamAnswerSize(t *testing.T) {
 						}
 						return
 					}
-					if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, "aaaa") {
+					if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, answer[:64]) {
 						t.Errorf("answer %d %.300s (error %v), want 502 with the reason, the hint, and nothing of the large answer", status, body, err)
 					}
 					if n := <-written; n > limit+margin {
@@ -208,7 +208,8 @@ func TestUpstreamAnswerSize(t *testing.T) {
 					if want := fmt.Sprintf(`"msg":"answer from bunny.net is too large","status":%d,"limit_bytes":33554432`, tc.status); !strings.Contains(log, want) {
 						t.Errorf("log %.2000s, want %s", log, want)
 					}
-					if strings.Contains(log, "aaaa") {
+					// Long enough that a random request ID cannot contain it.
+					if strings.Contains(log, answer[:64]) {
 						t.Error("a part of the large answer is in the log")
 					}
 				})
