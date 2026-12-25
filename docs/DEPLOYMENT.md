@@ -50,16 +50,16 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 ### bunny.net Account
 
 - Active bunny.net account with DNS zones configured
-- Master API key from your bunny.net account settings
+- bunny.net API key for the proxy (see below)
 - At least one DNS zone to test with
 
 ### Required Credentials
 
 Before deployment, you'll need:
 
-1. **bunny.net Master API Key**: Your master API key from bunny.net account settings
-   - Used during bootstrap to create the first admin token
-   - Get this from: bunny.net Dashboard > Account Settings > API
+1. **bunny.net API Key** (called the master key in this guide)
+   - Used for every request to bunny.net, and once to create the first admin token
+   - Recommended: a scoped bunny.net key with only `DnsZone` permissions, for all DNS zones. See [which key to use](SECURITY.md#bunnynet-master-api-key-management). The account key works too, but gives access to your whole bunny.net account
 
 ## Quick Start (Docker)
 
@@ -70,7 +70,7 @@ The simplest way to deploy Bunny API Proxy is using Docker.
 ```bash
 docker run -d \
   --name bunny-api-proxy \
-  -e BUNNY_API_KEY="your-bunny-net-master-api-key" \
+  -e BUNNY_API_KEY="your-bunny-net-api-key" \
   -e LOG_LEVEL="info" \
   -p 8080:8080 \
   -v bunny-proxy-data:/data \
@@ -83,7 +83,7 @@ docker run -d \
 |------|---------|
 | `-d` | Run in background (detached mode) |
 | `--name bunny-api-proxy` | Assign a container name for easier management |
-| `-e BUNNY_API_KEY` | **Required**: Your bunny.net master API key |
+| `-e BUNNY_API_KEY` | **Required**: Your bunny.net API key |
 | `-e LOG_LEVEL` | Optional: info (default), debug, warn, or error |
 | `-p 8080:8080` | Map container port 8080 to host port 8080 |
 | `-v bunny-proxy-data:/data` | Mount Docker volume for persistent database storage |
@@ -152,7 +152,7 @@ volumes:
 Create a `.env` file in the same directory:
 
 ```bash
-BUNNY_API_KEY=your-bunny-net-master-api-key  # Required
+BUNNY_API_KEY=your-bunny-net-api-key  # Required
 LOG_LEVEL=info
 ```
 
@@ -255,7 +255,7 @@ networks:
 For this setup, update your `.env` file:
 
 ```bash
-BUNNY_API_KEY=your-bunny-net-master-api-key  # Required
+BUNNY_API_KEY=your-bunny-net-api-key  # Required
 LOG_LEVEL=info
 PROXY_HOSTNAME=api-proxy.example.com
 ACME_EMAIL=admin@example.com
@@ -267,12 +267,12 @@ After successful deployment, follow these steps to configure the proxy:
 
 ### Step 1: Bootstrap - Create First Admin Token
 
-Use your bunny.net master API key (the same one from `BUNNY_API_KEY` environment variable) to create the first admin token:
+Use your bunny.net API key (the same one from the `BUNNY_API_KEY` environment variable) to create the first admin token:
 
 ```bash
 # Bootstrap with your bunny.net master API key
 curl -X POST http://localhost:8080/admin/api/tokens \
-  -H "AccessKey: your-bunny-net-master-api-key" \
+  -H "AccessKey: your-bunny-net-api-key" \
   -H "Content-Type: application/json" \
   -d '{"name": "initial-admin", "is_admin": true}'
 
@@ -343,7 +343,7 @@ All configuration is done via environment variables. They must be set before the
 
 | Variable | Type | Required | Default | Description |
 |----------|------|----------|---------|-------------|
-| `BUNNY_API_KEY` | String | **Yes** | - | Your bunny.net master API key. Used for proxying requests to bunny.net and for bootstrap authentication. |
+| `BUNNY_API_KEY` | String | **Yes** | - | bunny.net API key, scoped to DNS (recommended) or the account key. Used for proxying requests to bunny.net and for bootstrap authentication. Read at startup: restart the proxy after [replacing it](SECURITY.md#bunnynet-master-api-key-management). |
 | `LOG_LEVEL` | String | No | `info` | Logging verbosity: `debug`, `info`, `warn`, `error`. Can be changed dynamically via Admin API without restart. |
 | `LISTEN_ADDR` | Address | No | `:8080` | HTTP server listen address (public API). Must match container port mapping if using Docker. |
 | `DATABASE_PATH` | File path | No | `/data/proxy.db` | SQLite database file location. Should be on a mounted volume for persistence. |
@@ -354,7 +354,7 @@ All configuration is done via environment variables. They must be set before the
 
 **Development (verbose logging):**
 ```bash
-BUNNY_API_KEY=your-bunny-net-master-api-key
+BUNNY_API_KEY=your-bunny-net-api-key
 LOG_LEVEL=debug
 LISTEN_ADDR=:8080
 DATABASE_PATH=/data/proxy.db
@@ -362,7 +362,7 @@ DATABASE_PATH=/data/proxy.db
 
 **Production (minimal logging):**
 ```bash
-BUNNY_API_KEY=your-bunny-net-master-api-key
+BUNNY_API_KEY=your-bunny-net-api-key
 LOG_LEVEL=warn
 LISTEN_ADDR=:8080
 DATABASE_PATH=/data/proxy.db
@@ -384,6 +384,7 @@ LOG_LEVEL=debug
    - Store securely in a password manager or secrets manager
    - Never commit to version control
    - The key is used both for proxying to bunny.net and bootstrap authentication
+   - Use a [scoped bunny.net key](SECURITY.md#bunnynet-master-api-key-management) with only `DnsZone` permissions
 
 2. **Protect Admin Tokens**
    - Store admin tokens securely after creation
@@ -473,7 +474,7 @@ metadata:
   name: bunny-api-proxy-secret
 type: Opaque
 stringData:
-  BUNNY_API_KEY: "your-bunny-net-master-api-key"  # Replace with actual key
+  BUNNY_API_KEY: "your-bunny-net-api-key"  # Replace with actual key
 
 ---
 apiVersion: v1
@@ -656,7 +657,7 @@ sudo chmod 700 /var/lib/bunny-api-proxy
 
 # Create environment file with API key (secure permissions)
 sudo mkdir -p /etc/bunny-api-proxy
-echo 'BUNNY_API_KEY=your-bunny-net-master-api-key' | sudo tee /etc/bunny-api-proxy/env
+echo 'BUNNY_API_KEY=your-bunny-net-api-key' | sudo tee /etc/bunny-api-proxy/env
 sudo chmod 600 /etc/bunny-api-proxy/env
 sudo chown root:bunny /etc/bunny-api-proxy/env
 
@@ -841,7 +842,7 @@ All admin tokens are stored as hashes and cannot be recovered.
 2. If no admin tokens exist, the master key can create a new admin:
    ```bash
    curl -X POST http://localhost:8080/admin/api/tokens \
-     -H "AccessKey: your-bunny-net-master-api-key" \
+     -H "AccessKey: your-bunny-net-api-key" \
      -H "Content-Type: application/json" \
      -d '{"name": "recovery-admin", "is_admin": true}'
    ```
@@ -878,7 +879,7 @@ docker rm bunny-api-proxy
 # Start with the new image (same command as initial deployment)
 docker run -d \
   --name bunny-api-proxy \
-  -e BUNNY_API_KEY="your-bunny-net-master-api-key" \
+  -e BUNNY_API_KEY="your-bunny-net-api-key" \
   -p 8080:8080 \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
@@ -1108,6 +1109,8 @@ docker logs bunny-api-proxy
 | Error | Solution |
 |-------|----------|
 | `BUNNY_API_KEY environment variable is required` | Add `-e BUNNY_API_KEY=...` to docker run with your bunny.net API key |
+| `bunny.net key is invalid, expired or deleted` (the proxy runs, but every request to bunny.net fails) | [Replace the key](SECURITY.md#bunnynet-master-api-key-management) |
+| `bunny.net key cannot list all zones` | Check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
 | `address already in use` | Change port or stop existing container |
 | `permission denied` | Run with `--user 1000:1000` or ensure volume permissions |
 

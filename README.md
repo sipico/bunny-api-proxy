@@ -13,15 +13,35 @@ An API proxy for bunny.net that enables scoped and limited API keys. Perfect for
 - **Scoped Tokens** - Create tokens with granular permissions for specific zones and operations
 - **Admin Tokens** - Full-access tokens for management operations
 - **Bootstrap Security** - Master key can only create the first admin token, then is locked out
-- **DNS API Support** - All of bunny.net's DNS zone endpoints; scoped tokens for records, admin tokens for the rest (see [docs/API.md](docs/API.md#implemented-endpoints))
+- **DNS API Support** - 18 of bunny.net's 19 DNS zone endpoints; scoped tokens for records, admin tokens for the rest (see [docs/API.md](docs/API.md#implemented-endpoints))
 - **SQLite Storage** - Lightweight, embedded database with persistent storage
 - **Structured Logging** - JSON-formatted logs with runtime log level control
 - **Health Endpoints** - Liveness and readiness probes for container orchestration
 - **Comprehensive Tests** - >85% test coverage with security scanning
 
+## Do You Need the Proxy?
+
+bunny.net has its own [scoped API keys](https://bunny.net/docs/account/scoped-api-keys). They can be limited to products, to zones, to reading, to IP addresses and to an expiry date. If that is enough, use them directly.
+
+Use the proxy when a client should get less than bunny.net's keys can express:
+
+- **Record types**: for example only `TXT` records for ACME DNS-01. bunny.net's `DnsZone.Update` allows changes to every record in the zone, also `A` and `MX`.
+- **Separate rights to add, update and delete records**: bunny.net has one permission for all three.
+
+### Which bunny.net key to give the proxy
+
+The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only these permissions is safer. Give it access to **all** DNS zones:
+
+| Use | Permissions |
+|---|---|
+| Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
+| All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+
+See [docs/SECURITY.md](docs/SECURITY.md#bunnynet-master-api-key-management) for expiry, IP allow-list and how to replace the key.
+
 ## Quick Start
 
-You need your bunny.net API key (Account settings → API) and a DNS zone that already exists in bunny.net. The examples use `example.com`; replace it with your zone. They use `curl` and [`jq`](https://jqlang.org/).
+You need a bunny.net API key ([which one](#which-bunnynet-key-to-give-the-proxy)) and a DNS zone that already exists in bunny.net. The examples use `example.com`; replace it with your zone. They use `curl` and [`jq`](https://jqlang.org/).
 
 ### 1. Start the proxy
 
@@ -109,7 +129,7 @@ All configuration is via environment variables:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BUNNY_API_KEY` | (required) | Your bunny.net API key. Used to call bunny.net and, once, to create the first admin token. Never stored. |
+| `BUNNY_API_KEY` | (required) | bunny.net API key, [scoped to DNS](#which-bunnynet-key-to-give-the-proxy) or the account key. Used to call bunny.net and, once, to create the first admin token. Never stored. |
 | `LISTEN_ADDR` | `:8080` | Address of the API |
 | `DATABASE_PATH` | `/data/proxy.db` | SQLite database path |
 | `LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |
