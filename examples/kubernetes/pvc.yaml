@@ -18,11 +18,11 @@ spec:
     - ReadWriteOnce
 
   # Storage class determines what type of storage is used
-  # Leave empty to use default storage class
+  # Without this field, the cluster uses its default storage class. Do not set
+  # it to "": that turns automatic provisioning off.
   # Examples: fast-ssd, standard, aws-ebs, gcp-pd, azure-managed-disk
   #
   # storageClassName: fast-ssd
-  storageClassName: ""  # Use default storage class
 
   resources:
     requests:

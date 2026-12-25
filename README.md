@@ -48,11 +48,13 @@ You need a bunny.net API key ([which one](#which-bunnynet-key-to-give-the-proxy)
 ```bash
 export BUNNY_API_KEY=your-bunny-net-api-key
 docker run -d --name bunny-api-proxy \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e BUNNY_API_KEY \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
 ```
+
+Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
 
 The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
 
@@ -440,7 +442,8 @@ Common error codes:
 git clone https://github.com/sipico/bunny-api-proxy.git
 cd bunny-api-proxy
 go build -o bunny-api-proxy ./cmd/bunny-api-proxy
-./bunny-api-proxy
+export BUNNY_API_KEY=your-bunny-net-api-key
+LISTEN_ADDR=127.0.0.1:8080 DATABASE_PATH=./proxy.db ./bunny-api-proxy
 ```
 
 ### Development

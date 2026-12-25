@@ -218,6 +218,10 @@ jobs:
           docker build -t "$IMAGE" -f .claude/docker/Dockerfile.prebuilt ci-build
           bash .claude/scripts/check-examples.sh start
 
+      - name: Try the allow list and rate limits of Traefik and nginx
+        if: ${{ !cancelled() }}
+        run: bash .claude/scripts/check-examples.sh front
+
       - name: Start them with the image users build (Dockerfile)
         if: ${{ !cancelled() }}
         run: |

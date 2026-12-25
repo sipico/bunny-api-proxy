@@ -212,9 +212,9 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
    - Proxy detects TLS via `r.TLS != nil` in request context
 
    ```bash
-   # Example: Running behind Traefik on localhost
-   # Traefik handles TLS on 443, proxies to app on 8080
-   docker run -p 8080:8080 bunny-api-proxy
+   # Example: behind a reverse proxy on the same machine. It handles TLS on 443
+   # and forwards to port 8080, which other machines cannot reach.
+   docker run -p 127.0.0.1:8080:8080 bunny-api-proxy
    ```
 
 2. **Network Isolation**
@@ -224,7 +224,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 
 3. **DDoS & Rate Limiting**
    - Use reverse proxy or CDN (Cloudflare) for DDoS protection
-   - Implement rate limiting at reverse proxy level
+   - Limit `/admin` to your own addresses and set rate limits in the reverse proxy: [working examples](DEPLOYMENT.md#allow-list-and-rate-limiting)
    - Monitor for suspicious auth attempts
 
 #### Environment Configuration
@@ -551,7 +551,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Threat**: High-volume traffic or brute-force attacks on authentication
 
 **Mitigation** (user's responsibility):
-- Deploy behind a reverse proxy with rate limiting enabled (see [DEPLOYMENT.md](DEPLOYMENT.md#rate-limiting))
+- Deploy behind a reverse proxy with rate limiting enabled (see [DEPLOYMENT.md](DEPLOYMENT.md#allow-list-and-rate-limiting))
 - Apply recommended limits: 10 req/s on `/admin/api/*`, 50 req/s on `/dnszone/*`
 - Use a CDN or WAF for additional DDoS protection if needed
 - Never expose port 8080 directly to the internet
