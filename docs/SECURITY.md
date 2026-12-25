@@ -330,6 +330,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    | Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
    | All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
 
+   These permissions are checked against the real bunny.net API: the end-to-end tests run with a DNS-only key, and a weekly check tries every combination.
+
    - Add no other products, and do not choose "Grant all permissions and resources".
    - **Selected zones:** do not limit the key to selected zones. bunny.net then refuses to list zones, so `GET /dnszone` fails for every token, and the certbot hook uses it to find the zone. Limit the zones in the proxy's scoped tokens instead.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.

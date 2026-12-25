@@ -204,6 +204,18 @@ func (p *Prober) Run(ctx context.Context) {
 
 	// The real API answers 400 dnszone.name_taken; the spec documents 400.
 	p.do(ctx, "create zone again", http.MethodPost, "/dnszone", nil, map[string]any{"Domain": p.Domain()}, "")
+	// How the list searches is not documented; see the recordings.
+	name, _, _ := strings.Cut(p.Domain(), ".")
+	for _, search := range [][2]string{
+		{"exact", p.Domain()},
+		{"uppercase", strings.ToUpper(p.Domain())},
+		{"start", name[:len(name)-1]},
+		{"middle", name[1 : len(name)-1]},
+		{"end", "probe.xyz"},
+		{"subdomain", "www." + p.Domain()},
+	} {
+		p.do(ctx, "search zones: "+search[0], http.MethodGet, "/dnszone", url.Values{"search": {search[1]}}, nil, "")
+	}
 	p.do(ctx, "get zone", http.MethodGet, zone, nil, nil, "")
 	p.do(ctx, "get zone (view=Lite)", http.MethodGet, zone, url.Values{"view": {"1"}}, nil, "")
 

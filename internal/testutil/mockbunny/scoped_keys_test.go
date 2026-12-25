@@ -152,18 +152,35 @@ func TestScopedKey_Zones(t *testing.T) {
 	}
 }
 
-// TestScopedKey_ScanByDomain: without a zone ID a scan needs all zones.
+// TestScopedKey_ScanByDomain: without a zone ID in the request, the zones of
+// the key do not matter.
 func TestScopedKey_ScanByDomain(t *testing.T) {
 	e := newScopedEnv(t)
 	e.s.AddScopedKey(ScopedKey{Key: "limited", Permissions: allPermissions, ZoneIDs: []int64{e.zone}})
 	e.s.AddScopedKey(ScopedKey{Key: "all", Permissions: []string{PermissionUpdate}})
 	const path = "/dnszone/records/scan"
-	for _, body := range []string{`{"Domain":"one.example"}`, `not json`} {
-		status, resp := e.do(t, "limited", http.MethodPost, path, body)
-		wantForbidden(t, status, resp)
+	for _, key := range []string{"limited", "all"} {
+		if status, resp := e.do(t, key, http.MethodPost, path, `{"Domain":"one.example"}`); status != http.StatusOK {
+			t.Errorf("%s: got %d %s", key, status, resp)
+		}
+		if status, resp := e.do(t, key, http.MethodPost, path, `not json`); status != http.StatusBadRequest {
+			t.Errorf("%s, not JSON: got %d %s", key, status, resp)
+		}
 	}
-	if status, resp := e.do(t, "all", http.MethodPost, path, `{"Domain":"one.example"}`); status != http.StatusOK {
-		t.Errorf("key for all zones: got %d %s", status, resp)
+}
+
+// TestScopedKey_ForbiddenBody: the two spellings of the real API.
+func TestScopedKey_ForbiddenBody(t *testing.T) {
+	e := newScopedEnv(t)
+	e.s.AddScopedKey(ScopedKey{Key: testScopedKey, Permissions: []string{PermissionCreate}})
+	for path, want := range map[string]string{
+		"/dnszone":              `{"errorKey":"scopedApiKey.forbidden","message":"The scoped API key does not have permission to perform this action.","field":"ScopedApiKey"}`,
+		"/dnszone/1/export":     `{"errorKey":"scopedApiKey.forbidden","message":"The scoped API key does not have permission to perform this action.","field":"ScopedApiKey"}`,
+		"/dnszone/1/statistics": `{"ErrorKey":"scopedApiKey.forbidden","Field":"ScopedApiKey","Message":"The scoped API key does not have permission to perform this action."}`,
+	} {
+		if status, body := e.do(t, testScopedKey, http.MethodGet, path, ""); status != http.StatusForbidden || body != want {
+			t.Errorf("GET %s: %d %s", path, status, body)
+		}
 	}
 }
 

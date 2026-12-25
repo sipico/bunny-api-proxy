@@ -29,8 +29,8 @@ type scopedResourceInfo struct {
 }
 
 // scopedResources is the answer of GET /apikey/scoped/permissions, for the
-// products the mock knows. That only DnsZone.Create is "wildcard only" (needs
-// a key for all zones) is our assumption: the spec shows no values.
+// products the mock knows. Only DnsZone.Create is "wildcard only" (needs a key
+// for all zones), as the real API says.
 var scopedResources = map[string]scopedResourceInfo{
 	zoneResource: {DisplayName: "DNS", Permissions: map[string]scopedPermissionInfo{
 		PermissionRead: {}, PermissionUpdate: {}, PermissionCreate: {WildcardOnly: true},

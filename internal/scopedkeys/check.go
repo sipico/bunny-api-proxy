@@ -22,7 +22,7 @@ const renewBefore = 30 * 24 * time.Hour
 const missingZone = 2_000_000_000
 
 // call is one request of the check. {A} and {B} stand for the zone IDs,
-// {DOMAIN} for zone A's domain, {MISSING} for the ID of a zone that is not in
+// {DOMAIN} and {DOMAIN_B} for their domains, {MISSING} for the ID of a zone that is not in
 // the account.
 //
 // No call has a lasting effect: where the endpoint would, the request is one
@@ -47,12 +47,13 @@ func (c call) label() string {
 }
 
 func calls() []call {
-	list := make([]call, 0, 33)
+	list := make([]call, 0, 34)
 	list = append(list, []call{
 		{method: "GET", path: "/dnszone"},
 		{method: "POST", path: "/dnszone", body: `{"Domain":"{DOMAIN}"}`},
 		{method: "POST", path: "/dnszone/checkavailability", body: `{"Name":"{DOMAIN}"}`},
 		{method: "POST", path: "/dnszone/records/scan", body: `{"Domain":"{DOMAIN}"}`, statusVaries: true},
+		{method: "POST", path: "/dnszone/records/scan", body: `{"Domain":"{DOMAIN_B}"}`, statusVaries: true},
 		{method: "DELETE", path: "/dnszone/{MISSING}"},
 	}...)
 	for _, zone := range []string{"{A}", "{B}"} {
@@ -90,7 +91,7 @@ var deletions = []struct {
 
 func (c call) fill(a, b zone) call {
 	r := strings.NewReplacer("{A}", fmt.Sprint(a.ID), "{B}", fmt.Sprint(b.ID),
-		"{DOMAIN}", a.Domain, "{MISSING}", fmt.Sprint(missingZone))
+		"{DOMAIN}", a.Domain, "{DOMAIN_B}", b.Domain, "{MISSING}", fmt.Sprint(missingZone))
 	c.path, c.body = r.Replace(c.path), r.Replace(c.body)
 	return c
 }
