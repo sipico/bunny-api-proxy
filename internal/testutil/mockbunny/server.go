@@ -2,7 +2,6 @@ package mockbunny
 
 import (
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"time"
@@ -25,6 +24,7 @@ type Server struct {
 // The state is initialized with empty zones and auto-incrementing IDs.
 // If DEBUG environment variable is set to "true", HTTP request/response logging is enabled.
 // If BUNNY_API_KEY is set, API key authentication is required for DNS API endpoints.
+// AddScopedKey registers further keys with limited access.
 func New() *Server {
 	state := NewState()
 
@@ -65,11 +65,10 @@ func New() *Server {
 	// Apply failure injection middleware
 	r.Use(FailureInjectionMiddleware(state))
 
-	// Wire up DNS API handlers with authentication (if API key is configured)
+	// Wire up DNS API handlers with authentication (if an API key is configured
+	// or a scoped key is registered)
 	r.Group(func(r chi.Router) {
-		if apiKey != "" {
-			r.Use(server.authMiddleware)
-		}
+		r.Use(server.authMiddleware)
 		r.Get("/dnszone", server.handleListZones)
 		r.Post("/dnszone", server.handleCreateZone)
 		r.Post("/dnszone/checkavailability", server.handleCheckAvailability)
@@ -100,32 +99,6 @@ func New() *Server {
 	})
 
 	return server
-}
-
-// authMiddleware validates the AccessKey header against the configured API key.
-// Returns 401 Unauthorized if the key is missing or doesn't match.
-func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		accessKey := r.Header.Get("AccessKey")
-
-		if accessKey == "" {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			//nolint:errcheck // Error responses are best effort
-			w.Write([]byte(`{"ErrorKey":"unauthorized","Message":"The request authorization header is not valid.\r"}`))
-			return
-		}
-
-		if accessKey != s.apiKey {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			//nolint:errcheck // Error responses are best effort
-			w.Write([]byte(`{"ErrorKey":"unauthorized","Message":"The request authorization header is not valid.\r"}`))
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
 }
 
 // URL returns the base URL of the mock server.
