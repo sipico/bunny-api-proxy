@@ -142,40 +142,45 @@ func excerpt(b []byte) string {
 	return string(b)
 }
 
-// zone finds a zone by its domain. ID 0 means that there is none.
-func (c *Client) zone(ctx context.Context, domain string) (Zone, error) {
-	var list struct {
-		Items []struct {
-			ID     int64 `json:"Id"`
-			Domain string
-		}
-	}
-	if err := c.account(ctx, http.MethodGet, "/dnszone?search="+url.QueryEscape(domain), nil, &list); err != nil {
-		return Zone{}, err
-	}
-	for _, z := range list.Items {
-		if strings.EqualFold(z.Domain, domain) {
-			return Zone{ID: z.ID, Domain: domain}, nil
-		}
-	}
-	return Zone{Domain: domain}, nil
+// zone is one of the two temporary zones of a check.
+type zone struct {
+	ID     int64 `json:"Id"`
+	Domain string
 }
 
-func (c *Client) ensureZone(ctx context.Context, domain string) (Zone, error) {
-	z, err := c.zone(ctx, domain)
-	if err != nil || z.ID != 0 {
-		return z, err
+// zoneSuffix marks the temporary zones of a check.
+const zoneSuffix = "-bapkeys.xyz"
+
+// IsCheckZone reports whether a zone is a temporary zone of a running check,
+// so that other tests that want an empty account can leave it out.
+func IsCheckZone(domain string) bool { return strings.HasSuffix(domain, zoneSuffix) }
+
+func (c *Client) createZone(ctx context.Context, domain string) (zone, error) {
+	z := zone{}
+	err := c.account(ctx, http.MethodPost, "/dnszone", map[string]string{"Domain": domain}, &z)
+	if err == nil && z.ID == 0 {
+		err = fmt.Errorf("bunny.net created %s without an ID", domain)
 	}
-	var created struct {
-		ID int64 `json:"Id"`
+	z.Domain = domain
+	return z, err
+}
+
+// deleteCheckZones deletes the zones of this check and of earlier ones that
+// were interrupted, and no others.
+func (c *Client) deleteCheckZones(ctx context.Context) error {
+	var list struct{ Items []zone }
+	if err := c.account(ctx, http.MethodGet, "/dnszone?perPage=1000", nil, &list); err != nil {
+		return err
 	}
-	if err := c.account(ctx, http.MethodPost, "/dnszone", map[string]string{"Domain": domain}, &created); err != nil {
-		return Zone{}, err
+	for _, z := range list.Items {
+		if !IsCheckZone(z.Domain) {
+			continue
+		}
+		if err := c.account(ctx, http.MethodDelete, fmt.Sprintf("/dnszone/%d", z.ID), nil, nil); err != nil {
+			return err
+		}
 	}
-	if created.ID == 0 {
-		return Zone{}, fmt.Errorf("bunny.net created %s without an ID", domain)
-	}
-	return Zone{ID: created.ID, Domain: domain}, nil
+	return nil
 }
 
 type resourceTypes map[string]struct {

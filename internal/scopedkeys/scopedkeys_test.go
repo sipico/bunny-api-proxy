@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -68,7 +68,7 @@ func keyNames(t *testing.T, c *Client) []string {
 }
 
 func TestSealOpen(t *testing.T) {
-	set := &Set{ZoneA: Zone{ID: 7, Domain: domainA}, Keys: []Key{{Name: "x", Key: "bnyscpd_very-secret"}}}
+	set := &Set{Keys: []Key{{Name: "x", Key: "bnyscpd_very-secret"}}}
 	sealed, err := Seal(testAccountKey, Header{Batch: "b1", Expires: now}, set)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestSealOpen(t *testing.T) {
 		t.Fatal("the file shows a key")
 	}
 	h, got, err := Open(testAccountKey, sealed)
-	if err != nil || h.Batch != "b1" || !h.Expires.Equal(now) || got.ZoneA.ID != 7 {
+	if err != nil || h.Batch != "b1" || !h.Expires.Equal(now) {
 		t.Fatalf("Open = %+v %+v %v", h, got, err)
 	}
 	if k, err := got.Get("x"); err != nil || k != "bnyscpd_very-secret" {
@@ -132,8 +132,8 @@ func TestSealOpen(t *testing.T) {
 
 func TestVariants(t *testing.T) {
 	keys := variants()
-	if len(keys) != 63 { // 31 combinations x 2 zone scopes + another product
-		t.Fatalf("%d variants, want 63", len(keys))
+	if len(keys) != 32 { // 31 combinations + another product
+		t.Fatalf("%d variants, want 32", len(keys))
 	}
 	seen := map[string]bool{}
 	for i, k := range keys {
@@ -141,8 +141,8 @@ func TestVariants(t *testing.T) {
 			t.Errorf("%s is there twice", k.Name)
 		}
 		seen[k.Name] = true
-		// 2 full keys, then 11 keys with one permission, then the rest.
-		if single := len(k.Permissions) == 1; single != (i >= 2 && i < 13) {
+		// The full key, then 6 keys with one permission, then the rest.
+		if single := len(k.Permissions) == 1; single != (i >= 1 && i < 7) {
 			t.Errorf("%s is number %d", k.Name, i)
 		}
 	}
@@ -155,13 +155,13 @@ func TestCreateAndCheck(t *testing.T) {
 	mock, c := newMock(t)
 	mock.AddZone("someone-elses.example")
 	sealed, result, h, set := create(t, c, now, "")
-	if result.Created != 63 || len(set.Keys) != 63 || result.LimitReached || result.Works == 0 || result.Stops == 0 {
+	if result.Created != 32 || len(set.Keys) != 32 || result.LimitReached || result.Works == 0 || result.Stops == 0 {
 		t.Errorf("result = %+v", result)
 	}
 	if !slices.Equal(result.WildcardOnly, []string{"DnsZone.Create"}) {
 		t.Errorf("wildcard only: %v", result.WildcardOnly)
 	}
-	if names := keyNames(t, c); len(names) != 63 { // the canary is gone
+	if names := keyNames(t, c); len(names) != 32 { // the canary is gone
 		t.Errorf("%d keys in the account", len(names))
 	}
 	for _, k := range set.Keys {
@@ -178,17 +178,14 @@ func TestCreateAndCheck(t *testing.T) {
 	if len(r.Findings) != 0 {
 		t.Errorf("mockbunny differs from itself: %d findings, first: %s", len(r.Findings), r.Findings[0])
 	}
-	if want := 64 * len(calls()); r.Requests != want {
+	if want := (1+32+5)*len(calls()) + len(deletions); r.Requests != want {
 		t.Errorf("%d requests, want %d", r.Requests, want)
 	}
-	after := mock.GetState()
-	if len(after) != len(before) {
-		t.Errorf("the check changed the number of zones: %d -> %d", len(before), len(after))
+	if after := mock.GetState(); !reflect.DeepEqual(before, after) {
+		t.Errorf("the check left something: %v -> %v", before, after)
 	}
-	for id, z := range after {
-		if len(z.Records) != len(before[id].Records) || z.DnsSecEnabled {
-			t.Errorf("the check changed zone %s", z.Domain)
-		}
+	if n := len(keyNames(t, c)); n != 32 {
+		t.Errorf("%d keys after the check, want the 32 in the file", n)
 	}
 	for _, k := range set.Keys {
 		if strings.Contains(r.Markdown(), k.Key) {
@@ -211,64 +208,148 @@ func TestCreateAndCheck(t *testing.T) {
 func TestCheck_FindsDifferences(t *testing.T) {
 	mock, c := newMock(t)
 	_, _, h, set := create(t, c, now, "")
-	find := func(name string) Key {
-		i := slices.IndexFunc(set.Keys, func(k Key) bool { return k.Name == name })
-		return set.Keys[i]
-	}
-	set.Keys = []Key{find("a-RU")}
-	export := fmt.Sprintf("/dnszone/%d/export", set.ZoneA.ID)
+	i := slices.IndexFunc(set.Keys, func(k Key) bool { return k.Name == "all-RU" })
+	special := set.Keys[i].Key
+	export := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/export") }
 	tests := map[string]struct {
 		handler func(w http.ResponseWriter, r *http.Request) bool
 		want    string
+		count   int
 	}{
 		"accepts more": {func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodGet && r.URL.Path == "/dnszone" {
-				_, _ = w.Write([]byte(`{"Items":[]}`))
+			if strings.HasSuffix(r.URL.Path, "/statistics") {
+				_, _ = w.Write([]byte(`{}`))
 				return true
 			}
 			return false
-		}, "bunny.net accepts the key, mockbunny refuses it"},
+		}, "bunny.net accepts the key, mockbunny refuses it", 2},
 		"accepts less": {func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == export {
+			if export(r) {
 				w.WriteHeader(http.StatusForbidden)
 				return true
 			}
 			return false
-		}, "bunny.net refuses the key, mockbunny accepts it"},
+		}, "bunny.net refuses the key, mockbunny accepts it", 2},
 		"other refusal": {func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodPost && r.URL.Path == "/dnszone" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return true
 			}
 			return false
-		}, "refused in another way"},
+		}, "refused in another way", 1},
 		"other status": {func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == export {
+			if export(r) {
 				w.WriteHeader(http.StatusTeapot)
 				return true
 			}
 			return false
-		}, "status 418, but 200 with the account key"},
+		}, "status 418, but 200 with the account key", 2},
 		"no answer": {func(_ http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == export {
+			if export(r) {
 				panic(http.ErrAbortHandler)
 			}
 			return false
-		}, "no answer"},
+		}, "no answer", 2},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
-				return r.Header.Get("AccessKey") != testAccountKey && tt.handler(w, r)
+				return r.Header.Get("AccessKey") == special && tt.handler(w, r)
 			})
 			r, err := Check(context.Background(), c, h, set, now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(r.Findings) != 1 || !strings.Contains(r.Findings[0], tt.want) {
-				t.Errorf("findings: %q, want one with %q", r.Findings, tt.want)
+			if len(r.Findings) != tt.count {
+				t.Errorf("%d findings, want %d: %q", len(r.Findings), tt.count, r.Findings)
+			}
+			for _, f := range r.Findings {
+				if !strings.Contains(f, tt.want) || !strings.Contains(f, "all-RU") {
+					t.Errorf("finding %q, want %q for all-RU", f, tt.want)
+				}
 			}
 		})
+	}
+}
+
+// TestCheck_LeavesNothing: a check that breaks, or a leftover of one that was
+// killed, leaves no zones and keys in the account. Others stay.
+func TestCheck_LeavesNothing(t *testing.T) {
+	mock, c := newMock(t)
+	mock.AddZone("someone-elses.example")
+	mock.AddZone("a-20200101-bapkeys.xyz")
+	ctx := context.Background()
+	_, _, h, set := create(t, c, now, "")
+	if _, err := c.createKey(ctx, zonePrefix+"20200101000000-a-R", now, []string{"DnsZone.Read"}, "dnszone", []string{"2"}); err != nil {
+		t.Fatal(err)
+	}
+	direct := *c
+	reply := func(status int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { w.WriteHeader(status); _, _ = w.Write([]byte(body)) }
+	}
+	for name, tt := range map[string]struct {
+		method, path string
+		after        int
+		reply        func(http.ResponseWriter)
+		want         string // "" = succeeds
+	}{
+		"zone A":         {"POST", "/dnszone", 0, reply(500, "oops"), "status 500"},
+		"zone B":         {"POST", "/dnszone", 1, reply(201, "{}"), "without an ID"},
+		"permissions":    {"GET", "/apikey/scoped/permissions", 0, reply(500, "oops"), "status 500"},
+		"no DNS":         {"GET", "/apikey/scoped/permissions", 0, reply(200, "{}"), "does not list"},
+		"third key":      {"POST", "/apikey/scoped", 2, reply(500, "oops"), "status 500"},
+		"key refused":    {"POST", "/apikey/scoped", 3, reply(400, `{"ErrorKey":"scopedapikey.validation"}`), ""},
+		"clean-up fails": {"GET", "/apikey/scoped", 0, reply(500, "oops"), "status 500"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seen := 0
+			front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != tt.method || r.URL.Path != tt.path || r.Header.Get("AccessKey") != testAccountKey {
+					return false
+				}
+				seen++
+				if seen != tt.after+1 {
+					return false
+				}
+				tt.reply(w)
+				return true
+			})
+			r, err := Check(ctx, c, h, set, now)
+			switch {
+			case tt.want == "" && (err != nil || len(r.NotMade) != 1 || !strings.Contains(r.Markdown(), "Not made: a-D")):
+				t.Errorf("report %+v, %v", r, err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("error %v, want %q", err, tt.want)
+			}
+			if name == "clean-up fails" {
+				return // stopped before it made anything
+			}
+			if zones := mock.GetState(); len(zones) != 1 || zones[1].Domain != "someone-elses.example" {
+				t.Errorf("zones left: %v", zones)
+			}
+			if names := keyNames(t, &direct); len(names) != 32 {
+				t.Errorf("%d keys left, want 32", len(names))
+			}
+		})
+	}
+}
+
+// TestCheck_ZoneKeyNeverWorks: also then nothing is left.
+func TestCheck_ZoneKeyNeverWorks(t *testing.T) {
+	mock, c := newMock(t)
+	_, _, h, set := create(t, c, now, "")
+	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("AccessKey") == testAccountKey {
+			return false
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	if _, err := Check(context.Background(), c, h, set, now); err == nil || !strings.Contains(err.Error(), "does not work") {
+		t.Errorf("error: %v", err)
+	}
+	if n := len(mock.GetState()); n != 0 {
+		t.Errorf("%d zones left", n)
 	}
 }
 
@@ -278,11 +359,6 @@ func TestCheck_CannotRun(t *testing.T) {
 	run := func() error {
 		_, err := Check(context.Background(), c, h, set, now)
 		return err
-	}
-	moved := *set
-	moved.ZoneB.ID = 12345
-	if _, err := Check(context.Background(), c, h, &moved, now); err == nil || !strings.Contains(err.Error(), "made for ID 12345") {
-		t.Errorf("zone with another ID: %v", err)
 	}
 	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
 		if strings.HasSuffix(r.URL.Path, "/export") {
@@ -320,18 +396,18 @@ func TestBatches(t *testing.T) {
 	// Never committed:
 	create(t, c, now.Add(time.Hour), first.Batch)
 	_, result, third, set := create(t, c, now.Add(2*time.Hour), first.Batch)
-	if result.Deleted != 63 {
-		t.Errorf("deleted %d keys, want the 63 of the abandoned batch", result.Deleted)
+	if result.Deleted != 32 {
+		t.Errorf("deleted %d keys, want the 32 of the abandoned batch", result.Deleted)
 	}
-	if n := len(keyNames(t, c)); n != 3+2*63 {
+	if n := len(keyNames(t, c)); n != 3+2*32 {
 		t.Errorf("%d keys, want ours twice and three others", n)
 	}
 	r, err := Check(ctx, c, third, set, now)
-	if err != nil || r.Deleted != 63 {
-		t.Fatalf("check deleted %d keys (%v), want the 63 of the old batch", r.Deleted, err)
+	if err != nil || r.Deleted != 32 {
+		t.Fatalf("check deleted %d keys (%v), want the 32 of the old batch", r.Deleted, err)
 	}
 	names := keyNames(t, c)
-	if len(names) != 3+63 || !slices.Contains(names, "customer key") || !slices.Contains(names, "bunnyproxytestkey") {
+	if len(names) != 3+32 || !slices.Contains(names, "customer key") || !slices.Contains(names, "bunnyproxytestkey") {
 		t.Errorf("keys left: %v", names)
 	}
 }
@@ -363,9 +439,6 @@ func TestCreate_Failures(t *testing.T) {
 		"no DNS resource":     {"GET", "/apikey/scoped/permissions", 0, reply(200, `{}`), "does not list the permission"},
 		"no other product":    {"GET", "/apikey/scoped/permissions", 0, reply(200, `{"dnszone":{"Permissions":{"DnsZone.Read":{}}}}`), "PullZone.Read"},
 		"list keys":           {"GET", "/apikey/scoped", 0, reply(500, "oops"), "status 500: oops"},
-		"zone search":         {"GET", "/dnszone", 0, reply(500, "oops"), "status 500"},
-		"zone create":         {"POST", "/dnszone", 1, reply(400, "no"), "status 400"},
-		"zone without ID":     {"POST", "/dnszone", 0, reply(201, `{}`), "without an ID"},
 		"canary not made":     {"POST", "/apikey/scoped", 0, reply(500, "oops"), "status 500"},
 		"key does not parse":  {"POST", "/apikey/scoped", 0, reply(200, `bnyscpd_secret`), "not the expected JSON"},
 		"key is empty":        {"POST", "/apikey/scoped", 0, reply(200, `{}`), "without an ID or key"},
@@ -392,7 +465,7 @@ func TestCreate_Failures(t *testing.T) {
 			})
 			_, result, err := Create(context.Background(), c, now, "")
 			if tt.want == "" {
-				if err != nil || result.Created != 62 || len(result.Refused) != 1 || !strings.Contains(result.Markdown(), "needs all zones") {
+				if err != nil || result.Created != 31 || len(result.Refused) != 1 || !strings.Contains(result.Markdown(), "needs all zones") {
 					t.Fatalf("result %+v, %v", result, err)
 				}
 				return

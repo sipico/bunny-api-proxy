@@ -1,8 +1,8 @@
 name: Create scoped test keys
 
 # Makes the scoped bunny.net API keys that the tests use, in the test account:
-# every combination of the DNS permissions, for all zones and for one zone.
-# bunny.net sends an e-mail for EVERY key (over 60), so run this only:
+# every combination of the DNS permissions, for all zones.
+# bunny.net sends an e-mail for EVERY key (33), so run this only:
 #   - the first time;
 #   - after replacing BUNNY_API_TEST_KEY (the file is encrypted with it);
 #   - once a year, before the keys expire (the weekly probe fails in time).
@@ -11,7 +11,8 @@ name: Create scoped test keys
 # BUNNY_API_TEST_KEY. Commit it as .github/scoped-test-keys.json through a PR.
 # The keys now in use keep working until then; the weekly probe removes them.
 #
-# It also makes two permanent zones (zone-a/-b-permanent-bunnyproxytest.xyz).
+# Keys for one zone are not in the file: they name the zone's ID, and no zone
+# stays in the test account. The weekly probe makes five of those itself.
 
 on:
   workflow_dispatch:
@@ -26,8 +27,6 @@ concurrency:
 jobs:
   create:
     name: Create keys
-    # Only main: the tests of older branches fail on the two permanent zones.
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -36,13 +36,13 @@ func TestRun(t *testing.T) {
 	}
 
 	code, out, stderr := do("create", "-out", newFile, "-report", report)
-	if code != 0 || strings.Contains(out, "bnyscpd_") || !strings.Contains(out, "Keys made: 63") {
+	if code != 0 || strings.Contains(out, "bnyscpd_") || !strings.Contains(out, "Keys made: 32") {
 		t.Fatalf("create: exit %d %q %q", code, out, stderr)
 	}
 	if err := os.Rename(newFile, file); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(report); err != nil || !strings.Contains(string(b), "Keys made: 63") {
+	if b, err := os.ReadFile(report); err != nil || !strings.Contains(string(b), "Keys made: 32") {
 		t.Errorf("report: %q %v", b, err)
 	}
 	if code, out, stderr = do("check"); code != 0 {

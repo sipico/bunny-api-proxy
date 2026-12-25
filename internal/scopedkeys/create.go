@@ -7,28 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
 )
 
-// The two permanent test zones. They stay in the test account, because a key
-// for one zone names the zone's ID.
-const (
-	domainA = "zone-a-permanent-bunnyproxytest.xyz"
-	domainB = "zone-b-permanent-bunnyproxytest.xyz"
-)
-
-// IsPermanentZone reports whether a zone belongs in the test account, so that
-// tests that want an empty account can leave it out.
-func IsPermanentZone(domain string) bool { return domain == domainA || domain == domainB }
-
 // Zone scopes of a key.
 const (
 	scopeAll   = "all"   // all zones
-	scopeA     = "a"     // zone A only
+	scopeA     = "a"     // the check's temporary zone A only
 	scopeOther = "other" // no DNS zones, but another product
 )
 
@@ -36,7 +24,8 @@ const (
 const FullKeyName = "all-RUCDS"
 
 const (
-	namePrefix   = "bunnyproxytest-"
+	namePrefix   = "bunnyproxytest-"     // keys in the file
+	zonePrefix   = "bunnyproxytestzone-" // temporary keys of the check, for one zone
 	keyLifetime  = 365 * 24 * time.Hour
 	canaryPolls  = 150 // x 2 seconds
 	otherProduct = "PullZone.Read"
@@ -47,12 +36,15 @@ var dnsPermissions = []struct{ letter, name string }{
 	{"D", mockbunny.PermissionDelete}, {"S", mockbunny.PermissionStatistics},
 }
 
-// variants returns every combination of the DNS permissions, for all zones
-// and for zone A, and one key without DNS permissions. The most telling ones
-// (all permissions, then single ones) come first, in case bunny.net's limit
-// on the number of keys is reached.
+// variants returns the keys for the file: every combination of the DNS
+// permissions for all zones, and one key without DNS permissions. The most
+// telling ones (all permissions, then single ones) come first, in case
+// bunny.net's limit on the number of keys is reached.
+//
+// Keys for one zone cannot be in the file: they name the zone's ID, and the
+// test account has no zones that stay. See zoneVariants.
 func variants() []Key {
-	var keys []Key
+	keys := make([]Key, 0, 1<<len(dnsPermissions))
 	for mask := 1; mask < 1<<len(dnsPermissions); mask++ {
 		letters, perms := "", []string{}
 		for i, p := range dnsPermissions {
@@ -61,13 +53,23 @@ func variants() []Key {
 				perms = append(perms, p.name)
 			}
 		}
-		for _, scope := range []string{scopeAll, scopeA} {
-			keys = append(keys, Key{Name: scope + "-" + letters, Permissions: perms, Scope: scope})
-		}
+		keys = append(keys, Key{Name: scopeAll + "-" + letters, Permissions: perms, Scope: scopeAll})
 	}
 	keys = append(keys, Key{Name: scopeOther, Permissions: []string{otherProduct}, Scope: scopeOther})
 	order := func(k Key) int { return len(k.Permissions) % len(dnsPermissions) } // all five: 0
 	slices.SortStableFunc(keys, func(a, b Key) int { return cmp.Compare(order(a), order(b)) })
+	return keys
+}
+
+// zoneVariants returns the keys for zone A that every check makes and deletes
+// again: one per DNS permission. bunny.net sends an e-mail for each, and
+// accepts a key that has any one of the permissions an endpoint lists, so
+// combinations would add e-mails but no knowledge.
+func zoneVariants() []Key {
+	keys := make([]Key, 0, len(dnsPermissions))
+	for _, p := range dnsPermissions {
+		keys = append(keys, Key{Name: scopeA + "-" + p.letter, Permissions: []string{p.name}, Scope: scopeA})
+	}
 	return keys
 }
 
@@ -127,24 +129,17 @@ func Create(ctx context.Context, c *Client, now time.Time, keepBatch string) (se
 	}
 	slices.Sort(result.WildcardOnly)
 
-	if result.Deleted, err = c.deleteBatches(ctx, func(batch string) bool { return batch != keepBatch }); err != nil {
+	if result.Deleted, err = c.deleteKeys(ctx, namePrefix, func(batch string) bool { return batch != keepBatch }); err != nil {
 		return nil, nil, err
 	}
 	set := &Set{}
-	if set.ZoneA, err = c.ensureZone(ctx, domainA); err != nil {
-		return nil, nil, err
-	}
-	if set.ZoneB, err = c.ensureZone(ctx, domainB); err != nil {
-		return nil, nil, err
-	}
-
 	batch := now.UTC().Format("20060102150405")
 	expires := now.UTC().Add(keyLifetime).Truncate(time.Second)
 	defer func() {
 		if err != nil { // the keys are lost: do not leave them behind
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 			defer cancel()
-			_, cleanupErr := c.deleteBatches(cctx, func(b string) bool { return b == batch })
+			_, cleanupErr := c.deleteKeys(cctx, namePrefix, func(b string) bool { return b == batch })
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
@@ -155,15 +150,12 @@ func Create(ctx context.Context, c *Client, now time.Time, keepBatch string) (se
 	}
 
 	for _, k := range variants() {
-		resource, ids := dns, []string{"*"}
-		switch k.Scope {
-		case scopeA:
-			ids = []string{strconv.FormatInt(set.ZoneA.ID, 10)}
-		case scopeOther:
+		resource := dns
+		if k.Scope == scopeOther {
 			resource = other
 		}
 		var created createdKey
-		created, err = c.createKey(ctx, namePrefix+batch+"-"+k.Name, expires, k.Permissions, resource, ids)
+		created, err = c.createKey(ctx, namePrefix+batch+"-"+k.Name, expires, k.Permissions, resource, []string{"*"})
 		var refusal *apiError
 		if errors.As(err, &refusal) && refusal.Key == "scopedapikey.limit_reached" {
 			result.LimitReached = true
@@ -225,16 +217,16 @@ func (c *Client) waitFor(ctx context.Context, key string, done func(answer) bool
 	return false, last
 }
 
-// deleteBatches deletes the test keys (and only those) of the batches that
-// match.
-func (c *Client) deleteBatches(ctx context.Context, match func(batch string) bool) (int, error) {
+// deleteKeys deletes the test keys with this name prefix (and only those) of
+// the batches that match.
+func (c *Client) deleteKeys(ctx context.Context, prefix string, match func(batch string) bool) (int, error) {
 	keys, err := c.listKeys(ctx)
 	if err != nil {
 		return 0, err
 	}
 	deleted := 0
 	for _, k := range keys {
-		rest, ours := strings.CutPrefix(strings.ToLower(k.Name), namePrefix)
+		rest, ours := strings.CutPrefix(strings.ToLower(k.Name), prefix)
 		batch, _, named := strings.Cut(rest, "-")
 		if !ours || !named || !match(batch) {
 			continue

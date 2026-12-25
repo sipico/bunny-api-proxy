@@ -36,20 +36,12 @@ type Key struct {
 	Name        string   `json:"name"`
 	Key         string   `json:"key"`
 	Permissions []string `json:"permissions"`
-	Scope       string   `json:"scope"`
-}
-
-// Zone is one of the two permanent test zones.
-type Zone struct {
-	ID     int64  `json:"id"`
-	Domain string `json:"domain"`
+	Scope       string   `json:"scope"` // all, a or other
 }
 
 // Set is the secret content of the file.
 type Set struct {
-	ZoneA Zone  `json:"zone_a"`
-	ZoneB Zone  `json:"zone_b"`
-	Keys  []Key `json:"keys"`
+	Keys []Key `json:"keys"`
 }
 
 // Header is the readable part of the file. It cannot be changed without

@@ -2,6 +2,7 @@ package scopedkeys
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,10 +24,10 @@ const missingZone = 2_000_000_000
 // {DOMAIN} for zone A's domain, {MISSING} for the ID of a zone that is not in
 // the account.
 //
-// No call changes or deletes anything: where the endpoint would, the request
-// is one that bunny.net can only refuse for its content (a record type that
-// does not exist, a domain that is taken). Whether the *key* is refused shows
-// all the same.
+// No call has a lasting effect: where the endpoint would, the request is one
+// that bunny.net can only refuse for its content (a record type that does not
+// exist, a domain that is taken), so all keys see the same zones. Whether the
+// *key* is refused shows all the same. Deleting really is in deletions.
 type call struct {
 	method, path, body string
 	// The status depends on what ran before (a scan that is still busy), so
@@ -67,7 +68,18 @@ func calls() []call {
 	return list
 }
 
-func (c call) fill(a, b Zone) call {
+// deletions run last, in this order, with the named keys: a key for zone A
+// may delete zone A only.
+var deletions = []struct {
+	key string
+	call
+}{
+	{scopeA + "-D", call{method: "DELETE", path: "/dnszone/{B}", statusVaries: true}},
+	{scopeA + "-D", call{method: "DELETE", path: "/dnszone/{A}", statusVaries: true}},
+	{scopeAll + "-D", call{method: "DELETE", path: "/dnszone/{B}", statusVaries: true}},
+}
+
+func (c call) fill(a, b zone) call {
 	r := strings.NewReplacer("{A}", fmt.Sprint(a.ID), "{B}", fmt.Sprint(b.ID),
 		"{DOMAIN}", a.Domain, "{MISSING}", fmt.Sprint(missingZone))
 	c.path, c.body = r.Replace(c.path), r.Replace(c.body)
@@ -79,6 +91,7 @@ type Report struct {
 	Keys, Requests int
 	Deleted        int
 	Refusals       []string // the different ways in which bunny.net refused a key
+	NotMade        []string // keys for one zone that bunny.net does not want to make
 	Findings       []string
 }
 
@@ -90,6 +103,9 @@ func (r *Report) Markdown() string {
 	b.WriteString("## How bunny.net refuses a key\n\n")
 	for _, s := range r.Refusals {
 		fmt.Fprintf(&b, "- `%s`\n", s)
+	}
+	for _, s := range r.NotMade {
+		fmt.Fprintf(&b, "- Not made: %s\n", s)
 	}
 	b.WriteString("\n## Differences\n\n")
 	if len(r.Findings) == 0 {
@@ -107,24 +123,27 @@ type outcome struct {
 	mock answer
 }
 
+// checker is one running check.
+type checker struct {
+	*Report
+	c      *Client
+	a, b   zone // at bunny.net
+	mock   *mockbunny.Server
+	mockC  *Client
+	mA, mB zone // the same zones at mockbunny
+}
+
 // Check sends every call with every key to the real API and to a mockbunny
 // with the same zones and keys, and reports the differences: whether the key
 // is refused, how it is refused, and whether an accepted call gets the same
 // status as with the account key.
-func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Time) (*Report, error) {
-	r := &Report{Keys: len(set.Keys)}
+//
+// It makes two temporary zones, and keys for one of them, and deletes them.
+func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Time) (report *Report, err error) {
+	r := &Report{}
 	if left := header.Expires.Sub(now); left < renewBefore {
 		r.Findings = append(r.Findings, fmt.Sprintf("the test keys expire on %s: run the workflow \"Create scoped test keys\" again",
 			header.Expires.Format(time.DateOnly)))
-	}
-	for _, z := range []Zone{set.ZoneA, set.ZoneB} {
-		found, err := c.zone(ctx, z.Domain)
-		if err != nil {
-			return nil, err
-		}
-		if found.ID != z.ID {
-			return nil, fmt.Errorf("test zone %s has ID %d, the keys were made for ID %d: run the workflow \"Create scoped test keys\" again", z.Domain, found.ID, z.ID)
-		}
 	}
 	missing, err := c.do(ctx, c.AccountKey, http.MethodGet, fmt.Sprintf("/dnszone/%d", missingZone), "", true)
 	if err != nil {
@@ -134,67 +153,155 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 		return nil, fmt.Errorf("zone %d should not exist, but GET gives status %d", missingZone, missing.Status)
 	}
 
+	// Leftovers of an interrupted check first; our own at the end.
+	if err := c.cleanUp(ctx); err != nil {
+		return nil, err
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if cleanupErr := c.cleanUp(cctx); cleanupErr != nil {
+			report, err = nil, errors.Join(err, fmt.Errorf("clean-up: %w", cleanupErr))
+		}
+	}()
+
+	batch := now.UTC().Format("20060102150405")
 	mock := mockbunny.New()
 	defer mock.Close()
-	mockA := Zone{ID: mock.AddZone(set.ZoneA.Domain), Domain: set.ZoneA.Domain}
-	mockB := Zone{ID: mock.AddZone(set.ZoneB.Domain), Domain: set.ZoneB.Domain}
-	mockClient := &Client{BaseURL: mock.URL()}
-
-	all := calls()
-	baseline := make([]answer, len(all))
-	for i, cl := range all {
-		cl = cl.fill(set.ZoneA, set.ZoneB)
-		a, err := c.do(ctx, c.AccountKey, cl.method, cl.path, cl.body, true)
-		if err != nil {
-			return nil, fmt.Errorf("%s with the account key: %w", cl, err)
-		}
-		if a.refused() {
-			return nil, fmt.Errorf("%s with the account key: status %d %s", cl, a.Status, excerpt(a.Body))
-		}
-		baseline[i] = a
-		r.Requests++
+	ch := &checker{Report: r, c: c, mock: mock, mockC: &Client{BaseURL: mock.URL()}}
+	if ch.a, err = c.createZone(ctx, "a-"+batch+zoneSuffix); err != nil {
+		return nil, err
 	}
+	if ch.b, err = c.createZone(ctx, "b-"+batch+zoneSuffix); err != nil {
+		return nil, err
+	}
+	ch.mA = zone{ID: mock.AddZone(ch.a.Domain), Domain: ch.a.Domain}
+	ch.mB = zone{ID: mock.AddZone(ch.b.Domain), Domain: ch.b.Domain}
 
-	// A few keys at a time; the calls of one key one after the other.
-	outcomes := make([][]outcome, len(set.Keys))
-	limit := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for i, k := range set.Keys {
-		mockKey := mockbunny.ScopedKey{Key: "mock-" + k.Name, Permissions: k.Permissions}
+	zoneKeys, err := ch.makeZoneKeys(ctx, batch, now)
+	if err != nil {
+		return nil, err
+	}
+	keys := slices.Concat(set.Keys, zoneKeys)
+	r.Keys = len(keys)
+	for _, k := range keys {
+		mockKey := mockbunny.ScopedKey{Key: mockKeyName(k), Permissions: k.Permissions}
 		if k.Scope == scopeA {
-			mockKey.ZoneIDs = []int64{mockA.ID}
+			mockKey.ZoneIDs = []int64{ch.mA.ID}
 		}
 		mock.AddScopedKey(mockKey)
-		wg.Go(func() {
-			limit <- struct{}{}
-			defer func() { <-limit }()
-			for _, cl := range all {
-				var o outcome
-				rc, mc := cl.fill(set.ZoneA, set.ZoneB), cl.fill(mockA, mockB)
-				o.real, o.err = c.do(ctx, k.Key, rc.method, rc.path, rc.body, true)
-				if o.err == nil {
-					o.mock, o.err = mockClient.do(ctx, mockKey.Key, mc.method, mc.path, mc.body, false)
-				}
-				outcomes[i] = append(outcomes[i], o)
-			}
-		})
 	}
-	wg.Wait()
 
-	for i, k := range set.Keys {
-		for j, cl := range all {
-			r.Requests++
-			r.compare(k, cl, outcomes[i][j], baseline[j])
+	if err := ch.compareCalls(ctx, keys); err != nil {
+		return nil, err
+	}
+	for _, d := range deletions {
+		i := slices.IndexFunc(keys, func(k Key) bool { return k.Name == d.key })
+		if i < 0 {
+			continue // bunny.net did not want to make this key
 		}
+		r.compare(keys[i], d.call, ch.both(ctx, keys[i], d.call), answer{})
 	}
 	slices.Sort(r.Refusals)
 
 	// Keys of batches older than this file are no longer used by anyone.
-	r.Deleted, err = c.deleteBatches(ctx, func(batch string) bool { return batch < header.Batch })
+	r.Deleted, err = c.deleteKeys(ctx, namePrefix, func(b string) bool { return b < header.Batch })
 	return r, err
 }
 
+// cleanUp deletes the temporary keys and zones of all checks.
+func (c *Client) cleanUp(ctx context.Context) error {
+	_, err := c.deleteKeys(ctx, zonePrefix, func(string) bool { return true })
+	return errors.Join(err, c.deleteCheckZones(ctx))
+}
+
+// makeZoneKeys makes the keys for zone A and waits until they work.
+func (ch *checker) makeZoneKeys(ctx context.Context, batch string, now time.Time) ([]Key, error) {
+	types, err := ch.c.resourceTypes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dns, err := types.resourceOf(mockbunny.PermissionRead)
+	if err != nil {
+		return nil, err
+	}
+	var keys []Key
+	for _, k := range zoneVariants() {
+		created, err := ch.c.createKey(ctx, zonePrefix+batch+"-"+k.Name, now.Add(2*time.Hour), k.Permissions, dns, []string{fmt.Sprint(ch.a.ID)})
+		var refusal *apiError
+		if errors.As(err, &refusal) && refusal.Key == "scopedapikey.validation" {
+			ch.NotMade = append(ch.NotMade, k.Name+": "+refusal.Body)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		k.Key = created.Key
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
+		// 401: not known yet. 403: known, but not allowed to list zones.
+		if ok, last := ch.c.waitFor(ctx, k.Key, func(a answer) bool { return a.ok() || a.Status == http.StatusForbidden }); !ok {
+			return nil, fmt.Errorf("new key %s does not work: status %d %s", k.Name, last.Status, excerpt(last.Body))
+		}
+	}
+	return keys, nil
+}
+
+func mockKeyName(k Key) string { return "mock-" + k.Name }
+
+// both sends a call to bunny.net and to mockbunny.
+func (ch *checker) both(ctx context.Context, k Key, cl call) outcome {
+	var o outcome
+	rc, mc := cl.fill(ch.a, ch.b), cl.fill(ch.mA, ch.mB)
+	o.real, o.err = ch.c.do(ctx, k.Key, rc.method, rc.path, rc.body, true)
+	if o.err == nil {
+		o.mock, o.err = ch.mockC.do(ctx, mockKeyName(k), mc.method, mc.path, mc.body, false)
+	}
+	return o
+}
+
+// compareCalls compares all calls for all keys, and with the account key.
+func (ch *checker) compareCalls(ctx context.Context, keys []Key) error {
+	all := calls()
+	baseline := make([]answer, len(all))
+	for i, cl := range all {
+		cl = cl.fill(ch.a, ch.b)
+		a, err := ch.c.do(ctx, ch.c.AccountKey, cl.method, cl.path, cl.body, true)
+		if err != nil {
+			return fmt.Errorf("%s with the account key: %w", cl, err)
+		}
+		if a.refused() {
+			return fmt.Errorf("%s with the account key: status %d %s", cl, a.Status, excerpt(a.Body))
+		}
+		baseline[i] = a
+		ch.Requests++
+	}
+
+	// A few keys at a time; the calls of one key one after the other.
+	outcomes := make([][]outcome, len(keys))
+	limit := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, k := range keys {
+		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			for _, cl := range all {
+				outcomes[i] = append(outcomes[i], ch.both(ctx, k, cl))
+			}
+		})
+	}
+	wg.Wait()
+	for i, k := range keys {
+		for j, cl := range all {
+			ch.compare(k, cl, outcomes[i][j], baseline[j])
+		}
+	}
+	return nil
+}
+
 func (r *Report) compare(k Key, cl call, o outcome, baseline answer) {
+	r.Requests++
 	add := func(format string, a ...any) {
 		what := fmt.Sprintf("key `%s`, `%s`", k.Name, cl)
 		if cl.path == "/dnszone/records/scan" {

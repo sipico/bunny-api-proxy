@@ -35,8 +35,9 @@ on:
   workflow_dispatch:
 
 # A second job compares what the real API allows each scoped test key with what
-# mockbunny allows it (cmd/scopedkeys check). It changes nothing in the account
-# except that it deletes test keys from before the current set.
+# mockbunny allows it (cmd/scopedkeys check). It makes two temporary zones
+# (*-bapkeys.xyz) and five keys for one of them, and deletes them again.
+# bunny.net sends an e-mail for each of those five keys.
 
 permissions:
   contents: read
