@@ -88,6 +88,20 @@ docker run -d \
 | `-p 8080:8080` | Map container port 8080 to host port 8080 |
 | `-v bunny-proxy-data:/data` | Mount Docker volume for persistent database storage |
 
+### Verify where a download came from
+
+Images and binaries published after release 2026.11.1 have a signed attestation: proof that this repository's workflow built them, and from which commit. Older ones do not. Check it with the [GitHub CLI](https://cli.github.com/) (`gh`, logged in):
+
+```bash
+# Image: a version, or latest
+gh attestation verify oci://ghcr.io/sipico/bunny-api-proxy:latest --repo sipico/bunny-api-proxy
+
+# Downloaded release binary
+gh attestation verify "bunny-api-proxy-$VERSION-linux-$ARCH" --repo sipico/bunny-api-proxy
+```
+
+The command fails when the attestation is missing or does not match. Do not use that image or binary.
+
 ### Verify Deployment
 
 ```bash
@@ -598,6 +612,8 @@ curl -fLO "$BASE/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
 sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 ```
+
+`SHA256SUMS` only shows that the download is complete. To check where it came from, see [Verify where a download came from](#verify-where-a-download-came-from).
 
 **Or build from source:**
 ```bash

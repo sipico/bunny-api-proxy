@@ -394,7 +394,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - Uses Google's Distroless static:nonroot image (~2-5MB)
    - No shell, package manager, or unnecessary binaries
    - Reduced attack surface and fewer CVE alerts
-   - Verify integrity of published images
+   - [Verify that the image was built by this repository](DEPLOYMENT.md#verify-where-a-download-came-from) before you deploy it
 
 2. **Multi-stage Build**
    - Reduces final image size
