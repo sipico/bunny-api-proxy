@@ -36,6 +36,10 @@ var version = "dev"
 
 const serverShutdownTimeout = 30 * time.Second
 
+// maxHeaderBytes limits the request line and headers together (431 above it).
+// Go's default is 1 MB; requests to this API need a few hundred bytes.
+const maxHeaderBytes = 32 << 10
+
 func main() {
 	// Handle health check subcommand for distroless container health checks
 	if len(os.Args) > 1 && os.Args[1] == "health" { // coverage-ignore: health subcommand only used in container HEALTHCHECK
@@ -239,22 +243,24 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 // createServer creates and returns an HTTP server with the given configuration
 func createServer(cfg *config.Config, handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr:         cfg.ListenAddr,
-		Handler:      handler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:           cfg.ListenAddr,
+		Handler:        handler,
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   15 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
 	}
 }
 
 // createMetricsServer creates and returns an HTTP server for metrics on the internal listener
 func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr:         cfg.MetricsListenAddr,
-		Handler:      handler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:           cfg.MetricsListenAddr,
+		Handler:        handler,
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   15 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
 	}
 }
 

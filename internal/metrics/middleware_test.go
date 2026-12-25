@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // TestMetricsMiddleware verifies that the middleware records request metrics
@@ -466,8 +468,8 @@ func TestMetricsMiddlewarePanicWithoutWriteHeader(t *testing.T) {
 	}
 }
 
-// TestNormalizePath tests the normalizePath function with various path formats
-func TestNormalizePath(t *testing.T) {
+// TestNormalizePattern tests the path label of the route patterns
+func TestNormalizePattern(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -475,22 +477,79 @@ func TestNormalizePath(t *testing.T) {
 		expected string
 	}{
 		{"/dnszone", "/dnszone"},
-		{"/dnszone/123", "/dnszone/:id"},
-		{"/dnszone/123/records", "/dnszone/:id/records"},
-		{"/dnszone/123/records/456", "/dnszone/:id/records/:id"},
+		{"/dnszone/{zoneID}", "/dnszone/:id"},
+		{"/dnszone/{zoneID}/records", "/dnszone/:id/records"},
+		{"/dnszone/{zoneID}/records/{recordID}", "/dnszone/:id/records/:id"},
 		{"/health", "/health"},
 		{"/admin/api/tokens", "/admin/api/tokens"},
-		{"/admin/api/tokens/7", "/admin/api/tokens/:id"},
-		{"/admin/api/tokens/7/permissions/3", "/admin/api/tokens/:id/permissions/:id"},
+		{"/admin/api/tokens/{id}", "/admin/api/tokens/:id"},
+		{"/admin/api/tokens/{id}/permissions/{pid}", "/admin/api/tokens/:id/permissions/:id"},
 		{"/metrics", "/metrics"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			result := normalizePath(tt.input)
+			result := normalizePattern(tt.input)
 			if result != tt.expected {
-				t.Errorf("normalizePath(%q) = %q, expected %q", tt.input, result, tt.expected)
+				t.Errorf("normalizePattern(%q) = %q, expected %q", tt.input, result, tt.expected)
 			}
 		})
+	}
+}
+
+// TestMetricsMiddlewareInvalidUTF8Path verifies that a path that is not valid
+// UTF-8 is counted like any other: Prometheus refuses it as a label value.
+func TestMetricsMiddlewareInvalidUTF8Path(t *testing.T) {
+	t.Parallel()
+
+	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	req := httptest.NewRequest("GET", "/%ff", nil)
+	w := httptest.NewRecorder()
+
+	handler.ServeHTTP(w, req) // must not panic
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("expected status 401, got %d", w.Code)
+	}
+}
+
+// TestPathLabel verifies the label through nested routers, also when a
+// middleware refuses the request before routing is finished.
+func TestPathLabel(t *testing.T) {
+	t.Parallel()
+
+	var got string
+	refuse := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	}
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			got = methodLabel(r.Method) + " " + pathLabel(r)
+		})
+	})
+	r.Get("/", ok)
+	r.Route("/open", func(r chi.Router) { r.Get("/{id}/items/{item}", ok) })
+	r.Route("/closed", func(r chi.Router) { r.Use(refuse); r.Get("/{id}", ok) })
+
+	for _, tt := range []struct{ method, path, want string }{
+		{"GET", "/", "GET /"},
+		{"GET", "", "GET /"},
+		{"GET", "/open/1/items/2", "GET /open/:id/items/:id"},
+		{"GET", "/open/a%2Fb/items/2", "GET /open/:id/items/:id"}, // routed on the escaped path
+		{"GET", "/closed/1", "GET /closed/:id"},
+		{"GET", "/closed/1/more", "GET unmatched"},
+		{"POST", "/open/1/items/2", "POST unmatched"},
+		{"INVENTED", "/", "other unmatched"},
+	} {
+		req := httptest.NewRequest(tt.method, "http://proxy.example"+tt.path, nil)
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		if got != tt.want {
+			t.Errorf("%s %q: label %q, want %q", tt.method, tt.path, got, tt.want)
+		}
 	}
 }

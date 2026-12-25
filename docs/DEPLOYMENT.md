@@ -993,6 +993,8 @@ services:
 
 **Security note**: In production, restrict access to the metrics listener (port 9090) to authorized monitoring systems only. Do not expose it to the public internet.
 
+**Labels**: `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds` have the labels `method`, `path` and `status`. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Non-standard HTTP methods are counted as `other`.
+
 ### Key Metrics to Monitor
 
 1. **Availability**: `/ready` endpoint status

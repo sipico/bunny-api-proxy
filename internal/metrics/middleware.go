@@ -4,11 +4,20 @@ import (
 	"net/http"
 	"regexp"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
-// numericSegment is a compiled regex that matches numeric path segments
+// Label values for requests that match no route or use another method than
+// the ones in methodLabel.
+const (
+	unmatchedPath = "unmatched"
+	otherMethod   = "other"
+)
+
+// routeParam matches a parameter in a chi route pattern, e.g. "{zoneID}".
 // It's compiled once at package init time for efficiency
-var numericSegment = regexp.MustCompile(`/(\d+)`)
+var routeParam = regexp.MustCompile(`\{[^/]*\}`)
 
 // statusRecorder wraps http.ResponseWriter to capture the status code
 type statusRecorder struct {
@@ -37,7 +46,7 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 
 // Middleware returns an HTTP middleware that records Prometheus metrics for each request.
 // It tracks:
-// - Request count by method, path, and status code
+// - Request count by method, route, and status code
 // - Request duration (latency)
 // - Panics are recorded as 500 status codes
 func Middleware(next http.Handler) http.Handler {
@@ -62,9 +71,9 @@ func Middleware(next http.Handler) http.Handler {
 				statusCode = http.StatusInternalServerError
 			}
 
-			// Normalize the path to avoid cardinality explosion
-			// e.g., /dnszone/123 becomes /dnszone/:id
-			normalizedPath := normalizePath(r.URL.Path)
+			// Labels come from a fixed set, never from the request itself:
+			// a series is kept in memory until the process ends.
+			method, path := methodLabel(r.Method), pathLabel(r)
 
 			// Record metrics
 			statusStr := http.StatusText(statusCode)
@@ -72,8 +81,8 @@ func Middleware(next http.Handler) http.Handler {
 				statusStr = "UNKNOWN"
 			}
 
-			RecordRequest(r.Method, normalizedPath, statusStr)
-			RecordRequestDuration(r.Method, normalizedPath, statusStr, duration)
+			RecordRequest(method, path, statusStr)
+			RecordRequestDuration(method, path, statusStr, duration)
 
 			// If a panic occurred, recover it temporarily to log metrics
 			// Note: we don't re-panic here - let the handler deal with panic recovery
@@ -92,12 +101,49 @@ func Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// normalizePath takes a request path and returns a normalized version for use as a metric label.
-// This prevents cardinality explosion from unique IDs in paths.
+// methodLabel returns the method if it is one of the standard HTTP methods,
+// otherMethod for anything else: clients can invent methods.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return otherMethod
+}
+
+// pathLabel returns the route the request belongs to, e.g. /dnszone/:id, or
+// unmatchedPath when the router has no route for its method and path.
+//
+// The router is asked again instead of reading RoutePattern() after the
+// request: when the auth middleware refuses a request, routing stopped at the
+// mount point, and the pattern is only "/*" or "/admin/api/*".
+func pathLabel(r *http.Request) string {
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil || rctx.Routes == nil {
+		return unmatchedPath
+	}
+	// The same path chi routes on
+	path := r.URL.RawPath
+	if path == "" {
+		path = r.URL.Path
+	}
+	if path == "" {
+		path = "/"
+	}
+	pattern := rctx.Routes.Find(chi.NewRouteContext(), r.Method, path)
+	if pattern == "" {
+		return unmatchedPath
+	}
+	return normalizePattern(pattern)
+}
+
+// normalizePattern replaces the parameters of a route pattern by ":id", the
+// form the path label has always had.
 // Examples:
 //
-//	/dnszone/123 -> /dnszone/:id
-//	/dnszone/456/records/789 -> /dnszone/:id/records/:id
-func normalizePath(path string) string {
-	return numericSegment.ReplaceAllString(path, "/:id")
+//	/dnszone/{zoneID} -> /dnszone/:id
+//	/dnszone/{zoneID}/records/{recordID} -> /dnszone/:id/records/:id
+func normalizePattern(pattern string) string {
+	return routeParam.ReplaceAllString(pattern, ":id")
 }

@@ -644,6 +644,10 @@ All endpoints that return JSON will include error information in the response bo
 }
 ```
 
+**431 Request Header Fields Too Large**
+
+The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
+
 ### Upstream API Errors
 
 When the proxy receives an error from the bunny.net API:
