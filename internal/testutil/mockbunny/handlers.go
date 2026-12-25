@@ -222,7 +222,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 }
@@ -595,7 +595,7 @@ func (s *Server) handleCheckAvailability(w http.ResponseWriter, r *http.Request)
 }
 
 // handleImportRecords handles POST /dnszone/{id}/import to import DNS records.
-// Parses BIND zone file format: name TTL IN type value
+// The body is a zone file, see parseZoneFileLine.
 func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -635,46 +635,14 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Parse BIND format: name TTL IN type value
-		// Example: "example.com. 300 IN A 1.2.3.4"
-		parts := strings.Fields(line)
-		if len(parts) < 5 {
+		input, ok := parseZoneFileLine(zone.Domain, line)
+		if !ok {
 			failed++
 			continue
 		}
-
-		// Extract fields
-		name := parts[0]
-		// Remove trailing dot from BIND format
-		name = strings.TrimSuffix(name, ".")
-
-		// Parse TTL (parts[1])
-		ttl, err := strconv.ParseInt(parts[1], 10, 32)
-		if err != nil {
-			failed++
-			continue
-		}
-
-		// Skip "IN" class (parts[2]) — it's not stored in Record struct
-
-		// Parse record type (parts[3])
-		typeStr := strings.ToUpper(parts[3])
-		typeInt := recordTypeStringToInt(typeStr)
-		if typeInt < 0 {
-			failed++
-			continue
-		}
-
-		// Value is everything from parts[4] onward (joined with spaces)
-		value := strings.Join(parts[4:], " ")
 
 		// Create record with auto-incrementing ID using shared helper
-		record := s.newRecord(addRecordRequestInput{
-			Type:  typeInt,
-			Name:  name,
-			Value: value,
-			TTL:   int32(ttl),
-		})
+		record := s.newRecord(input)
 		s.state.nextRecordID++
 
 		zone.insertRecords(record)
@@ -771,37 +739,6 @@ func (s *Server) handleExportRecords(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	//nolint:errcheck
 	w.Write([]byte(exportRecords(zone)))
-}
-
-// exportRecords writes the zone file of a zone, one block per record type. An
-// empty zone gives an empty file.
-//
-// Measured for a zone with one A record, name www and TTL 300. Assumed, because
-// it is not measured: more records of a type share one block, the blocks look
-// the same for the other types (with only the value, so no priority or port),
-// a record on the zone itself has the zone's name, and only a TTL of whole
-// minutes is written in minutes.
-func exportRecords(zone *Zone) string {
-	var sb strings.Builder
-	for i, rec := range zone.Records { // sorted by type, see insertRecords
-		typeName := recordTypeName(rec.Type)
-		if i == 0 || zone.Records[i-1].Type != rec.Type {
-			fmt.Fprintf(&sb, ";%s records\r\n", typeName)
-		}
-		name := zone.Domain + "."
-		if rec.Name != "" {
-			name = rec.Name + "." + name
-		}
-		ttl := strconv.Itoa(int(rec.TTL))
-		if rec.TTL > 0 && rec.TTL%60 == 0 {
-			ttl = strconv.Itoa(int(rec.TTL/60)) + "m"
-		}
-		fmt.Fprintf(&sb, "%s\tIN\t%s\t%s\t%s\t\r\n", name, ttl, typeName, rec.Value)
-		if i == len(zone.Records)-1 || zone.Records[i+1].Type != rec.Type {
-			sb.WriteString("\r\n")
-		}
-	}
-	return sb.String()
 }
 
 // handleEnableDNSSEC handles POST /dnszone/{id}/dnssec to enable DNSSEC.
@@ -1079,12 +1016,23 @@ func (s *Server) writeError(w http.ResponseWriter, status int, errorKey, field, 
 	})
 }
 
-// writeZoneNotFound writes bunny.net's answer for an unknown zone. Unlike most
-// errors its Message has no trailing \r, so it does not use writeError.
+// writeZoneNotFound writes bunny.net's answer for an unknown zone. Like its
+// other "not found" errors, and unlike its validation errors, the Message has
+// no trailing \r, so it does not use writeError.
 func writeZoneNotFound(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotFound, ErrorResponse{
 		ErrorKey: "dnsZone.not_found",
 		Field:    "DnsZone",
 		Message:  "The requested Dns Zone was not found",
+	})
+}
+
+// writeRecordNotFound writes bunny.net's answer for an unknown record in a zone
+// that exists. Measured for a delete (API probe).
+func writeRecordNotFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, ErrorResponse{
+		ErrorKey: "dnszone.record.not_found",
+		Field:    "RecordId",
+		Message:  "The requested DNS zone record was not found",
 	})
 }

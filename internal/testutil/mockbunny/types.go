@@ -162,7 +162,10 @@ type Zone struct {
 	statistics ZoneStatistics
 }
 
-// ZoneStatistics is the answer of GET /dnszone/{id}/statistics.
+// ZoneStatistics is the answer of GET /dnszone/{id}/statistics. The keys of
+// QueriesByTypeChart are DNS's own type numbers ("1" = A, "16" = TXT), not
+// bunny.net's record types; the keys of the other charts are times
+// ("2026-02-08T00:00:00Z").
 type ZoneStatistics struct {
 	TotalQueriesServed       int64            `json:"TotalQueriesServed"`
 	QueriesServedChart       map[string]int64 `json:"QueriesServedChart"`
@@ -172,8 +175,9 @@ type ZoneStatistics struct {
 }
 
 // insertRecords adds records and keeps the zone in the order in which the real
-// API lists it: by type, and within a type in order of creation. Measured with
-// A and TXT records; that the other types follow their number is assumed.
+// API lists it: by type number (measured for every type the API probe can add).
+// Within a type the order of creation is assumed: in every list measured so far
+// the records had been created in alphabetical order, so it can also be by name.
 func (z *Zone) insertRecords(records ...Record) {
 	z.Records = append(z.Records, records...)
 	slices.SortStableFunc(z.Records, func(a, b Record) int { return cmp.Compare(a.Type, b.Type) })
