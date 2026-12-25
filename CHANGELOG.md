@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- **Importing records (`POST /dnszone/{id}/import`) answers the real counts.** The answer now has bunny.net's fields `RecordsSuccessful`, `RecordsFailed` and `RecordsSkipped`. Before, it had `TotalRecordsParsed`, `Created`, `Failed` and `Skipped`, which bunny.net does not send, so they were always 0, also when records were imported or failed. A client that reads the old names must change to the new ones.
+
 ## Release 2026.11.1
 
 **Release Date:** November 5, 2026

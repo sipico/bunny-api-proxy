@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -1576,18 +1577,47 @@ func TestHandleImportRecords_Success(t *testing.T) {
 		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
 	}
 
-	var result struct {
-		TotalRecordsParsed int `json:"TotalRecordsParsed"`
-		Created            int `json:"Created"`
-		Failed             int `json:"Failed"`
-		Skipped            int `json:"Skipped"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
+	// The answer of the real API to an import of two valid lines (measured in CI).
+	assertImportCounts(t, resp.Body, 2, 0)
+}
 
-	if result.Created != 2 {
-		t.Errorf("expected 2 created records, got %d", result.Created)
+// assertImportCounts checks the whole import answer: exactly the three fields
+// of DnsZoneImportResultModel, with these counts. The mock never skips a line.
+func assertImportCounts(t *testing.T, body io.Reader, successful, failed int) {
+	t.Helper()
+	var got map[string]int
+	if err := json.NewDecoder(body).Decode(&got); err != nil {
+		t.Fatalf("failed to decode import response: %v", err)
+	}
+	want := map[string]int{"RecordsSuccessful": successful, "RecordsFailed": failed, "RecordsSkipped": 0}
+	if !maps.Equal(got, want) {
+		t.Errorf("import answer = %v, want %v", got, want)
+	}
+}
+
+// One valid and one invalid line: the invalid one is counted as failed and does
+// not stop the import. How the real API counts an invalid line is not measured.
+func TestHandleImportRecords_InvalidLine(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+
+	zoneID := s.AddZone("example.com")
+
+	importData := "example.com. 300 IN A 1.2.3.4\nnot a record"
+	resp, err := http.Post(fmt.Sprintf("%s/dnszone/%d/import", s.URL(), zoneID), "text/plain", strings.NewReader(importData))
+	if err != nil {
+		t.Fatalf("failed to import records: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
+	}
+	assertImportCounts(t, resp.Body, 1, 1)
+
+	if zone := s.GetZone(zoneID); len(zone.Records) != 1 || zone.Records[0].Value != "1.2.3.4" {
+		t.Errorf("expected only the valid record in the zone, got %+v", zone.Records)
 	}
 }
 
@@ -1630,17 +1660,8 @@ func TestHandleImportRecords_SkipsComments(t *testing.T) {
 		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
 	}
 
-	var result struct {
-		Created int `json:"Created"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-
 	// Only the A record line should count, not comments or blank lines
-	if result.Created != 1 {
-		t.Errorf("expected 1 created record (comments skipped), got %d", result.Created)
-	}
+	assertImportCounts(t, resp.Body, 1, 0)
 }
 
 func TestHandleImportRecords_InvalidZoneID(t *testing.T) {
@@ -1693,16 +1714,7 @@ ipv6 300 IN AAAA 2001:db8::1`
 		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
 	}
 
-	var importResult struct {
-		Created int `json:"Created"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&importResult); err != nil {
-		t.Fatalf("failed to decode import response: %v", err)
-	}
-
-	if importResult.Created != 6 {
-		t.Errorf("expected 6 created records, got %d", importResult.Created)
-	}
+	assertImportCounts(t, resp.Body, 6, 0)
 
 	// Now read the zone back and verify records exist
 	resp, err = http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
@@ -1798,16 +1810,7 @@ _443._tcp 300 IN TLSA 3 1 1 abcdef`
 		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
 	}
 
-	var importResult struct {
-		Created int `json:"Created"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&importResult); err != nil {
-		t.Fatalf("failed to decode import response: %v", err)
-	}
-
-	if importResult.Created != 16 {
-		t.Errorf("expected 16 created records, got %d", importResult.Created)
-	}
+	assertImportCounts(t, resp.Body, 16, 0)
 
 	// Read the zone and verify all record types were created
 	resp, err = http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))

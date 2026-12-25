@@ -1931,10 +1931,9 @@ func TestHandleImportRecords_Success(t *testing.T) {
 				t.Errorf("expected zoneID 123, got %d", zoneID)
 			}
 			return &bunny.ImportRecordsResponse{
-				TotalRecordsParsed: 4,
-				Created:            3,
-				Failed:             1,
-				Skipped:            0,
+				RecordsSuccessful: 3,
+				RecordsFailed:     1,
+				RecordsSkipped:    2,
 			}, nil
 		},
 	}
@@ -1950,13 +1949,8 @@ func TestHandleImportRecords_Success(t *testing.T) {
 		t.Errorf("expected status %d, got %d", http.StatusOK, w.Code)
 	}
 
-	var result bunny.ImportRecordsResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-
-	if result.Created != 3 {
-		t.Errorf("expected 3 created records, got %d", result.Created)
+	if got, want := strings.TrimSpace(w.Body.String()), `{"RecordsSuccessful":3,"RecordsFailed":1,"RecordsSkipped":2}`; got != want {
+		t.Errorf("import answer = %s, want %s", got, want)
 	}
 }
 
