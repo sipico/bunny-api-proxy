@@ -592,6 +592,7 @@ func TestIntegration_IssueCertificate_AdminOnly(t *testing.T) {
 	defer mockServer.Close()
 
 	zoneID := mockServer.AddZone("example.com")
+	mockServer.SetDelegated(zoneID, true) // or the certificate is refused
 
 	db, err := storage.New(":memory:")
 	if err != nil {
@@ -760,6 +761,8 @@ func TestIntegration_GetDNSScanResult_AdminOnly(t *testing.T) {
 	defer mockServer.Close()
 
 	zoneID := mockServer.AddZone("example.com")
+
+	mockServer.StartScan(zoneID) // or there is no scan result to get
 
 	db, err := storage.New(":memory:")
 	if err != nil {

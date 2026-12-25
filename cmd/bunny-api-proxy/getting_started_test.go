@@ -49,13 +49,21 @@ func requireTools(t *testing.T, tools ...string) {
 // with the zone the docs use.
 func startDocsProxy(t *testing.T) (proxyURL string, mock *mockbunny.Server) {
 	t.Helper()
+	return startDocsProxyWithKey(t, matrixMasterKey, func(*mockbunny.Server, int64) {})
+}
+
+// startDocsProxyWithKey is startDocsProxy with another bunny.net key as the
+// proxy's own key; prepare can register it, given the ID of the docs' zone.
+func startDocsProxyWithKey(t *testing.T, key string, prepare func(mock *mockbunny.Server, zoneID int64)) (proxyURL string, mock *mockbunny.Server) {
+	t.Helper()
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey) // read by mockbunny.New
 	mock = mockbunny.New()
 	t.Cleanup(mock.Close)
-	mock.AddZone(docsZone)
+	zoneID := mock.AddZone(docsZone)
 	mock.AddZone("other.org")
+	prepare(mock, zoneID)
 	cfg := &config.Config{LogLevel: "error", ListenAddr: ":0", DatabasePath: filepath.Join(t.TempDir(), "proxy.db"),
-		BunnyAPIURL: mock.URL(), BunnyAPIKey: matrixMasterKey, MetricsListenAddr: "localhost:0"}
+		BunnyAPIURL: mock.URL(), BunnyAPIKey: key, MetricsListenAddr: "localhost:0"}
 	c, err := initializeComponents(cfg)
 	if err != nil {
 		t.Fatalf("initializeComponents: %v", err)
@@ -131,16 +139,22 @@ func TestReadmeQuickstart(t *testing.T) {
 func hookEnv(t *testing.T) (proxyURL, token string, mock *mockbunny.Server) {
 	t.Helper()
 	proxyURL, mock = startDocsProxy(t)
-	admin := postToken(t, proxyURL, matrixMasterKey, `{"name":"admin","is_admin":true}`)
+	return proxyURL, acmeToken(t, proxyURL, matrixMasterKey, mock), mock
+}
+
+// acmeToken creates the admin token with the proxy's bunny.net key, and with
+// that the token for hookEnv.
+func acmeToken(t *testing.T, proxyURL, key string, mock *mockbunny.Server) string {
+	t.Helper()
+	admin := postToken(t, proxyURL, key, `{"name":"admin","is_admin":true}`)
 	var zoneID int64
 	for id, z := range mock.GetState() {
 		if z.Domain == docsZone {
 			zoneID = id
 		}
 	}
-	token = postToken(t, proxyURL, admin, `{"name":"acme","is_admin":false,"zones":[`+strconv.FormatInt(zoneID, 10)+
+	return postToken(t, proxyURL, admin, `{"name":"acme","is_admin":false,"zones":[`+strconv.FormatInt(zoneID, 10)+
 		`],"actions":["add_record","delete_record"],"record_types":["TXT"]}`)
-	return proxyURL, token, mock
 }
 
 // postToken creates a token through the admin API and returns its value.
@@ -188,6 +202,27 @@ func txtRecords(mock *mockbunny.Server) map[string]string {
 	return recs
 }
 
+// checkHook runs the auth hook and then the cleanup hook for a domain, and
+// checks that the record is added and removed.
+func checkHook(t *testing.T, proxyURL, token string, mock *mockbunny.Server, domain, wantName string) {
+	t.Helper()
+	out, errOut, err := runHook(t, proxyURL, token, "auth",
+		"CERTBOT_DOMAIN="+domain, "CERTBOT_VALIDATION=challenge-"+wantName)
+	if err != nil {
+		t.Fatalf("auth hook: %v\nstderr: %s", err, errOut)
+	}
+	if got := txtRecords(mock)[wantName]; got != "challenge-"+wantName {
+		t.Fatalf("after auth: TXT %q = %q, records %v", wantName, got, txtRecords(mock))
+	}
+	if _, _, err := runHook(t, proxyURL, token, "cleanup", "CERTBOT_DOMAIN="+domain,
+		"CERTBOT_VALIDATION=challenge-"+wantName, "CERTBOT_AUTH_OUTPUT="+out); err != nil {
+		t.Fatalf("cleanup hook: %v", err)
+	}
+	if _, still := txtRecords(mock)[wantName]; still {
+		t.Errorf("cleanup left the record %q", wantName)
+	}
+}
+
 // TestCertbotHook runs the hook the way certbot does: the auth hook adds the
 // challenge record and prints its location, which certbot hands to the
 // cleanup hook as CERTBOT_AUTH_OUTPUT.
@@ -203,23 +238,20 @@ func TestCertbotHook(t *testing.T) {
 	} {
 		t.Run(tc.domain, func(t *testing.T) {
 			proxyURL, token, mock := hookEnv(t)
-			out, errOut, err := runHook(t, proxyURL, token, "auth",
-				"CERTBOT_DOMAIN="+tc.domain, "CERTBOT_VALIDATION=challenge-"+tc.wantName)
-			if err != nil {
-				t.Fatalf("auth hook: %v\nstderr: %s", err, errOut)
-			}
-			if got := txtRecords(mock)[tc.wantName]; got != "challenge-"+tc.wantName {
-				t.Fatalf("after auth: TXT %q = %q, records %v", tc.wantName, got, txtRecords(mock))
-			}
-			if _, _, err := runHook(t, proxyURL, token, "cleanup", "CERTBOT_DOMAIN="+tc.domain,
-				"CERTBOT_VALIDATION=challenge-"+tc.wantName, "CERTBOT_AUTH_OUTPUT="+out); err != nil {
-				t.Fatalf("cleanup hook: %v", err)
-			}
-			if _, still := txtRecords(mock)[tc.wantName]; still {
-				t.Errorf("cleanup left the record %q", tc.wantName)
-			}
+			checkHook(t, proxyURL, token, mock, tc.domain, tc.wantName)
 		})
 	}
+
+	// The safest setup: the proxy's own bunny.net key is limited to the zone
+	// too, so bunny.net does not let the proxy list zones.
+	t.Run("bunny.net key limited to the zone", func(t *testing.T) {
+		proxyURL, mock := startDocsProxyWithKey(t, scopedUpstreamKey, func(mock *mockbunny.Server, zoneID int64) {
+			key := upstreamKey(mockbunny.PermissionRead, mockbunny.PermissionUpdate)
+			key.ZoneIDs = []int64{zoneID}
+			mock.AddScopedKey(*key)
+		})
+		checkHook(t, proxyURL, acmeToken(t, proxyURL, scopedUpstreamKey, mock), mock, "www.example.com", "_acme-challenge.www")
+	})
 
 	t.Run("domain outside the token's zones", func(t *testing.T) {
 		proxyURL, token, mock := hookEnv(t)

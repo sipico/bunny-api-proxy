@@ -252,6 +252,8 @@ func (p *Prober) Run(ctx context.Context) {
 	p.do(ctx, "zone statistics", http.MethodGet, zone+"/statistics", nil, nil, "")
 	p.do(ctx, "enable DNSSEC", http.MethodPost, zone+"/dnssec", nil, nil, "")
 	p.do(ctx, "disable DNSSEC", http.MethodDelete, zone+"/dnssec", nil, nil, "")
+	// The spec documents 404 "No scan found"; mockbunny relies on it.
+	p.do(ctx, "get record scan result before a scan", http.MethodGet, zone+"/records/scan", nil, nil, "")
 	p.do(ctx, "trigger record scan", http.MethodPost, "/dnszone/records/scan", nil, map[string]any{"ZoneId": zoneID}, "")
 	p.do(ctx, "get record scan result", http.MethodGet, zone+"/records/scan", nil, nil, "")
 

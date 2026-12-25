@@ -26,7 +26,7 @@
 | **Records** | `/dnszone/{id}/records` | PUT | ✅ Works | All 7 types tested (A, AAAA, CNAME, TXT, MX, SRV, CAA) |
 | | `/dnszone/{id}/records/{recordId}` | POST | ✅ Works | All 7 types: comprehensive field updates |
 | | `/dnszone/{id}/records/{recordId}` | DELETE | ✅ Works | All 7 types: clean deletion |
-| **Import/Export** | `/dnszone/{id}/export` | GET | ✅ Works | BIND format, **SRV records missing (bug)** |
+| **Import/Export** | `/dnszone/{id}/export` | GET | ✅ Works | BIND format, Redirect records left out |
 | | `/dnszone/{id}/import` | POST | ✅ Works | Accepts BIND format |
 | **Scanning** | `/dnszone/{id}/records/scan` | POST | ✅ Works | Triggers background scan job |
 | | `/dnszone/{id}/records/scan` | GET | ✅ Works | Returns scan results |
@@ -52,10 +52,9 @@
 - Zone creation needs separate `Flags` and `Tag` fields
 - Workaround: Manual reformatting required
 
-**4. SRV Records Export Bug** ❌
-- **bunny.net API bug:** SRV records (Type 8) NOT exported in BIND format
-- All other types export correctly (A, AAAA, CNAME, TXT, MX, CAA)
-- Tested: 8 SRV records created, 0 exported
+**4. Redirect Records Are Not Exported** ⚠️
+- The export has A, AAAA, CNAME, TXT, MX, SRV, CAA, PTR, NS and TLSA records, but no Redirect records (type 5)
+- Measured by the API probe (run 51851638320). An earlier version of this document said that SRV records are never exported; the recording shows that they are
 
 **5. Import/Export Workflow Validated** ✅
 - Complete round-trip tested: Scan → Create → Export → Import
@@ -514,7 +513,16 @@ siemens.com.	IN	5m	MX	20	mx2.siemens.com
 www.siemens.com.	IN	5m	CNAME	siemens.com
 ```
 
-**⚠️ Known Bug:** SRV records (Type 8) are NOT exported in BIND format. All other types export correctly.
+This example was edited by hand. In the real answer every line ends with a tab and `\r\n`, the blocks are in the order of bunny.net's type numbers, and host names in the data end with a dot. The API probe (run 51851638320) recorded these lines, among others (the zone is called `example.com` here):
+
+```bind
+cname.example.com.	IN	5m	CNAME	target.example.com.
+mx.example.com.	IN	5m	MX	10	mail.example.com.
+_sip._tcp.example.com.	IN	5m	SRV	10	5	5060	sip.example.com.
+caa.example.com.	IN	5m	CAA	0	issue	"letsencrypt.org"
+```
+
+Redirect records (type 5) are not exported.
 
 #### Import Zone (POST /dnszone/{id}/import)
 
@@ -537,20 +545,20 @@ www.siemens.com.	IN	5m	CNAME	siemens.com
 
 ### 9. DNS Scanning Operations
 
-#### Trigger Scan (POST /dnszone/{id}/records/scan)
+#### Trigger Scan (POST /dnszone/records/scan)
 
-**Request:** (no body needed)
+**Request:** `{"Domain": "example.com"}` or `{"ZoneId": 123}`, not both
 **Response:** HTTP 200
 
 ```json
 {
-  "Status": 1,
-  "Records": []
+  "JobId": "4576d62d-7370-4c02-9981-d30d87be818a",
+  "Status": 0
 }
 ```
 
 **Status Values:**
-- `0` = Not Started
+- `0` = Pending
 - `1` = In Progress
 - `2` = Completed
 - `3` = Failed
@@ -560,10 +568,21 @@ www.siemens.com.	IN	5m	CNAME	siemens.com
 **Response (In Progress):**
 ```json
 {
+  "JobId": "4576d62d-7370-4c02-9981-d30d87be818a",
+  "ZoneId": 123,
+  "Domain": null,
+  "AccountId": null,
   "Status": 1,
-  "Records": []
+  "CreatedAt": "2026-12-25T22:10:46.2927635+00:00",
+  "CompletedAt": null,
+  "Records": null,
+  "Error": null
 }
 ```
+
+When completed, `CompletedAt` and `Records` are set as well; the example below is
+older and shows only `Status` and `Records`. The probe and the E2E tests only saw
+scans that found no records.
 
 **Response (Completed):**
 ```json

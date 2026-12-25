@@ -359,8 +359,12 @@ List all accessible DNS zones with optional filtering and pagination.
 
 **Query Parameters:**
 - `page` - Page number (default: 1)
-- `perPage` - Items per page (default: 10)
-- `search` - Filter by zone name
+- `perPage` - Items per page (default and maximum: 1000)
+- `search` - Only zones whose name contains this text, in upper or lower case
+
+**Admin tokens** get bunny.net's own list. If the proxy's bunny.net key is limited to selected zones, bunny.net refuses the list and the answer is `502`.
+
+**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that is true for all zones of the token, the answer is `502`.
 
 **Example Request:**
 ```bash
@@ -651,7 +655,7 @@ When the proxy receives an error from the bunny.net API:
 - **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. bunny.net's error key and message are in the proxy's log. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
-- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. An error message with a status that is not an error (below 400) also becomes `502`.
 - **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
 - **Other errors** → Returns `500 Internal Server Error`
 

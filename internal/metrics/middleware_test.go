@@ -3,7 +3,10 @@ package metrics
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // TestMetricsMiddleware verifies that the middleware records request metrics
@@ -416,53 +419,87 @@ func TestMetricsMiddlewareLargePayload(t *testing.T) {
 	}
 }
 
-// TestMetricsMiddlewarePanicRecovery tests that middleware handles panics gracefully and records metrics
-func TestMetricsMiddlewarePanicRecovery(t *testing.T) {
-	t.Parallel()
+// TestMetricsMiddlewareNormalStatus: a request that does not panic is counted
+// once, with the status that was sent.
+func TestMetricsMiddlewareNormalStatus(t *testing.T) {
+	// Not parallel: Init() modifies global state
+	reg := prometheus.NewRegistry()
+	if err := Init(reg); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
 
-	testHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		panic("intentional handler panic for testing")
-	})
-
-	handler := Middleware(testHandler)
-
-	req := httptest.NewRequest("GET", "/panic-test", nil)
-	w := httptest.NewRecorder()
-
-	// Middleware should handle panic gracefully without propagating it
-	// This call should NOT panic - the middleware catches and handles panics
-	handler.ServeHTTP(w, req)
-
-	// After panic handling, middleware should have converted to 500 status
-	// (even though handler returned 200, panic converted it)
-	// The statusRecorder was set to 200 before panic, but middleware's defer
-	// should have attempted to set 500
-	if w.Code != http.StatusOK && w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status to be either 200 (pre-panic) or 500 (panic recovery), got %d", w.Code)
+	for _, tc := range []struct {
+		path string
+		send int // 0: the handler does not call WriteHeader
+		want string
+	}{
+		{"/normal-no-header", 0, "OK"},
+		{"/normal-404", http.StatusNotFound, "Not Found"},
+	} {
+		handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.send != 0 {
+				w.WriteHeader(tc.send)
+			}
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil))
+		checkCountedOnce(t, reg, tc.path, tc.want)
 	}
 }
 
-// TestMetricsMiddlewarePanicWithoutWriteHeader tests panic when WriteHeader was never called
-func TestMetricsMiddlewarePanicWithoutWriteHeader(t *testing.T) {
-	t.Parallel()
+// checkCountedOnce expects one GET of path, counted under status only.
+func checkCountedOnce(t *testing.T, reg *prometheus.Registry, path, status string) {
+	t.Helper()
+	text, err := GetMetricsText(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"requests_total", "request_duration_seconds_count"} {
+		series := name + `{method="GET",path="` + path + `",status=`
+		if strings.Count(text, series) != 1 || !strings.Contains(text, series+`"`+status+`"} 1`+"\n") {
+			t.Errorf("%s: %s is not 1 for (only) status %q", path, name, status)
+		}
+	}
+}
 
-	testHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Panic without writing header first
-		panic("panic before WriteHeader")
-	})
+// TestMetricsMiddlewarePanic: a panic is counted as a 500, whatever status was
+// sent before it, and reaches the caller unchanged. The middleware itself
+// writes no answer: that is the job of middleware.Recoverer.
+func TestMetricsMiddlewarePanic(t *testing.T) {
+	// Not parallel: Init() modifies global state
+	reg := prometheus.NewRegistry()
+	if err := Init(reg); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
 
-	handler := Middleware(testHandler)
-
-	req := httptest.NewRequest("GET", "/panic-no-header", nil)
-	w := httptest.NewRecorder()
-
-	// Middleware should handle panic gracefully
-	handler.ServeHTTP(w, req)
-
-	// When panic occurs before WriteHeader, middleware should write 500
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500 for panic before WriteHeader, got %d", w.Code)
+	for _, tc := range []struct {
+		path  string
+		send  int // status sent before the panic, 0 for none
+		value any
+	}{
+		{"/panic-before-header", 0, "intentional"},
+		{"/panic-after-header", http.StatusOK, "intentional"},
+		{"/panic-abort", 0, http.ErrAbortHandler},
+	} {
+		w := httptest.NewRecorder()
+		w.Code = 0
+		handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.send != 0 {
+				w.WriteHeader(tc.send)
+			}
+			panic(tc.value)
+		}))
+		func() {
+			defer func() {
+				if got := recover(); got != tc.value {
+					t.Errorf("%s: recovered %v, want %v", tc.path, got, tc.value)
+				}
+			}()
+			handler.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		}()
+		if w.Code != tc.send {
+			t.Errorf("%s: status %d written, want %d", tc.path, w.Code, tc.send)
+		}
+		checkCountedOnce(t, reg, tc.path, "Internal Server Error")
 	}
 }
 
