@@ -79,10 +79,11 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 	}
 
 	msg := "bunny.net key is limited: it cannot list all zones."
-	if len(ok) == 0 {
-		msg += " It lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, or may not be used from this IP address."
-	} else {
+	switch {
+	case len(ok) > 0:
 		msg += " It can read zones_ok; whether it can also change them was not checked."
+	case len(refused) > 0, len(zones) == 0 && err == nil:
+		msg += " It lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, or may not be used from this IP address."
 	}
 	if len(refused) > 0 {
 		msg += " Tokens for zones_refused do not work with this key."
@@ -91,6 +92,9 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 		msg += " Tokens for zones_not_found do not work: bunny.net has no such zones."
 	}
 	attrs := []any{"zones_ok", ok, "zones_refused", refused, "zones_not_found", notFound}
+	if err != nil {
+		msg += " Not all zones of the tokens could be checked."
+	}
 	if n := len(zones) - checked; n > 0 {
 		attrs = append(attrs, "zones_not_checked", n)
 	}
