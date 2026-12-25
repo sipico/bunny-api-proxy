@@ -8,6 +8,9 @@
 - **A read or delete that keeps getting 5xx from bunny.net returns `502`**, as documented, instead of `500`. So does a connection that breaks in the middle of bunny.net's answer.
 - **DNS scans and DNSSEC answer with all fields of bunny.net.** Starting a scan (`POST /dnszone/records/scan`) returns its `JobId`, and no longer a `Records` field that bunny.net does not send. The result (`GET /dnszone/{id}/records/scan`) also has `JobId`, `ZoneId`, `Domain`, `AccountId`, `CreatedAt`, `CompletedAt` and `Error` (why a scan failed), and each record found has `Priority`, `Weight`, `Port` and `IsProxied`. Values that are `null` at bunny.net stay `null`: for example `DsRecord`, `Digest`, `DigestType` and `PublicKey` after DNSSEC is switched off were an empty text before.
 - **An exported zone file has its file name.** `GET /dnszone/{id}/export` passes on bunny.net's `Content-Disposition` header.
+- **A crash in the proxy's code is visible.** For most requests a panic was not logged and counted as `status="OK"` in the metrics. Now it is one `ERROR` entry in the JSON log ("Panic while handling a request", with stack and request ID, without headers, query or body), counts as `Internal Server Error`, and the client gets `500` with `{"error":"internal server error"}`. If part of the answer was already sent, the connection is closed.
+- **A very large `page` in `GET /dnszone/{id}/records` returns an empty list**, like any page past the end, instead of `500`.
+- On shutdown the proxy waits up to 45 seconds (was 30) for requests in progress. Docker kills it after 10 seconds unless you set `stop_grace_period` (see `docs/DEPLOYMENT.md`).
 - Timeouts are not retried. The notes for 2026.11.1 said that reads and deletes were, but the 30 seconds always covered all attempts together. Only 5xx answers to reads and deletes are retried.
 
 ## Release 2026.11.1

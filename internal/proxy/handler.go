@@ -148,6 +148,14 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
 		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode < 400 { // 5xx and higher are handled above
+				// Not an error status. Passed on, it would look like a
+				// success, or panic in WriteHeader (below 100).
+				slog.Default().Error("unexpected status from bunny.net", "status", apiErr.StatusCode, "error", err)
+				writeError(w, http.StatusBadGateway,
+					fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", apiErr.StatusCode, mayHaveBeenApplied))
+				return
+			}
 			// Forward the APIError status code (e.g., 400 for validation errors)
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
@@ -196,8 +204,7 @@ func upstreamStatus(err error) int {
 // the middle of the answer.
 func isUpstreamUnreachable(err error) bool {
 	var urlErr *url.Error
-	var netErr net.Error
-	return errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &urlErr)
 }
 
 // authorizeExistingRecord checks, for a scoped token whose permission for
@@ -791,14 +798,12 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		visible = []bunny.Record{} // Items is always a list, never null
 	}
 
-	from := (page - 1) * perPage
-	if from > len(visible) {
-		from = len(visible)
+	// (page-1)*perPage overflows for very large page numbers, so compare first.
+	from := len(visible)
+	if page-1 <= len(visible)/perPage {
+		from = min((page-1)*perPage, len(visible))
 	}
-	to := from + perPage
-	if to > len(visible) {
-		to = len(visible)
-	}
+	to := min(from+perPage, len(visible))
 	h.logger.Info("list records", "zone_id", zoneID, "visible", len(visible), "page", page)
 	writeJSON(w, http.StatusOK, bunny.ListRecordsResponse{
 		CurrentPage:  page,

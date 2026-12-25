@@ -147,6 +147,8 @@ volumes:
     driver: local
 ```
 
+When stopped, the proxy first finishes the requests in progress, for at most 45 seconds, but Docker kills it after 10 seconds. To give it the time, add `stop_grace_period: 50s` to the service.
+
 ### Environment File
 
 Create a `.env` file in the same directory:
@@ -1002,6 +1004,7 @@ services:
 4. **Request latency**: Time to respond to requests
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
+7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
 
 ### Sample Monitoring Setup (ELK Stack)
 

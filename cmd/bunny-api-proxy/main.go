@@ -34,8 +34,6 @@ import (
 // go build reports "dev".
 var version = "dev"
 
-const serverShutdownTimeout = 30 * time.Second
-
 const (
 	// requestDeadline is the time for all work of one request, including
 	// every call to bunny.net and every retry. After it the client gets 504.
@@ -43,6 +41,9 @@ const (
 	// serverWriteTimeout must be longer than requestDeadline: the server
 	// closes the connection after it, and the 504 has to be sent before.
 	serverWriteTimeout = 40 * time.Second
+	// serverShutdownTimeout must be longer than serverWriteTimeout: a request
+	// that started just before the shutdown may still need all of that time.
+	serverShutdownTimeout = 45 * time.Second
 )
 
 func main() {
@@ -221,7 +222,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 8. Assemble main router
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
+	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
 	r.Use(appmiddleware.Deadline(requestDeadline))

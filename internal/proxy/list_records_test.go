@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -128,6 +129,7 @@ func TestHandleListRecords_Paging(t *testing.T) {
 		{"perPage=5", "[1 2 3 4 5]", true, 1, 7},
 		{"page=2&perPage=5", "[6 7]", false, 2, 7},
 		{"page=3&perPage=5", "[]", false, 3, 7}, // past the end: empty, not an error
+		{"page=9223372036854775807", "[]", false, math.MaxInt64, 7},
 	} {
 		_, resp, _ := listRecords(t, &fakeUpstream{records: upstreamRecords()}, tc.query, nil)
 		if fmt.Sprint(ids(resp.Items)) != tc.wantIDs || resp.HasMoreItems != tc.wantMore ||
@@ -172,7 +174,7 @@ func TestHandleListRecords_PassesFiltersUpstream(t *testing.T) {
 
 func TestHandleListRecords_InvalidInput(t *testing.T) {
 	t.Parallel()
-	for _, q := range []string{"page=0", "page=x", "perPage=4", "perPage=1001", "perPage=x", "type=16", "type=-1", "type=TXT"} {
+	for _, q := range []string{"page=0", "page=-1", "page=x", "perPage=4", "perPage=1001", "perPage=x", "type=16", "type=-1", "type=TXT"} {
 		up := &fakeUpstream{records: upstreamRecords()}
 		if code, _, _ := listRecords(t, up, q, nil); code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", q, code)
