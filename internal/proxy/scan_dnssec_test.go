@@ -99,6 +99,10 @@ func TestExportFileName(t *testing.T) {
 		{"path in the name", `attachment; filename="../a.bind"`, ""},
 		{"Windows path in the name", `attachment; filename="..\\a.bind"`, ""},
 		{"malformed", "attachment; filename=a b; =", ""},
+		{"parent directory", `attachment; filename=".."`, ""},
+		{"line break in the name", "attachment; filename*=UTF-8''a%0D%0Ab.bind", ""},
+		{"second name that Go cannot decode", "attachment; filename=ok.bind; filename*=ISO-8859-1''..%2Fevil", "attachment; filename=ok.bind"},
+		{"other parameters", "attachment; filename=ok.bind; size=3", "attachment; filename=ok.bind"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
