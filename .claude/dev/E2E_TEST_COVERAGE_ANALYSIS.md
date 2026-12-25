@@ -8,7 +8,7 @@
 
 ## 🔍 Real API Exploration Results (February 2026)
 
-**Exploration Workflow:** `.github/workflows/explore-api.yml` (branch: `claude/exploration-api-SHP62`)
+**Exploration Workflow:** "Explore bunny.net API", since removed (#468); `cmd/apiprobe` now checks the real API
 **Status:** ✅ Completed - 16/17 bunny.net DNS endpoints validated (94%)
 **Artifacts:** All responses saved to GitHub Actions artifacts (30-day retention)
 **Coverage:** All 7 DNS record types tested with full CRUD operations + DNS traffic generation
@@ -1063,64 +1063,9 @@ Only 3 endpoints truly require real domains, but we can test them creatively wit
 
 ---
 
-### 5. **Iterative API Exploration with curl** (Priority: LOW)
+### 5. **Iterative API Exploration with curl** (removed)
 
-Before implementing tests, run iterative exploration to discover real API behavior:
-
-**Tool:** Manual GitHub Actions workflow (`.github/workflows/explore-api.yml`)
-
-**How to Run:**
-1. Go to **Actions** → **Explore bunny.net API** → **Run workflow**
-2. Select exploration step (`all`, `zones`, `availability`, `dnssec`, `scanning`)
-3. Review verbose logs and download artifacts
-
-**Or via gh CLI:**
-```bash
-gh workflow run explore-api.yml --repo sipico/bunny-api-proxy
-gh run list --workflow=explore-api.yml
-gh run view <run-id> --log
-```
-
-**What it explores:**
-
-1. **Zone creation:**
-   - Create test zone (`test-explore-bap.xyz`)
-   - Try to create `amazon.com` zone (success or error?)
-
-2. **Domain availability:**
-   - Check `amazon.com`, `google.com` (expect: not available)
-   - Check fake domains (expect: available)
-   - Document actual response format
-
-3. **DNSSEC operations:**
-   - Enable DNSSEC on test zone
-   - Get zone details with DNSSEC info
-   - Inspect DS records format
-
-4. **DNS scanning:**
-   - Trigger scan on fake domain
-   - Poll for results
-   - Document job status flow
-
-**Benefits:**
-- ✅ Simple curl commands (no Go code needed)
-- ✅ Verbose HTTP logging (`curl -v`)
-- ✅ Pretty-printed JSON responses (`jq`)
-- ✅ All logs saved as artifacts
-- ✅ Automatic cleanup before/after
-- ✅ Can iterate by adding more steps
-
-**Output:**
-- GitHub Actions logs with full HTTP traces
-- Artifacts downloadable as `.log` and `.json` files
-- Document findings in `.claude/dev/REAL_API_RESPONSES.md`
-
-**Next Steps:**
-1. Run initial exploration (`all` steps)
-2. Review logs for API response formats
-3. Add new curl commands based on findings
-4. Iterate until satisfied
-5. Use responses to enhance mockbunny
+The manual workflow for this was removed in December 2026 (#468): it wrote the API key into downloadable logs and deleted every zone in the test account. Use `cmd/apiprobe` (workflow "bunny.net API probe") instead. It only touches its own temporary zone and removes sensitive values from its recordings.
 
 ---
 
