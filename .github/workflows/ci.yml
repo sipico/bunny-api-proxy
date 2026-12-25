@@ -23,7 +23,8 @@ permissions:
 jobs:
   # Preflight: deduplicate push/PR runs and detect docs-only changes.
   # - Push events: wait 15s for a PR to appear, then skip if one exists.
-  # - Docs-only changes: skip all CI jobs (they report as "skipped" which satisfies required checks).
+  # - Docs-only changes: skip all CI jobs (they report as "skipped" which satisfies required checks),
+  #   except Deployment Examples, because docs/DEPLOYMENT.md has examples too.
   preflight:
     name: Preflight
     runs-on: ubuntu-latest
@@ -180,6 +181,48 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
+
+  # The files users copy: Docker Compose, systemd, Kubernetes, also those in
+  # docs/DEPLOYMENT.md. So this job runs for docs-only changes as well. It needs
+  # no other job and builds its own images: those of the docker job do not exist
+  # for docs-only changes. docker compose and systemd are those of the runner.
+  examples:
+    name: Deployment Examples
+    runs-on: ubuntu-latest
+    needs: [preflight]
+    if: needs.preflight.outputs.should_skip != 'true'
+    env:
+      IMAGE: ghcr.io/sipico/bunny-api-proxy:latest  # only local, never pushed
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Install kubeconform
+        run: go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
+
+      - name: Check the files
+        run: bash .claude/scripts/check-examples.sh files
+
+      - name: Start them with the image we publish (Dockerfile.prebuilt)
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p ci-build/amd64
+          CGO_ENABLED=0 go build -o ci-build/amd64/bunny-api-proxy ./cmd/bunny-api-proxy
+          docker build -t "$IMAGE" -f .claude/docker/Dockerfile.prebuilt ci-build
+          bash .claude/scripts/check-examples.sh start
+
+      - name: Start them with the image users build (Dockerfile)
+        if: ${{ !cancelled() }}
+        run: |
+          docker build -t "$IMAGE" .
+          bash .claude/scripts/check-examples.sh start
 
   build:
     name: Build

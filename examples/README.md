@@ -20,8 +20,9 @@ cp .env.example .env
 # 2. Edit configuration (important: set BUNNY_API_KEY)
 nano .env
 
-# 3. Start services
-docker-compose up -d
+# 3. Create the data directory and start services
+mkdir -p data
+docker compose up -d
 
 # 4. Verify it's running
 curl http://localhost:8080/health
@@ -33,13 +34,13 @@ curl -X POST http://localhost:8080/admin/api/tokens \
   -d '{"name": "initial-admin", "is_admin": true}'
 
 # View logs
-docker-compose logs -f bunny-api-proxy
+docker compose logs -f bunny-api-proxy
 
 # Stop services
-docker-compose down
+docker compose down
 
 # Stop services and remove volumes (resets database)
-docker-compose down -v
+docker compose down -v
 ```
 
 ### Quick Start - Required Credentials
@@ -59,8 +60,8 @@ For production with automatic HTTPS/TLS certificates:
 cp .env.example .env
 nano .env
 
-# 2. Create Traefik certificates directory
-mkdir -p traefik/certs
+# 2. Create the directories for the database and the certificates
+mkdir -p examples/data examples/traefik/certs
 
 # 3. Edit Traefik configuration
 # Replace:
@@ -70,11 +71,11 @@ mkdir -p traefik/certs
 nano examples/docker-compose.traefik.yml
 
 # 4. Start with Traefik
-docker-compose -f examples/docker-compose.traefik.yml up -d
+docker compose -f examples/docker-compose.traefik.yml up -d
 
 # 5. Check status
-docker-compose -f examples/docker-compose.traefik.yml ps
-docker-compose -f examples/docker-compose.traefik.yml logs -f traefik
+docker compose -f examples/docker-compose.traefik.yml ps
+docker compose -f examples/docker-compose.traefik.yml logs -f traefik
 
 # 6. Access via HTTPS
 curl https://api.example.com/health
@@ -97,7 +98,7 @@ curl https://api.example.com/health
 
 **ACME Configuration**: Let's Encrypt integration:
 - Automatic certificate renewal (90 days)
-- Certificates stored in `traefik/certs/acme.json`
+- Certificates stored in `examples/traefik/certs/acme.json`
 - Email for renewal notifications
 
 ### Traefik Production Checklist
@@ -667,7 +668,7 @@ kill -9 <pid>
 ```bash
 # SQLite can have write conflicts
 # Solution: Ensure only one instance is running
-# Docker: restart with `docker-compose restart`
+# Docker: restart with `docker compose restart`
 # Systemd: restart with `systemctl restart bunny-api-proxy`
 # Kubernetes: delete pod to force restart
 ```
@@ -675,12 +676,12 @@ kill -9 <pid>
 **Connection refused:**
 ```bash
 # Check if service is running
-docker-compose ps
+docker compose ps
 systemctl status bunny-api-proxy
 kubectl get pods
 
 # Check logs
-docker-compose logs bunny-api-proxy
+docker compose logs bunny-api-proxy
 journalctl -u bunny-api-proxy
 kubectl logs <pod-name>
 
@@ -714,7 +715,7 @@ systemctl status bunny-api-proxy
 # Investigate for memory leaks in application
 
 # Restart to clear memory
-docker-compose restart
+docker compose restart
 systemctl restart bunny-api-proxy
 kubectl delete pod <pod-name>
 ```
@@ -723,9 +724,9 @@ kubectl delete pod <pod-name>
 
 ```bash
 # Docker Compose
-docker-compose ps
-docker-compose logs bunny-api-proxy
-docker-compose exec bunny-api-proxy /app/bunny-api-proxy health  # no shell in the distroless image
+docker compose ps
+docker compose logs bunny-api-proxy
+docker compose exec bunny-api-proxy /app/bunny-api-proxy health  # no shell in the distroless image
 docker inspect <container-id>
 
 # Systemd

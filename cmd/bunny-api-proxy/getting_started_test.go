@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,12 +25,14 @@ import (
 
 const (
 	readmeFile  = "../../README.md"
-	hookFile    = "../../examples/certbot/bunny-proxy-hook.sh"
 	quickStart  = "<!-- quickstart:begin -->"
 	quickEnd    = "<!-- quickstart:end -->"
 	docsZone    = "example.com"
 	docsBaseURL = "http://localhost:8080"
 )
+
+// hookFile is absolute, so that a test can run the hook in another directory.
+var hookFile, _ = filepath.Abs("../../examples/certbot/bunny-proxy-hook.sh")
 
 // requireTools skips locally when a tool is missing, but fails in CI, where
 // the tests must run.
@@ -175,6 +178,8 @@ func postToken(t *testing.T, proxyURL, key, body string) string {
 	return created.Token
 }
 
+// runHook runs the hook once. In every case, what it prints must not hold the
+// token: certbot logs it.
 func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	cmd := exec.Command("bash", hookFile, mode)
@@ -184,6 +189,9 @@ func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout,
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()
+	if token != "" && strings.Contains(o.String()+e.String(), token) {
+		t.Errorf("%s hook printed the token:\nstdout: %s\nstderr: %s", mode, o.String(), e.String())
+	}
 	return o.String(), e.String(), err
 }
 
@@ -265,6 +273,51 @@ func TestCertbotHook(t *testing.T) {
 		if len(txtRecords(mock)) != 0 {
 			t.Errorf("records were added: %v", txtRecords(mock))
 		}
+	})
+
+	// Every local user can read the arguments of a running command in the
+	// process list.
+	t.Run("token not in the arguments of a command", func(t *testing.T) {
+		proxyURL, token, mock := hookEnv(t)
+		dir := t.TempDir()
+		argsFile := filepath.Join(dir, "args")
+		for _, tool := range []string{"curl", "python3", "sleep"} {
+			path, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrapper := fmt.Sprintf("#!/bin/sh\necho %s \"$@\" >>'%s'\nexec '%s' \"$@\"\n", tool, argsFile, path)
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(wrapper), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		checkHook(t, proxyURL, token, mock, "www.example.com", "_acme-challenge.www")
+
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"curl ", "python3 ", "sleep ", "PUT", "DELETE"} {
+			if !strings.Contains(string(args), want) {
+				t.Errorf("the wrappers did not record %q:\n%s", want, args)
+			}
+		}
+		if strings.Contains(string(args), token) {
+			t.Errorf("the token is in the arguments of a command:\n%s", args)
+		}
+	})
+
+	// certbot runs hooks in the directory it was started in, where another
+	// user may be able to write.
+	t.Run("json.py in the current directory", func(t *testing.T) {
+		proxyURL, token, mock := hookEnv(t)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "json.py"), []byte("raise SystemExit('json.py of the current directory was run')\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		checkHook(t, proxyURL, token, mock, "www.example.com", "_acme-challenge.www")
 	})
 
 	t.Run("missing settings", func(t *testing.T) {

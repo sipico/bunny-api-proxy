@@ -18,6 +18,9 @@ COPY . .
 # Build the binary (CGO disabled - using pure Go SQLite driver)
 RUN CGO_ENABLED=0 GOOS=linux go build -a -ldflags '-s -w' -o bunny-api-proxy ./cmd/bunny-api-proxy
 
+# An empty directory for the database
+RUN mkdir /data
+
 # Final stage - distroless for minimal attack surface
 FROM gcr.io/distroless/static:nonroot
 
@@ -25,6 +28,10 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /app/bunny-api-proxy .
+
+# A new Docker volume takes over the owner and mode of the directory it is
+# mounted on. Without this one it belongs to root, and the proxy cannot start.
+COPY --from=builder --chown=65532:65532 --chmod=700 /data /data
 
 # Expose port
 EXPOSE 8080
