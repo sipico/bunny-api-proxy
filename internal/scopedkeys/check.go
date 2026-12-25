@@ -47,13 +47,14 @@ func (c call) label() string {
 }
 
 func calls() []call {
-	list := make([]call, 0, 34)
+	list := make([]call, 0, 35)
 	list = append(list, []call{
 		{method: "GET", path: "/dnszone"},
 		{method: "POST", path: "/dnszone", body: `{"Domain":"{DOMAIN}"}`},
 		{method: "POST", path: "/dnszone/checkavailability", body: `{"Name":"{DOMAIN}"}`},
 		{method: "POST", path: "/dnszone/records/scan", body: `{"Domain":"{DOMAIN}"}`, statusVaries: true},
 		{method: "POST", path: "/dnszone/records/scan", body: `{"Domain":"{DOMAIN_B}"}`, statusVaries: true},
+		{method: "POST", path: "/dnszone/records/scan", body: `{"Domain":"not-in-the-account.example"}`, statusVaries: true},
 		{method: "DELETE", path: "/dnszone/{MISSING}"},
 	}...)
 	for _, zone := range []string{"{A}", "{B}"} {

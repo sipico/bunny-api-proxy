@@ -19,7 +19,7 @@ func (s *Server) handleListZones(w http.ResponseWriter, r *http.Request) {
 	// Parse query parameters
 	page := 1
 	perPage := 1000
-	search := r.URL.Query().Get("search")
+	search := strings.ToLower(r.URL.Query().Get("search"))
 
 	if p := r.URL.Query().Get("page"); p != "" {
 		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
@@ -39,7 +39,7 @@ func (s *Server) handleListZones(w http.ResponseWriter, r *http.Request) {
 	// Collect and filter zones
 	var zones []*Zone
 	for _, zone := range s.state.zones {
-		if search == "" || strings.Contains(zone.Domain, search) {
+		if search == "" || strings.Contains(strings.ToLower(zone.Domain), search) {
 			zones = append(zones, zone)
 		}
 	}
