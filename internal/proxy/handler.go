@@ -778,14 +778,12 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		visible = []bunny.Record{} // Items is always a list, never null
 	}
 
-	from := (page - 1) * perPage
-	if from > len(visible) {
-		from = len(visible)
+	// (page-1)*perPage overflows for very large page numbers, so compare first.
+	from := len(visible)
+	if page-1 <= len(visible)/perPage {
+		from = min((page-1)*perPage, len(visible))
 	}
-	to := from + perPage
-	if to > len(visible) {
-		to = len(visible)
-	}
+	to := min(from+perPage, len(visible))
 	h.logger.Info("list records", "zone_id", zoneID, "visible", len(visible), "page", page)
 	writeJSON(w, http.StatusOK, bunny.ListRecordsResponse{
 		CurrentPage:  page,

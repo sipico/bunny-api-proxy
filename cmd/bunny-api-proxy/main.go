@@ -221,7 +221,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 8. Assemble main router
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
+	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
 	r.Use(appmiddleware.Deadline(requestDeadline))

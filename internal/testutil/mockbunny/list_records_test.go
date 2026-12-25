@@ -59,6 +59,9 @@ func TestHandleListRecords(t *testing.T) {
 	if _, out := get("page=9&perPage=5"); len(out.Items) != 0 || out.TotalItems != 6 {
 		t.Errorf("past the end: %+v", out)
 	}
+	if code, out := get("page=9223372036854775807&perPage=5"); code != 200 || len(out.Items) != 0 || out.TotalItems != 6 || out.HasMoreItems {
+		t.Errorf("largest page number: %d %+v", code, out)
+	}
 	if _, out := get("type=3"); out.TotalItems != 3 {
 		t.Errorf("type=3: %+v", out)
 	}
@@ -72,6 +75,17 @@ func TestHandleListRecords(t *testing.T) {
 		if code, _ := get(bad); code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", bad, code)
 		}
+	}
+
+	zones, err := http.Get(s.URL() + "/dnszone?page=9223372036854775807")
+	if err != nil {
+		t.Fatalf("zones, largest page number: %v", err)
+	}
+	defer zones.Body.Close()
+	var zoneList ListZonesResponse
+	if err := json.NewDecoder(zones.Body).Decode(&zoneList); err != nil || zones.StatusCode != http.StatusOK ||
+		len(zoneList.Items) != 0 || zoneList.TotalItems != 1 || zoneList.HasMoreItems {
+		t.Errorf("zones, largest page number: %d %+v %v", zones.StatusCode, zoneList, err)
 	}
 
 	resp, err := http.Get(s.URL() + "/dnszone/999999/records")

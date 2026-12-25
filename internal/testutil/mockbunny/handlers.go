@@ -13,6 +13,17 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// pageBounds returns the slice bounds of a page (from 1) in a list of total
+// items. A page past the end is empty. It compares before it multiplies,
+// because (page-1)*perPage overflows for very large page numbers.
+func pageBounds(page, perPage, total int) (from, to int) {
+	if page-1 > total/perPage {
+		return total, total
+	}
+	from = min((page-1)*perPage, total)
+	return from, min(from+perPage, total)
+}
+
 // handleListZones handles GET /dnszone requests.
 // It returns a paginated list of zones with optional search filtering.
 func (s *Server) handleListZones(w http.ResponseWriter, r *http.Request) {
@@ -51,18 +62,8 @@ func (s *Server) handleListZones(w http.ResponseWriter, r *http.Request) {
 
 	// Paginate
 	total := len(zones)
-	start := (page - 1) * perPage
-	end := start + perPage
-
-	var paginatedZones []*Zone
-	if start >= total {
-		paginatedZones = []*Zone{}
-	} else {
-		if end > total {
-			end = total
-		}
-		paginatedZones = zones[start:end]
-	}
+	start, end := pageBounds(page, perPage, total)
+	paginatedZones := zones[start:end]
 
 	// Convert zones to short time format for GET response
 	shortZones := make([]ZoneShortTime, len(paginatedZones))
@@ -172,8 +173,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		matching = append(matching, rec)
 	}
-	from := min((page-1)*perPage, len(matching))
-	to := min(from+perPage, len(matching))
+	from, to := pageBounds(page, perPage, len(matching))
 	writeJSON(w, http.StatusOK, struct {
 		Items        []Record `json:"Items"`
 		CurrentPage  int      `json:"CurrentPage"`
