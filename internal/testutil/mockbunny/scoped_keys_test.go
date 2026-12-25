@@ -152,20 +152,23 @@ func TestScopedKey_Zones(t *testing.T) {
 	}
 }
 
-// TestScopedKey_ScanByDomain: without a zone ID in the request, the zones of
-// the key do not matter.
+// TestScopedKey_ScanByDomain: a domain counts as the zone with that domain.
 func TestScopedKey_ScanByDomain(t *testing.T) {
 	e := newScopedEnv(t)
 	e.s.AddScopedKey(ScopedKey{Key: "limited", Permissions: allPermissions, ZoneIDs: []int64{e.zone}})
 	e.s.AddScopedKey(ScopedKey{Key: "all", Permissions: []string{PermissionUpdate}})
 	const path = "/dnszone/records/scan"
-	for _, key := range []string{"limited", "all"} {
-		if status, resp := e.do(t, key, http.MethodPost, path, `{"Domain":"one.example"}`); status != http.StatusOK {
-			t.Errorf("%s: got %d %s", key, status, resp)
+	for _, body := range []string{`{"Domain":"one.example"}`, `{"Domain":"two.example"}`, `{"Domain":"unknown.example"}`} {
+		if status, resp := e.do(t, "all", http.MethodPost, path, body); status != http.StatusOK {
+			t.Errorf("key for all zones, %s: got %d %s", body, status, resp)
 		}
-		if status, resp := e.do(t, key, http.MethodPost, path, `not json`); status != http.StatusBadRequest {
-			t.Errorf("%s, not JSON: got %d %s", key, status, resp)
-		}
+	}
+	if status, resp := e.do(t, "limited", http.MethodPost, path, `{"Domain":"One.example"}`); status != http.StatusOK {
+		t.Errorf("own zone: got %d %s", status, resp)
+	}
+	for _, body := range []string{`{"Domain":"two.example"}`, `{"Domain":"unknown.example"}`, `not json`} {
+		status, resp := e.do(t, "limited", http.MethodPost, path, body)
+		wantForbidden(t, status, resp)
 	}
 }
 
