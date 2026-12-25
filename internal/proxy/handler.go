@@ -146,6 +146,14 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
 		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode < 400 { // 5xx and higher are handled above
+				// Not an error status. Passed on, it would look like a
+				// success, or panic in WriteHeader (below 100).
+				slog.Default().Error("unexpected status from bunny.net", "status", apiErr.StatusCode, "error", err)
+				writeError(w, http.StatusBadGateway,
+					fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", apiErr.StatusCode, mayHaveBeenApplied))
+				return
+			}
 			// Forward the APIError status code (e.g., 400 for validation errors)
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return

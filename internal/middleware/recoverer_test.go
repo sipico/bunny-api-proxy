@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -18,12 +19,14 @@ import (
 func TestRecoverer_PanicValues(t *testing.T) {
 	t.Parallel()
 	type request struct{ Key string }
+	var nilError *json.SyntaxError // its Error method panics
 	for _, tc := range []struct {
 		value any
 		want  string
 	}{
 		{"text", `"panic":"text"`},
 		{errors.New("an error"), `"panic":"an error"`},
+		{nilError, `"panic":"`},
 		{request{Key: "secret-key"}, `"panic":"value of type middleware.request"`},
 	} {
 		var logs bytes.Buffer

@@ -651,7 +651,7 @@ When the proxy receives an error from the bunny.net API:
 - **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. bunny.net's error key and message are in the proxy's log. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
-- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. An error message with a status that is not an error (below 400) also becomes `502`.
 - **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
 - **Other errors** → Returns `500 Internal Server Error`
 

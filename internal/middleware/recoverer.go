@@ -60,7 +60,7 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 func panicText(value any) string {
 	switch v := value.(type) {
 	case error:
-		return v.Error()
+		return fmt.Sprint(v) // unlike v.Error(), safe if Error itself panics (nil pointer)
 	case string:
 		return v
 	default:

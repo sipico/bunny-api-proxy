@@ -47,7 +47,7 @@ func crashHere(w http.ResponseWriter, _ *http.Request) {
 // TestPanic_ProductionChain: a panic in a handler, behind the real middleware
 // chain and server, is logged once with its stack and request ID, answered
 // with 500 and counted as 500. http.ErrAbortHandler is not a crash: it closes
-// the connection without a log entry.
+// the connection without a log entry. A normal request keeps its own status.
 func TestPanic_ProductionChain(t *testing.T) {
 	logs := captureStdout(t)
 	const masterKey = "panic-master-key-0123456789"
@@ -79,6 +79,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 		_, _ = io.WriteString(w, `{"half":`)
 		panic("boom")
 	})
+	proxyRouter.Post("/panic/none", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 	proxyRouter.Post("/panic/abort", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
 
 	server := httptest.NewUnstartedServer(nil)
@@ -86,9 +87,13 @@ func TestPanic_ProductionChain(t *testing.T) {
 	server.Start()
 	t.Cleanup(server.Close)
 
-	const wantBody = `{"error":"internal server error"}`
+	const (
+		wantBody  = `{"error":"internal server error"}`
+		status500 = "Internal Server Error"
+	)
 	for _, tc := range []struct {
 		path      string
+		status    string // in the metrics, if it does not panic (a 404)
 		answered  bool   // 500 with wantBody; otherwise the connection closes
 		wantPanic string // empty: nothing is logged
 		wantStack string
@@ -100,6 +105,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 		{path: "/panic/runtime", answered: true, wantPanic: "assignment to entry in nil map", wantStack: "TestPanic_ProductionChain", wantID: true},
 		{path: "/panic/sent", wantPanic: "boom", wantStack: "TestPanic_ProductionChain", wantID: true},
 		{path: "/panic/abort"},
+		{path: "/panic/none", status: "Not Found"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			before := len(logs())
@@ -118,7 +124,13 @@ func TestPanic_ProductionChain(t *testing.T) {
 				body, err = io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
 			}
+			wantStatus := status500
 			switch {
+			case tc.status != "":
+				wantStatus = tc.status
+				if err != nil || resp.StatusCode != http.StatusNotFound {
+					t.Errorf("normal request: %v %v, want 404", resp, err)
+				}
 			case !tc.answered:
 				if err == nil {
 					t.Errorf("client got a complete answer %d %q, want a closed connection", resp.StatusCode, body)
@@ -139,8 +151,8 @@ func TestPanic_ProductionChain(t *testing.T) {
 				if n := strings.Count(w.Body.String(), series); n != 1 {
 					t.Errorf("%d series %s, want 1", n, name)
 				}
-				if !strings.Contains(w.Body.String(), series+`"Internal Server Error"} `) {
-					t.Errorf("%s has no request to %s with status Internal Server Error", name, tc.path)
+				if !strings.Contains(w.Body.String(), series+`"`+wantStatus+`"} `) {
+					t.Errorf("%s has no request to %s with status %s", name, tc.path, wantStatus)
 				}
 			}
 		})
@@ -184,8 +196,65 @@ func checkPanicLog(t *testing.T, logs, path, wantPanic, wantStack, wantID string
 	}
 }
 
+// TestUpstreamStatus_NotAnError: an error body from bunny.net with a status
+// that is no error status is a 502. Passing the status on would give the
+// client a closed connection (099, which net/http refuses to send) or a
+// success (202, and 000 ended as 200).
+func TestUpstreamStatus_NotAnError(t *testing.T) {
+	for _, status := range []string{"000", "099", "101", "202", "300", "600", "999"} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			const body = `{"ErrorKey":"odd","Message":"odd answer"}`
+			headers := fmt.Sprintf("Connection: close\r\nContent-Length: %d", len(body))
+			if status == "101" { // Go's client only returns the body of a real upgrade
+				headers = "Connection: Upgrade\r\nUpgrade: odd"
+			}
+			_, _ = fmt.Fprintf(conn, "HTTP/1.1 %s Odd\r\n%s\r\n\r\n%s", status, headers, body)
+		}))
+		t.Cleanup(upstream.Close)
+		c, err := initializeComponents(&config.Config{
+			LogLevel:     "error",
+			DatabasePath: filepath.Join(t.TempDir(), "proxy.db"),
+			BunnyAPIURL:  upstream.URL,
+			BunnyAPIKey:  matrixMasterKey,
+		})
+		if err != nil {
+			t.Fatalf("initializeComponents: %v", err)
+		}
+		t.Cleanup(func() { _ = c.store.Close() })
+		server := httptest.NewServer(c.mainRouter)
+		t.Cleanup(server.Close)
+		admin := (&matrixEnv{handler: c.mainRouter}).createToken(t, matrixMasterKey, `{"name":"admin","is_admin":true}`)
+
+		// A write, so that nothing is retried.
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+"/dnszone/1/records",
+			strings.NewReader(`{"Type":3,"Name":"a","Value":"v","Ttl":300}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("AccessKey", admin.Token)
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Errorf("bunny.net status %s: no answer: %v", status, err)
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "may have been applied") {
+			t.Errorf("bunny.net status %s: %d %s %v, want 502", status, resp.StatusCode, body, err)
+		}
+	}
+}
+
 // TestListRecords_PageValues: extreme page numbers get a normal answer, for
-// admin and scoped tokens, through the real stack.
+// admin and scoped tokens, through the real stack. bunny.net's specification
+// gives page a maximum of 2147483647 (int32); what the real API answers above
+// that was not measured, and mockbunny returns an empty page.
 func TestListRecords_PageValues(t *testing.T) {
 	e := newMatrixEnv(t)
 	for role, total := range map[string]int{roleAdmin: 2, roleScoped: 1} {
