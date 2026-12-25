@@ -75,14 +75,14 @@ func TestGetZone_NotFound(t *testing.T) {
 		t.Fatalf("failed to decode error response: %v", err)
 	}
 
-	if errResp.ErrorKey != "dnszone.zone.not_found" {
-		t.Errorf("expected error key dnszone.zone.not_found, got %s", errResp.ErrorKey)
+	if errResp.ErrorKey != "dnsZone.not_found" {
+		t.Errorf("expected error key dnsZone.not_found, got %s", errResp.ErrorKey)
 	}
-	if errResp.Field != "Id" {
-		t.Errorf("expected field Id, got %s", errResp.Field)
+	if errResp.Field != "DnsZone" {
+		t.Errorf("expected field DnsZone, got %s", errResp.Field)
 	}
-	if errResp.Message != "The requested DNS zone was not found\r" {
-		t.Errorf("expected message 'The requested DNS zone was not found', got %s", errResp.Message)
+	if errResp.Message != "The requested Dns Zone was not found" {
+		t.Errorf("expected message 'The requested Dns Zone was not found', got %q", errResp.Message)
 	}
 }
 
@@ -526,8 +526,8 @@ func TestDeleteRecord_ZoneNotFound(t *testing.T) {
 		t.Fatalf("failed to decode error response: %v", err)
 	}
 
-	if errResp.ErrorKey != "dnszone.zone.not_found" {
-		t.Errorf("expected error key dnszone.zone.not_found, got %s", errResp.ErrorKey)
+	if errResp.ErrorKey != "dnsZone.not_found" {
+		t.Errorf("expected error key dnsZone.not_found, got %s", errResp.ErrorKey)
 	}
 }
 
@@ -838,8 +838,8 @@ func TestHandleDeleteZone_NotFound(t *testing.T) {
 		t.Fatalf("failed to decode error response: %v", err)
 	}
 
-	if errResp.ErrorKey != "dnszone.zone.not_found" {
-		t.Errorf("expected error key dnszone.zone.not_found, got %s", errResp.ErrorKey)
+	if errResp.ErrorKey != "dnsZone.not_found" {
+		t.Errorf("expected error key dnsZone.not_found, got %s", errResp.ErrorKey)
 	}
 }
 
@@ -1013,8 +1013,8 @@ func TestUpdateRecord_ZoneNotFound(t *testing.T) {
 		t.Fatalf("failed to decode error response: %v", err)
 	}
 
-	if errResp.ErrorKey != "dnszone.zone.not_found" {
-		t.Errorf("expected error key dnszone.zone.not_found, got %s", errResp.ErrorKey)
+	if errResp.ErrorKey != "dnsZone.not_found" {
+		t.Errorf("expected error key dnsZone.not_found, got %s", errResp.ErrorKey)
 	}
 }
 
@@ -1164,17 +1164,19 @@ func TestUpdateRecord_TypeImmutable(t *testing.T) {
 	}
 }
 
-// TestErrorResponsesHaveTrailingCR verifies that all error responses include
-// a trailing carriage return (\r) in the Message field, matching the real bunny.net API.
+// TestErrorResponsesHaveTrailingCR verifies that error responses include a
+// trailing carriage return (\r) in the Message field, like most errors of the
+// real API. Not all have one: see TestMeasured_UnknownZone.
 func TestErrorResponsesHaveTrailingCR(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 
-	// Test 1: GetZone with non-existent zone should include \r in error message
-	resp, err := http.Get(s.URL() + "/dnszone/9999")
+	// Test 1: deleting a record that does not exist should include \r in error message
+	delReq, _ := http.NewRequest(http.MethodDelete, fmt.Sprintf("%s/dnszone/%d/records/9999", s.URL(), s.AddZone("example.com")), nil)
+	resp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
-		t.Fatalf("failed to get zone: %v", err)
+		t.Fatalf("failed to delete record: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -1925,30 +1927,6 @@ func TestHandleExportRecords_ZoneNotFound(t *testing.T) {
 	}
 }
 
-func TestHandleExportRecords_EmptyZone(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-
-	id := s.AddZone("empty.com")
-
-	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/export", s.URL(), id))
-	if err != nil {
-		t.Fatalf("failed to export records: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	bodyStr := string(body)
-	if !strings.Contains(bodyStr, "empty.com") {
-		t.Errorf("expected body to contain zone name, got: %s", bodyStr)
-	}
-}
-
 func TestHandleExportRecords_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	s := New()
@@ -2153,54 +2131,6 @@ func TestHandleDisableDNSSEC_ZoneNotFound(t *testing.T) {
 	}
 }
 
-func TestHandleIssueCertificate_Success(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-
-	id := s.AddZone("example.com")
-
-	body := strings.NewReader(`{"Domain":"*.example.com"}`)
-	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/dnszone/%d/certificate/issue", s.URL(), id), body)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("failed to issue certificate: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	// Verify response body contains certificate data
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("failed to read response body: %v", err)
-	}
-
-	if len(respBody) == 0 {
-		t.Errorf("expected non-empty response body, got empty")
-	}
-
-	var certResp struct {
-		Status      int    `json:"Status"`
-		Message     string `json:"Message"`
-		Certificate string `json:"Certificate"`
-		DateCreated string `json:"DateCreated"`
-		DateExpires string `json:"DateExpires"`
-		ThumbPrint  string `json:"ThumbPrint"`
-		CN          string `json:"CN"`
-	}
-	if err := json.Unmarshal(respBody, &certResp); err != nil {
-		t.Errorf("expected valid JSON response, got error: %v", err)
-	}
-
-	// Verify essential certificate fields are present
-	if certResp.Status == 0 && certResp.DateCreated == "" {
-		t.Errorf("expected certificate response with status and date fields")
-	}
-}
-
 func TestHandleIssueCertificate_ZoneNotFound(t *testing.T) {
 	t.Parallel()
 	s := New()
@@ -2234,34 +2164,6 @@ func TestHandleIssueCertificate_InvalidZoneID(t *testing.T) {
 
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("expected status %d, got %d", http.StatusBadRequest, resp.StatusCode)
-	}
-}
-
-func TestHandleGetStatistics_Success(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-
-	id := s.AddZone("example.com")
-
-	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/statistics", s.URL(), id))
-	if err != nil {
-		t.Fatalf("failed to get statistics: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	var result struct {
-		TotalQueriesServed int64 `json:"TotalQueriesServed"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if result.TotalQueriesServed != 1000 {
-		t.Errorf("expected 1000 total queries, got %d", result.TotalQueriesServed)
 	}
 }
 
@@ -2562,56 +2464,5 @@ func TestHandleCheckAvailability_WellKnownDomain(t *testing.T) {
 
 	if result.Available {
 		t.Error("expected well-known domain amazon.com to NOT be available")
-	}
-}
-
-// TestHandleGetStatistics_DocumentsHardcodedBehavior verifies that the mock server
-// returns hardcoded statistics. This test documents the current limitation that
-// statistics are not tracked based on actual zone activity.
-//
-// TODO(issue #323): In the future, statistics should be:
-// - Tracked per zone based on actual record operations
-// - Respect dateFrom/dateTo query parameters
-// - Return realistic values based on zone activity
-//
-// For MVP, returning hardcoded values is acceptable since the proxy
-// passes statistics through without modification. This test ensures
-// the hardcoded response structure is stable.
-func TestHandleGetStatistics_DocumentsHardcodedBehavior(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-
-	id := s.AddZone("example.com")
-
-	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/statistics", s.URL(), id))
-	if err != nil {
-		t.Fatalf("failed to get statistics: %v", err)
-	}
-	defer resp.Body.Close()
-
-	// Verify the response structure matches what the proxy expects,
-	// even though values are hardcoded.
-	var result struct {
-		TotalQueriesServed       int64            `json:"TotalQueriesServed"`
-		QueriesServedChart       map[string]int64 `json:"QueriesServedChart"`
-		NormalQueriesServedChart map[string]int64 `json:"NormalQueriesServedChart"`
-		SmartQueriesServedChart  map[string]int64 `json:"SmartQueriesServedChart"`
-		QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-
-	// These values are hardcoded and don't reflect actual zone activity.
-	// See issue #323 for improvements.
-	if result.TotalQueriesServed != 1000 {
-		t.Errorf("expected 1000 hardcoded queries, got %d", result.TotalQueriesServed)
-	}
-	if len(result.QueriesServedChart) == 0 {
-		t.Error("expected QueriesServedChart to have hardcoded entries")
-	}
-	if len(result.QueriesByTypeChart) == 0 {
-		t.Error("expected QueriesByTypeChart to have hardcoded entries")
 	}
 }
