@@ -209,6 +209,7 @@ func (p *Prober) Run(ctx context.Context) {
 	for _, search := range [][2]string{
 		{"exact", p.Domain()},
 		{"uppercase", strings.ToUpper(p.Domain())},
+		{"start", name[:len(name)-1]},
 		{"middle", name[1 : len(name)-1]},
 		{"end", "probe.xyz"},
 		{"subdomain", "www." + p.Domain()},
