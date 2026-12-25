@@ -233,9 +233,11 @@ func isUpstreamUnreachable(err error) bool {
 // the zone is limited to record types, that the record it wants to change or
 // delete has one of those types. Without this a TXT-only token could delete
 // or rewrite A or MX records (the request itself names no type, or only the
-// new one). It looks the record up in the zone; a record that is not in the
-// zone gets 404. Admins and permissions without a type limit need no lookup.
-// On refusal it writes the response and returns false.
+// new one). It looks the record up in the zone. A record of another type gets
+// the same 404 as one that is not in the zone, and as bunny.net's own 404 in
+// handleBunnyError, so that the token cannot find out which IDs exist; only the
+// log has the reason. Admins and permissions without a type limit need no
+// lookup. On refusal it writes the response and returns false.
 func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64) bool {
 	permitted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
 	if permitted == nil {
@@ -258,8 +260,7 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 		}
 		h.logger.Warn("record type not permitted for this token",
 			"zone_id", zoneID, "record_id", recordID, "record_type", recType)
-		writeError(w, http.StatusForbidden, "permission denied")
-		return false
+		break
 	}
 	writeError(w, http.StatusNotFound, "resource not found")
 	return false

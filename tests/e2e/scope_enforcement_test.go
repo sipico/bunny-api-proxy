@@ -91,13 +91,13 @@ func TestE2E_ScopeEnforcement(t *testing.T) {
 		body, _ := json.Marshal(map[string]interface{}{"Type": 3, "Name": "scope-www", "Value": "taken-over", "Ttl": 300})
 		resp := proxyRequest(t, "POST", fmt.Sprintf("%s/%d", records, aID), txtOnly, body)
 		resp.Body.Close()
-		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "a record the token may not use looks like a missing one")
 	})
 
 	t.Run("TXT-only token cannot delete the A record", func(t *testing.T) {
 		resp := proxyRequest(t, "DELETE", fmt.Sprintf("%s/%d", records, aID), txtOnly, nil)
 		resp.Body.Close()
-		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "a record the token may not use looks like a missing one")
 	})
 
 	t.Run("the A record is unchanged and the TXT token still manages TXT", func(t *testing.T) {

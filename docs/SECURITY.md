@@ -122,6 +122,7 @@ For each request:
   4. Check if action is in allowed_actions for that zone
   5. For add_record and update_record: check if record type is in allowed_record_types
   6. For update_record and delete_record: check the type of the existing record too
+     (if it is not allowed: the same 404 as for a record that does not exist)
   7. For add_record and update_record: check that the body has no admin-only field
      (such as PullZoneId or ScriptId, see API.md)
   8. Deny if any check fails

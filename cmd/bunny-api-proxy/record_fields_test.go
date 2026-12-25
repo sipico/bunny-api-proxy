@@ -227,7 +227,7 @@ func TestRecordFields_CheckedIsForwarded(t *testing.T) {
 			// body the type of the record (TXT) decides.
 			{"update without type", update, `{"Value":"v"}`, 200, `{"Value":"v"}`},
 			{"update with type null", update, `{"Type":null,"Value":"v"}`, 200, `{"Value":"v"}`},
-			{"update without type, record of another type", "/dnszone/1/records/11", `{"Value":"v"}`, 403, ""},
+			{"update without type, record of another type", "/dnszone/1/records/11", `{"Value":"v"}`, 404, ""},
 			{"update without type, unknown record", "/dnszone/1/records/12", `{"Value":"v"}`, 404, ""},
 			{"update without type, other zone", "/dnszone/2/records/10", `{"Value":"v"}`, 403, ""},
 			{"update without type, admin only field", update, `{"Accelerated":true}`, 400, ""},
