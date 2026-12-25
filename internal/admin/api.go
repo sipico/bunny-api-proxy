@@ -346,6 +346,12 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one zone")
 			return
 		}
+		for _, id := range req.Zones {
+			if id <= 0 {
+				WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Zone IDs must be greater than 0")
+				return
+			}
+		}
 		if len(req.Actions) == 0 {
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one action")
 			return

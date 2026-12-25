@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -216,6 +217,8 @@ func TestCheckBunnyKey_TokenZones(t *testing.T) {
 			[]string{"DnsZone.Read or DnsZone.Update", "IP address"}, []string{"It can read"}},
 		{"no tokens yet", mockbunny.PermissionRead, []int64{1}, nil, []any{}, []any{}, []any{},
 			[]string{"DnsZone.Read or DnsZone.Update", "limited to selected zones", "IP address"}, []string{"It can read", "Tokens for"}},
+		{"only a deleted zone", mockbunny.PermissionRead, []int64{1, deleted}, [][]int64{{deleted}}, []any{}, []any{}, []any{float64(deleted)},
+			[]string{"Tokens for zones_not_found do not work"}, []string{"It lacks", "It can read", "zones_refused"}},
 		{"deleted zone", mockbunny.PermissionRead, []int64{1, deleted}, [][]int64{{1, deleted}}, []any{1.}, []any{}, []any{float64(deleted)},
 			[]string{"Tokens for zones_not_found do not work"}, []string{"zones_refused"}},
 	} {
@@ -305,6 +308,38 @@ func TestCheckBunnyKey_ZoneFails(t *testing.T) {
 	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2, 3}))
 	if len(*asked) != 2 || !reflect.DeepEqual(line["zones_ok"], any([]any{1.})) || line["zones_not_checked"] != 2. || line["error"] == nil {
 		t.Errorf("asked %v, log %v; want zone 1 ok, 2 zones not checked and the error", *asked, line)
+	}
+}
+
+// TestCheckBunnyKey_FirstZoneFails: without any answer about a zone, the log
+// does not say what the key lacks.
+func TestCheckBunnyKey_FirstZoneFails(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway} {
+		url, _ := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2}))
+		msg, _ := line["msg"].(string)
+		if strings.Contains(msg, "It lacks") || !strings.Contains(msg, "Not all zones of the tokens could be checked") ||
+			line["zones_not_checked"] != 2. || line["error"] == nil {
+			t.Errorf("%d: log %v", status, line)
+		}
+	}
+}
+
+// allZonesStore has a permission for all zones (zone 0) next to the others,
+// which old versions could store.
+type allZonesStore struct{ storage.Storage }
+
+func (s allZonesStore) GetPermissionsForToken(ctx context.Context, id int64) ([]*storage.Permission, error) {
+	perms, err := s.Storage.GetPermissionsForToken(ctx, id)
+	return append(perms, &storage.Permission{ZoneID: 0}), err
+}
+
+// TestCheckBunnyKey_AllZonesPermission: zone 0 is not a zone to read.
+func TestCheckBunnyKey_AllZonesPermission(t *testing.T) {
+	url, asked := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, allZonesStore{storeWithTokens(t, []int64{1})})
+	if want := []string{"/dnszone/1"}; !slices.Equal(*asked, want) {
+		t.Errorf("asked %v, want %v", *asked, want)
 	}
 }
 
