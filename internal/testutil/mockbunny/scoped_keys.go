@@ -105,8 +105,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			writeUnauthorized(w)
 			return
 		}
-		zoneID, anyZone := requestZoneID(r)
-		if !scoped.hasAnyPermission(accepted) || !anyZone && !scoped.coversZone(zoneID) {
+		if !scoped.hasAnyPermission(accepted) || !scoped.coversZone(s.requestZoneID(r)) {
 			writeForbidden(w, r)
 			return
 		}
@@ -149,9 +148,8 @@ func (k *ScopedKey) coversZone(id int64) bool {
 	return !k.noZones && len(k.ZoneIDs) == 0 || slices.Contains(k.ZoneIDs, id)
 }
 
-// requestZoneID returns the zone ID a request names, or 0. With anyZone the
-// zones of the key do not matter.
-func requestZoneID(r *http.Request) (id int64, anyZone bool) {
+// requestZoneID returns the ID of the zone a request is about, or 0.
+func (s *Server) requestZoneID(r *http.Request) int64 {
 	param := chi.URLParam(r, "zoneId")
 	if param == "" {
 		param = chi.URLParam(r, "id")
@@ -159,21 +157,21 @@ func requestZoneID(r *http.Request) (id int64, anyZone bool) {
 	if param != "" {
 		id, err := strconv.ParseInt(param, 10, 64)
 		if err != nil {
-			return 0, false
+			return 0
 		}
-		return id, false
+		return id
 	}
 	if chi.RouteContext(r.Context()).RoutePattern() == "/dnszone/records/scan" {
-		id := scanZoneID(r)
-		return id, id == 0
+		return s.scanZoneID(r)
 	}
-	return 0, false
+	return 0
 }
 
-// scanZoneID returns the zone ID in the body of POST /dnszone/records/scan,
-// or 0. The real API lets a key for one zone scan that zone's domain. That it
-// can scan any other domain too is our assumption; cmd/scopedkeys checks it.
-func scanZoneID(r *http.Request) int64 {
+// scanZoneID returns the zone of a POST /dnszone/records/scan, or 0. A scan
+// names a zone ID or a domain; like the real API, a domain counts as the zone
+// with that domain. That a domain without a zone needs a key for all zones is
+// our assumption; cmd/scopedkeys checks it.
+func (s *Server) scanZoneID(r *http.Request) int64 {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return 0
@@ -181,9 +179,20 @@ func scanZoneID(r *http.Request) int64 {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	var req struct {
 		ZoneID int64 `json:"ZoneId"`
+		Domain string
 	}
 	if json.Unmarshal(body, &req) != nil {
 		return 0
 	}
-	return req.ZoneID
+	if req.ZoneID != 0 {
+		return req.ZoneID
+	}
+	s.state.mu.RLock()
+	defer s.state.mu.RUnlock()
+	for id, zone := range s.state.zones {
+		if strings.EqualFold(zone.Domain, req.Domain) {
+			return id
+		}
+	}
+	return 0
 }
