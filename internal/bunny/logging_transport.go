@@ -79,16 +79,29 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, err
 	}
 
+	// The target of a redirect is not used, and may hold anything: keep it out
+	// of the log below and out of http.Client's errors.
+	if isRedirect(resp.StatusCode) {
+		resp.Header.Del("Location")
+	}
+
 	// Only buffer response body if DEBUG logging is enabled
-	var respBodyBytes []byte
+	var respBody string
 	if isDebug {
-		var err error
-		respBodyBytes, err = io.ReadAll(resp.Body)
+		read, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 		if err != nil {
 			return nil, err
 		}
-		// Restore body for caller
-		resp.Body = io.NopCloser(bytes.NewReader(respBodyBytes))
+		respBody = string(read)
+		if len(read) > MaxResponseSize {
+			respBody = fmt.Sprintf("(not logged: larger than %d bytes)", MaxResponseSize)
+		}
+		// The caller gets the body as bunny.net sent it, also one that is too
+		// large: what to do with it must not depend on the log level.
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(read), resp.Body), resp.Body}
 	}
 
 	// INFO: Log operational summary
@@ -109,7 +122,7 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			"status_code", resp.StatusCode,
 			"status", resp.Status,
 			"headers", resp.Header,
-			"body", string(respBodyBytes),
+			"body", respBody,
 		)
 	}
 

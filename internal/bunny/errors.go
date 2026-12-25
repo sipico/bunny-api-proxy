@@ -40,6 +40,26 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("bunny: server error (status %d)", e.StatusCode)
 }
 
+// RedirectError is a 3xx answer. The Client does not follow it.
+type RedirectError struct {
+	StatusCode int
+}
+
+// Error implements the error interface for RedirectError.
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("bunny: redirect (status %d), not followed", e.StatusCode)
+}
+
+// TooLargeError is an answer with more than MaxResponseSize bytes.
+type TooLargeError struct {
+	StatusCode int
+}
+
+// Error implements the error interface for TooLargeError.
+func (e *TooLargeError) Error() string {
+	return fmt.Sprintf("bunny: answer larger than %d bytes (status %d)", MaxResponseSize, e.StatusCode)
+}
+
 // Sentinel errors for common API error cases.
 var (
 	ErrUnauthorized = errors.New("bunny: unauthorized (invalid API key)")

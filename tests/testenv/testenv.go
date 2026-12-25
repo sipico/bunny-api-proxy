@@ -600,7 +600,8 @@ func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("AccessKey", masterAPIKey)
 
-	resp, err := http.DefaultClient.Do(req)
+	// In real mode the master key is the bunny.net key.
+	resp, err := bunny.NoRedirects(http.DefaultClient).Do(req)
 	if err != nil {
 		t.Fatalf("Failed to bootstrap admin token: %v", err)
 	}
@@ -794,7 +795,8 @@ func (e *TestEnv) MakeRequestWithMasterKey(t *testing.T, method, path string, bo
 	}
 	req.Header.Set("AccessKey", masterAPIKey)
 
-	resp, err := http.DefaultClient.Do(req)
+	// In real mode the master key is the bunny.net key.
+	resp, err := bunny.NoRedirects(http.DefaultClient).Do(req)
 	if err != nil {
 		t.Fatalf("failed to make request with master key: %v", err)
 	}

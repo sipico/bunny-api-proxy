@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
 // Client talks to the bunny.net API (or mockbunny).
@@ -120,7 +122,7 @@ func (c *Client) once(ctx context.Context, key, method, path, body string) (answ
 	if client == nil {
 		client = defaultHTTPClient
 	}
-	resp, err := client.Do(req)
+	resp, err := bunny.NoRedirects(client).Do(req) // the key goes only to BaseURL
 	if err != nil {
 		return answer{}, err
 	}

@@ -15,6 +15,12 @@ import (
 const (
 	// DefaultBaseURL is the default base URL for the bunny.net API.
 	DefaultBaseURL = "https://api.bunny.net"
+
+	// MaxResponseSize is the largest answer the Client reads, in bytes and
+	// after decompression. bunny.net sends about 470 bytes for a DNS record,
+	// so this is enough for about 70,000 records in one answer: a full page of
+	// 1000 zones with 70 records each. An exported record is much smaller.
+	MaxResponseSize = 32 << 20
 )
 
 // Client is an HTTP client for the bunny.net DNS API.
@@ -34,7 +40,8 @@ func WithBaseURL(url string) Option {
 	}
 }
 
-// WithHTTPClient sets a custom HTTP client.
+// WithHTTPClient sets a custom HTTP client. The Client uses a copy of it that
+// does not follow redirects.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		c.httpClient = client
@@ -52,20 +59,45 @@ func NewClient(apiKey string, opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.httpClient = NoRedirects(c.httpClient)
 
 	return c
 }
 
-// readBody reads the whole answer to req. An answer that breaks off gives a
-// *url.Error, the type http.Client uses for every other failure of the
-// connection. The errors below it depend on the HTTP version: HTTP/2 has its
-// own, unexported types.
+// NoRedirects returns a copy of client that returns a redirect as it is
+// instead of following it. Use it for every request with a bunny.net key:
+// http.Client removes Authorization when it follows a redirect to another
+// host, but not the AccessKey header. bunny.net's API does not redirect.
+func NoRedirects(client *http.Client) *http.Client {
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
+// readBody reads the whole answer to req.
+//   - A 3xx gives a *RedirectError.
+//   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
+//     the answer.
+//   - An answer that breaks off gives a *url.Error, the type http.Client uses
+//     for every other failure of the connection. The errors below it depend on
+//     the HTTP version: HTTP/2 has its own, unexported types.
 func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
-	body, err := io.ReadAll(resp.Body)
+	if isRedirect(resp.StatusCode) {
+		return nil, &RedirectError{StatusCode: resp.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
 		return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: err}
 	}
+	if len(body) > MaxResponseSize {
+		return nil, &TooLargeError{StatusCode: resp.StatusCode}
+	}
 	return body, nil
+}
+
+// isRedirect returns true for every 3xx status code.
+func isRedirect(statusCode int) bool {
+	return statusCode >= 300 && statusCode < 400
 }
 
 // ListZones retrieves all DNS zones, optionally filtered.
