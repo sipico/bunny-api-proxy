@@ -2398,8 +2398,10 @@ func TestParseError_Forbidden(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ body, wantKey, wantMessage string }{
 		"structured": {`{"ErrorKey":"scopedApiKey.forbidden","Message":"No permission."}`, "scopedApiKey.forbidden", "No permission."},
-		"key only":   {`{"ErrorKey":"scopedApiKey.forbidden"}`, "scopedApiKey.forbidden", ""},
-		"no JSON":    {`<html>Forbidden</html>`, "", ""},
+		// The real API spells the fields like this on most endpoints.
+		"small letters": {`{"errorKey":"scopedApiKey.forbidden","message":"No permission.","field":"ScopedApiKey"}`, "scopedApiKey.forbidden", "No permission."},
+		"key only":      {`{"ErrorKey":"scopedApiKey.forbidden"}`, "scopedApiKey.forbidden", ""},
+		"no JSON":       {`<html>Forbidden</html>`, "", ""},
 	} {
 		err := parseError(http.StatusForbidden, []byte(tc.body))
 		if !errors.Is(err, ErrForbidden) {

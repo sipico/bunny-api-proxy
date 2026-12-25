@@ -3400,3 +3400,13 @@ func TestAdminTokenCache_MultipleInvalidations(t *testing.T) {
 	adminTokenCache = originalCache
 	adminTokenCacheMu.Unlock()
 }
+
+// TestWithoutCheckZones: zones of a scoped key check that runs at the same
+// time do not count as leftovers; other zones do.
+func TestWithoutCheckZones(t *testing.T) {
+	zones := []bunny.Zone{{Domain: "a-20261225-bapkeys.xyz"}, {Domain: "1-abc-bap.xyz"}, {Domain: "b-20261225-bapkeys.xyz"}}
+	left := withoutCheckZones(zones)
+	if len(left) != 1 || left[0].Domain != "1-abc-bap.xyz" {
+		t.Errorf("left: %+v", left)
+	}
+}
