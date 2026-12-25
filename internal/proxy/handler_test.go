@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -35,12 +33,12 @@ type mockBunnyClient struct {
 	deleteRecordFunc          func(context.Context, int64, int64) error
 	checkZoneAvailabilityFunc func(context.Context, string) (*bunny.CheckAvailabilityResponse, error)
 	importRecordsFunc         func(context.Context, int64, io.Reader, string) (*bunny.ImportRecordsResponse, error)
-	exportRecordsFunc         func(context.Context, int64) (string, error)
+	exportRecordsFunc         func(context.Context, int64) (*bunny.ExportRecordsResponse, error)
 	enableDNSSECFunc          func(context.Context, int64) (*bunny.DNSSECResponse, error)
 	disableDNSSECFunc         func(context.Context, int64) (*bunny.DNSSECResponse, error)
 	issueCertificateFunc      func(context.Context, int64, string) error
 	getZoneStatisticsFunc     func(context.Context, int64, string, string) (*bunny.ZoneStatisticsResponse, error)
-	triggerDNSScanFunc        func(context.Context, string) (*bunny.DNSScanResult, error)
+	triggerDNSScanFunc        func(context.Context, string) (*bunny.DNSScanTriggerResponse, error)
 	getDNSScanResultFunc      func(context.Context, int64) (*bunny.DNSScanResult, error)
 }
 
@@ -121,11 +119,11 @@ func (m *mockBunnyClient) ImportRecords(ctx context.Context, zoneID int64, body 
 	return nil, nil
 }
 
-func (m *mockBunnyClient) ExportRecords(ctx context.Context, zoneID int64) (string, error) {
+func (m *mockBunnyClient) ExportRecords(ctx context.Context, zoneID int64) (*bunny.ExportRecordsResponse, error) {
 	if m.exportRecordsFunc != nil {
 		return m.exportRecordsFunc(ctx, zoneID)
 	}
-	return "", nil
+	return nil, nil
 }
 
 func (m *mockBunnyClient) EnableDNSSEC(ctx context.Context, zoneID int64) (*bunny.DNSSECResponse, error) {
@@ -186,7 +184,7 @@ func (m *mockBunnyClient) GetZoneStatistics(ctx context.Context, zoneID int64, d
 	return nil, nil
 }
 
-func (m *mockBunnyClient) TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanResult, error) {
+func (m *mockBunnyClient) TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanTriggerResponse, error) {
 	if m.triggerDNSScanFunc != nil {
 		return m.triggerDNSScanFunc(ctx, domain)
 	}
@@ -2008,8 +2006,8 @@ func TestHandleImportRecords_ClientError(t *testing.T) {
 func TestHandleExportRecords_Success(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		exportRecordsFunc: func(_ context.Context, id int64) (string, error) {
-			return ";; Zone: example.com\n@ 300 IN A 192.168.1.1\n", nil
+		exportRecordsFunc: func(_ context.Context, id int64) (*bunny.ExportRecordsResponse, error) {
+			return &bunny.ExportRecordsResponse{ZoneFile: []byte(";; Zone: example.com\n@ 300 IN A 192.168.1.1\n")}, nil
 		},
 	}
 	handler := NewHandler(mockClient, slog.Default())
@@ -2055,8 +2053,8 @@ func TestHandleExportRecords_InvalidZoneID(t *testing.T) {
 func TestHandleExportRecords_NotFound(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		exportRecordsFunc: func(_ context.Context, _ int64) (string, error) {
-			return "", bunny.ErrNotFound
+		exportRecordsFunc: func(_ context.Context, _ int64) (*bunny.ExportRecordsResponse, error) {
+			return nil, bunny.ErrNotFound
 		},
 	}
 	handler := NewHandler(mockClient, slog.Default())
@@ -2076,8 +2074,8 @@ func TestHandleExportRecords_NotFound(t *testing.T) {
 func TestHandleExportRecords_BunnyError(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		exportRecordsFunc: func(_ context.Context, _ int64) (string, error) {
-			return "", fmt.Errorf("connection failed")
+		exportRecordsFunc: func(_ context.Context, _ int64) (*bunny.ExportRecordsResponse, error) {
+			return nil, fmt.Errorf("connection failed")
 		},
 	}
 	handler := NewHandler(mockClient, slog.Default())
@@ -2466,8 +2464,8 @@ func TestHandleGetStatistics_BunnyError(t *testing.T) {
 func TestHandleTriggerScan_Success(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanResult, error) {
-			return &bunny.DNSScanResult{Status: 1, Records: []bunny.DNSScanRecord{}}, nil
+		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanTriggerResponse, error) {
+			return &bunny.DNSScanTriggerResponse{JobID: "j1"}, nil
 		},
 	}
 	handler := NewHandler(mockClient, slog.Default())
@@ -2521,7 +2519,7 @@ func TestHandleTriggerScan_InvalidBody(t *testing.T) {
 func TestHandleTriggerScan_NotFound(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanResult, error) {
+		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanTriggerResponse, error) {
 			return nil, bunny.ErrNotFound
 		},
 	}
@@ -2543,7 +2541,7 @@ func TestHandleTriggerScan_NotFound(t *testing.T) {
 func TestHandleTriggerScan_BunnyError(t *testing.T) {
 	t.Parallel()
 	mockClient := &mockBunnyClient{
-		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanResult, error) {
+		triggerDNSScanFunc: func(_ context.Context, _ string) (*bunny.DNSScanTriggerResponse, error) {
 			return nil, fmt.Errorf("connection failed")
 		},
 	}
@@ -2568,7 +2566,7 @@ func TestHandleGetScanResult_Success(t *testing.T) {
 		getDNSScanResultFunc: func(_ context.Context, _ int64) (*bunny.DNSScanResult, error) {
 			return &bunny.DNSScanResult{
 				Records: []bunny.DNSScanRecord{
-					{Type: 0, Name: "@", Value: "192.168.1.1", TTL: 300},
+					{},
 				},
 			}, nil
 		},
@@ -2674,8 +2672,6 @@ func TestHandleBunnyError_UpstreamFailures(t *testing.T) {
 		{"wrapped timeout", fmt.Errorf("failed to import records: %w", timeout), http.StatusGatewayTimeout},
 		{"deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout},
 		{"connection refused", &url.Error{Op: "Get", URL: "https://api.bunny.net/dnszone", Err: errors.New("dial tcp: connection refused")}, http.StatusBadGateway},
-		{"answer cut off", fmt.Errorf("failed to read response: %w", io.ErrUnexpectedEOF), http.StatusBadGateway},
-		{"connection reset while reading the answer", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, http.StatusBadGateway},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

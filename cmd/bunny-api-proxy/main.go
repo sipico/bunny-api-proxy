@@ -34,8 +34,6 @@ import (
 // go build reports "dev".
 var version = "dev"
 
-const serverShutdownTimeout = 30 * time.Second
-
 const (
 	// requestDeadline is the time for all work of one request, including
 	// every call to bunny.net and every retry. After it the client gets 504.
@@ -43,6 +41,9 @@ const (
 	// serverWriteTimeout must be longer than requestDeadline: the server
 	// closes the connection after it, and the 504 has to be sent before.
 	serverWriteTimeout = 40 * time.Second
+	// serverShutdownTimeout must be longer than serverWriteTimeout: a request
+	// that started just before the shutdown may still need all of that time.
+	serverShutdownTimeout = 45 * time.Second
 )
 
 func main() {

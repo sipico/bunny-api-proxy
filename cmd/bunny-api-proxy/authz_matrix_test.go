@@ -112,6 +112,7 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	// Delegated to bunny.net, or it refuses a certificate for the zones.
 	mock.SetDelegated(e.allowedZone, true)
 	mock.SetDelegated(e.otherZone, true)
+	mock.StartScan(e.allowedZone) // or there is no scan result to get
 
 	cfg := &config.Config{
 		LogLevel:          "error",

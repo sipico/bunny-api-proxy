@@ -222,7 +222,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 }
@@ -595,7 +595,7 @@ func (s *Server) handleCheckAvailability(w http.ResponseWriter, r *http.Request)
 }
 
 // handleImportRecords handles POST /dnszone/{id}/import to import DNS records.
-// Parses BIND zone file format: name TTL IN type value
+// The body is a zone file, see parseZoneFileLine.
 func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -635,46 +635,14 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Parse BIND format: name TTL IN type value
-		// Example: "example.com. 300 IN A 1.2.3.4"
-		parts := strings.Fields(line)
-		if len(parts) < 5 {
+		input, ok := parseZoneFileLine(zone.Domain, line)
+		if !ok {
 			failed++
 			continue
 		}
-
-		// Extract fields
-		name := parts[0]
-		// Remove trailing dot from BIND format
-		name = strings.TrimSuffix(name, ".")
-
-		// Parse TTL (parts[1])
-		ttl, err := strconv.ParseInt(parts[1], 10, 32)
-		if err != nil {
-			failed++
-			continue
-		}
-
-		// Skip "IN" class (parts[2]) — it's not stored in Record struct
-
-		// Parse record type (parts[3])
-		typeStr := strings.ToUpper(parts[3])
-		typeInt := recordTypeStringToInt(typeStr)
-		if typeInt < 0 {
-			failed++
-			continue
-		}
-
-		// Value is everything from parts[4] onward (joined with spaces)
-		value := strings.Join(parts[4:], " ")
 
 		// Create record with auto-incrementing ID using shared helper
-		record := s.newRecord(addRecordRequestInput{
-			Type:  typeInt,
-			Name:  name,
-			Value: value,
-			TTL:   int32(ttl),
-		})
+		record := s.newRecord(input)
 		s.state.nextRecordID++
 
 		zone.insertRecords(record)
@@ -773,37 +741,6 @@ func (s *Server) handleExportRecords(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(exportRecords(zone)))
 }
 
-// exportRecords writes the zone file of a zone, one block per record type. An
-// empty zone gives an empty file.
-//
-// Measured for a zone with one A record, name www and TTL 300. Assumed, because
-// it is not measured: more records of a type share one block, the blocks look
-// the same for the other types (with only the value, so no priority or port),
-// a record on the zone itself has the zone's name, and only a TTL of whole
-// minutes is written in minutes.
-func exportRecords(zone *Zone) string {
-	var sb strings.Builder
-	for i, rec := range zone.Records { // sorted by type, see insertRecords
-		typeName := recordTypeName(rec.Type)
-		if i == 0 || zone.Records[i-1].Type != rec.Type {
-			fmt.Fprintf(&sb, ";%s records\r\n", typeName)
-		}
-		name := zone.Domain + "."
-		if rec.Name != "" {
-			name = rec.Name + "." + name
-		}
-		ttl := strconv.Itoa(int(rec.TTL))
-		if rec.TTL > 0 && rec.TTL%60 == 0 {
-			ttl = strconv.Itoa(int(rec.TTL/60)) + "m"
-		}
-		fmt.Fprintf(&sb, "%s\tIN\t%s\t%s\t%s\t\r\n", name, ttl, typeName, rec.Value)
-		if i == len(zone.Records)-1 || zone.Records[i+1].Type != rec.Type {
-			sb.WriteString("\r\n")
-		}
-	}
-	return sb.String()
-}
-
 // handleEnableDNSSEC handles POST /dnszone/{id}/dnssec to enable DNSSEC.
 func (s *Server) handleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
@@ -824,26 +761,15 @@ func (s *Server) handleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	zone.DnsSecEnabled = true
 
-	writeJSON(w, http.StatusOK, struct {
-		Enabled      bool   `json:"Enabled"`
-		DsRecord     string `json:"DsRecord"`
-		Digest       string `json:"Digest"`
-		DigestType   string `json:"DigestType"`
-		Algorithm    int    `json:"Algorithm"`
-		PublicKey    string `json:"PublicKey"`
-		KeyTag       int    `json:"KeyTag"`
-		Flags        int    `json:"Flags"`
-		DsConfigured bool   `json:"DsConfigured"`
-	}{
-		Enabled:      true,
-		DsRecord:     fmt.Sprintf("%s. 3600 IN DS 12345 13 2 AABBCCDD", zone.Domain),
-		Digest:       "AABBCCDD",
-		DigestType:   "SHA256 (2)",
-		Algorithm:    13,
-		PublicKey:    "mockpublickey123",
-		KeyTag:       12345,
-		Flags:        257,
-		DsConfigured: false,
+	writeJSON(w, http.StatusOK, dnsSecDSRecord{
+		Enabled:    true,
+		DsRecord:   new(zone.Domain + ". 3600 IN DS 12345 13 2 AABBCCDD"),
+		Digest:     new("AABBCCDD"),
+		DigestType: new("SHA256 (2)"),
+		Algorithm:  13,
+		PublicKey:  new("mockpublickey123"),
+		KeyTag:     12345,
+		Flags:      257,
 	})
 }
 
@@ -867,27 +793,7 @@ func (s *Server) handleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	zone.DnsSecEnabled = false
 
-	writeJSON(w, http.StatusOK, struct {
-		Enabled      bool   `json:"Enabled"`
-		DsRecord     string `json:"DsRecord"`
-		Digest       string `json:"Digest"`
-		DigestType   string `json:"DigestType"`
-		Algorithm    int    `json:"Algorithm"`
-		PublicKey    string `json:"PublicKey"`
-		KeyTag       int    `json:"KeyTag"`
-		Flags        int    `json:"Flags"`
-		DsConfigured bool   `json:"DsConfigured"`
-	}{
-		Enabled:      false,
-		DsRecord:     "",
-		Digest:       "",
-		DigestType:   "",
-		Algorithm:    0,
-		PublicKey:    "",
-		KeyTag:       0,
-		Flags:        0,
-		DsConfigured: false,
-	})
+	writeJSON(w, http.StatusOK, dnsSecDSRecord{}) // the text fields are null, not empty
 }
 
 // handleIssueCertificate handles POST /dnszone/{id}/certificate/issue.
@@ -965,60 +871,55 @@ func (s *Server) handleGetStatistics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stats)
 }
 
-// handleTriggerScan handles POST /dnszone/records/scan to trigger a DNS scan.
-// Takes {"Domain": "..."} in body. Returns Status: 1 (InProgress) immediately.
-// Matches real bunny.net API behavior: accepts any domain (not just account zones),
-// returns 200 OK with Status 1 and empty Records.
+// handleTriggerScan handles POST /dnszone/records/scan, which starts a scan of
+// a zone or of any domain, also one that is not in the account. It answers
+// with a job that is still pending.
+//
+// The statuses for a refused request are from the spec; the error bodies are
+// not measured. Assumed: the case of the domain does not matter.
 func (s *Server) handleTriggerScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		ZoneID *int64 `json:"ZoneId"`
 		Domain string `json:"Domain"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-
-	if req.Domain == "" {
-		s.writeError(w, http.StatusBadRequest, "validation_error", "Domain", "Domain is required")
+	if (req.ZoneID == nil) == (req.Domain == "") {
+		s.writeError(w, http.StatusBadRequest, "validation_error", "Domain", "Either ZoneId or Domain must be provided, but not both")
 		return
 	}
 
 	s.state.mu.Lock()
 	defer s.state.mu.Unlock()
 
-	// Find zone by domain (if it exists in our state, track scan for GET result polling)
-	for id, zone := range s.state.zones {
-		if zone.Domain == req.Domain {
-			s.state.scanTriggered[id] = true
-			s.state.scanCallCount[id] = 0
-			break
+	var zoneID int64 // 0: the domain is not in the account
+	if req.ZoneID != nil {
+		if _, ok := s.state.zones[*req.ZoneID]; !ok {
+			writeZoneNotFound(w)
+			return
+		}
+		zoneID = *req.ZoneID
+	} else {
+		for id, zone := range s.state.zones {
+			if strings.EqualFold(zone.Domain, req.Domain) {
+				zoneID = id
+				break
+			}
 		}
 	}
 
-	// Real API accepts any domain and returns 200 with Status 1 (InProgress)
+	job := s.state.startScan(zoneID)
 	writeJSON(w, http.StatusOK, struct {
-		Status  int           `json:"Status"`
-		Records []interface{} `json:"Records"`
-	}{Status: 1, Records: []interface{}{}})
+		JobID  string `json:"JobId"`
+		Status int    `json:"Status"`
+	}{job.JobID, job.Status})
 }
 
-// scanRecord represents a record in a scan result response.
-type scanRecord struct {
-	Name      string      `json:"Name"`
-	Type      int         `json:"Type"`
-	TTL       int32       `json:"Ttl"`
-	Value     string      `json:"Value"`
-	Priority  interface{} `json:"Priority"`
-	Weight    interface{} `json:"Weight"`
-	Port      interface{} `json:"Port"`
-	IsProxied bool        `json:"IsProxied"`
-}
-
-// handleGetScanResult handles GET /dnszone/{id}/records/scan to get scan results.
-// Simulates the async scan lifecycle:
-// - No scan triggered: Status 0 (NotStarted)
-// - First poll after trigger: Status 1 (InProgress)
-// - Second+ poll after trigger: Status 2 (Completed) with zone records
+// handleGetScanResult handles GET /dnszone/{id}/records/scan, the latest scan
+// of a zone. The first call after the trigger finds the scan running, the next
+// one finds it finished.
 func (s *Server) handleGetScanResult(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -1036,46 +937,24 @@ func (s *Server) handleGetScanResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Determine scan status based on trigger state
-	if !s.state.scanTriggered[id] {
-		// No scan triggered — Status 0 (NotStarted)
-		writeJSON(w, http.StatusOK, struct {
-			Status  int           `json:"Status"`
-			Records []interface{} `json:"Records"`
-		}{Status: 0, Records: []interface{}{}})
+	job := s.state.scans[id]
+	if job == nil {
+		// The spec says 404 "No scan found". Not measured yet: cmd/apiprobe
+		// has this call ("get record scan result before a scan"). The error
+		// body is an assumption.
+		s.writeError(w, http.StatusNotFound, "not_found", "Id", "No scan found")
 		return
 	}
 
-	s.state.scanCallCount[id]++
-
-	if s.state.scanCallCount[id] <= 1 {
-		// First poll — Status 1 (InProgress)
-		writeJSON(w, http.StatusOK, struct {
-			Status  int           `json:"Status"`
-			Records []interface{} `json:"Records"`
-		}{Status: 1, Records: []interface{}{}})
-		return
+	switch job.Status {
+	case scanPending:
+		job.Status = scanInProgress
+	case scanInProgress:
+		job.Status = scanCompleted
+		job.CompletedAt = new(scanTime())
+		job.Records = discoveredRecords(zone)
 	}
-
-	// Second+ poll — Status 2 (Completed) with zone records
-	records := make([]scanRecord, len(zone.Records))
-	for i, rec := range zone.Records {
-		records[i] = scanRecord{
-			Name:      rec.Name,
-			Type:      rec.Type,
-			TTL:       rec.TTL,
-			Value:     rec.Value,
-			Priority:  nil,
-			Weight:    nil,
-			Port:      nil,
-			IsProxied: false,
-		}
-	}
-
-	writeJSON(w, http.StatusOK, struct {
-		Status  int          `json:"Status"`
-		Records []scanRecord `json:"Records"`
-	}{Status: 2, Records: records})
+	writeJSON(w, http.StatusOK, job)
 }
 
 // recordTypeName converts a record type integer to its DNS name.
@@ -1137,12 +1016,23 @@ func (s *Server) writeError(w http.ResponseWriter, status int, errorKey, field, 
 	})
 }
 
-// writeZoneNotFound writes bunny.net's answer for an unknown zone. Unlike most
-// errors its Message has no trailing \r, so it does not use writeError.
+// writeZoneNotFound writes bunny.net's answer for an unknown zone. Like its
+// other "not found" errors, and unlike its validation errors, the Message has
+// no trailing \r, so it does not use writeError.
 func writeZoneNotFound(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotFound, ErrorResponse{
 		ErrorKey: "dnsZone.not_found",
 		Field:    "DnsZone",
 		Message:  "The requested Dns Zone was not found",
+	})
+}
+
+// writeRecordNotFound writes bunny.net's answer for an unknown record in a zone
+// that exists. Measured for a delete (API probe).
+func writeRecordNotFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, ErrorResponse{
+		ErrorKey: "dnszone.record.not_found",
+		Field:    "RecordId",
+		Message:  "The requested DNS zone record was not found",
 	})
 }

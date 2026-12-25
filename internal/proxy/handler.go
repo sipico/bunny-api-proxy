@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -49,7 +50,7 @@ type BunnyClient interface {
 	ImportRecords(ctx context.Context, zoneID int64, body io.Reader, contentType string) (*bunny.ImportRecordsResponse, error)
 
 	// ExportRecords exports DNS records in BIND zone file format.
-	ExportRecords(ctx context.Context, zoneID int64) (string, error)
+	ExportRecords(ctx context.Context, zoneID int64) (*bunny.ExportRecordsResponse, error)
 	// EnableDNSSEC enables DNSSEC for a DNS zone.
 	EnableDNSSEC(ctx context.Context, zoneID int64) (*bunny.DNSSECResponse, error)
 	// DisableDNSSEC disables DNSSEC for a DNS zone.
@@ -59,7 +60,7 @@ type BunnyClient interface {
 	// GetZoneStatistics retrieves DNS query statistics for a zone.
 	GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*bunny.ZoneStatisticsResponse, error)
 	// TriggerDNSScan triggers a background DNS record scan for a domain.
-	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanResult, error)
+	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanTriggerResponse, error)
 
 	// GetDNSScanResult retrieves the latest DNS record scan result.
 	GetDNSScanResult(ctx context.Context, zoneID int64) (*bunny.DNSScanResult, error)
@@ -151,6 +152,14 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
 		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode < 400 { // 5xx and higher are handled above
+				// Not an error status. Passed on, it would look like a
+				// success, or panic in WriteHeader (below 100).
+				slog.Default().Error("unexpected status from bunny.net", "status", apiErr.StatusCode, "error", err)
+				writeError(w, http.StatusBadGateway,
+					fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", apiErr.StatusCode, mayHaveBeenApplied))
+				return
+			}
 			// Forward the APIError status code (e.g., 400 for validation errors)
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
@@ -199,8 +208,7 @@ func upstreamStatus(err error) int {
 // the middle of the answer.
 func isUpstreamUnreachable(err error) bool {
 	var urlErr *url.Error
-	var netErr net.Error
-	return errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &urlErr)
 }
 
 // authorizeExistingRecord checks, for a scoped token whose permission for
@@ -650,9 +658,20 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("export records", "zone_id", zoneID)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if namesAttachment(result.ContentDisposition) {
+		w.Header().Set("Content-Disposition", result.ContentDisposition)
+	}
 	w.WriteHeader(http.StatusOK)
 	//nolint:errcheck
-	w.Write([]byte(result))
+	w.Write(result.ZoneFile)
+}
+
+// namesAttachment reports whether a Content-Disposition header is a valid
+// attachment header with a file name that is not a path.
+func namesAttachment(header string) bool {
+	disposition, params, err := mime.ParseMediaType(header)
+	name := params["filename"]
+	return err == nil && disposition == "attachment" && name != "" && !strings.ContainsAny(name, `/\`)
 }
 
 // HandleEnableDNSSEC enables DNSSEC for a DNS zone.

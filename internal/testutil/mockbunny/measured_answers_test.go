@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The expected answers in this file were measured: they are what bunny.net
-// answered in the E2E tests of CI run 51854756089 (issue #500).
+// The TestMeasured tests expect what bunny.net really answered: in the E2E tests
+// of CI run 51854756089 (issue #500), or where another run is named. What was
+// not measured is marked.
 
 // call sends a request to the mock and returns the status, headers and body.
 func call(t *testing.T, s *Server, method, path, body string) (int, http.Header, string) {
@@ -49,6 +51,7 @@ func TestMeasured_UnknownZone(t *testing.T) {
 		{"POST", "/certificate/issue", `{"Domain":"*.nonexistent.com"}`},
 		{"GET", "/statistics", ""},
 		{"GET", "/records/scan", ""},
+		// Not measured: assumed to answer like the ones above.
 		{"GET", "/records", ""},
 		{"PUT", "/records", `{"Type":3,"Name":"a","Value":"b"}`},
 		{"POST", "/records/1", `{"Type":3,"Name":"a","Value":"b"}`},
@@ -130,23 +133,73 @@ func TestAdminSetDelegated_Errors(t *testing.T) {
 	}
 }
 
+func TestMeasured_UnknownRecord(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	path := fmt.Sprintf("/dnszone/%d/records/9999", s.AddZone("example.com"))
+
+	// Measured for the delete (API probe); the update is assumed to be the same.
+	const want = `{"ErrorKey":"dnszone.record.not_found","Field":"RecordId","Message":"The requested DNS zone record was not found"}`
+	for method, req := range map[string]string{"DELETE": "", "POST": `{"Type":3,"Name":"a","Value":"b"}`} {
+		if status, _, body := call(t, s, method, path, req); status != http.StatusNotFound || body != want {
+			t.Errorf("%s: got %d %q, want 404 %q", method, status, body, want)
+		}
+	}
+}
+
+// probeZone is what bunny.net exported for the zone of the API probe (run
+// 51851638320), which has one record of every type the probe can add. The
+// zone's name is replaced by example.com. The zone has a Redirect record too,
+// which bunny.net leaves out.
+const probeZone = ";A records\r\na.example.com.\tIN\t5m\tA\t192.0.2.10\t\r\n\r\n" +
+	";AAAA records\r\naaaa.example.com.\tIN\t5m\tAAAA\t2001:db8::10\t\r\n\r\n" +
+	";CNAME records\r\ncname.example.com.\tIN\t5m\tCNAME\ttarget.example.com.\t\r\n\r\n" +
+	";TXT records\r\n_acme-challenge.example.com.\tIN\t2m\tTXT\t\"probe-txt-updated\"\t\r\n\r\n" +
+	";MX records\r\nmx.example.com.\tIN\t5m\tMX\t10\tmail.example.com.\t\r\n\r\n" +
+	";SRV records\r\n_sip._tcp.example.com.\tIN\t5m\tSRV\t10\t5\t5060\tsip.example.com.\t\r\n\r\n" +
+	";CAA records\r\ncaa.example.com.\tIN\t5m\tCAA\t0\tissue\t\"letsencrypt.org\"\t\r\n\r\n" +
+	";PTR records\r\nptr.example.com.\tIN\t5m\tPTR\thost.example.com.\t\r\n\r\n" +
+	";NS records\r\nsub.example.com.\tIN\t5m\tNS\tns1.example.com.\t\r\n\r\n" +
+	";TLSA records\r\n_443._tcp.example.com.\tIN\t5m\tTLSA\t3\t1\t1\tabababababababababababababababababababababababababababababababab\t\r\n\r\n"
+
+// probeRecords are the records of that zone, with the TXT
+// record as the probe updated it.
+func probeRecords() []Record {
+	return []Record{
+		{Type: 0, Name: "a", Value: "192.0.2.10", TTL: 300},
+		{Type: 1, Name: "aaaa", Value: "2001:db8::10", TTL: 300},
+		{Type: 2, Name: "cname", Value: "target.example.com", TTL: 300},
+		{Type: 3, Name: "_acme-challenge", Value: "probe-txt-updated", TTL: 120},
+		{Type: 4, Name: "mx", Value: "mail.example.com", TTL: 300, Priority: 10},
+		{Type: 5, Name: "redirect", Value: "https://example.com/", TTL: 300},
+		{Type: 8, Name: "_sip._tcp", Value: "sip.example.com", TTL: 300, Priority: 10, Weight: 5, Port: 5060},
+		{Type: 9, Name: "caa", Value: "letsencrypt.org", TTL: 300, Tag: "issue"},
+		{Type: 10, Name: "ptr", Value: "host.example.com", TTL: 300},
+		{Type: 12, Name: "sub", Value: "ns1.example.com", TTL: 300},
+		{Type: 15, Name: "_443._tcp", Value: "3 1 1 " + strings.Repeat("ab", 32), TTL: 300},
+	}
+}
+
 func TestMeasured_Export(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
-	empty := s.AddZone("empty.example.com")
-	one := s.AddZoneWithRecords("example.com", []Record{{Type: 0, Name: "www", Value: "192.168.1.100", TTL: 300}})
 
 	for _, tt := range []struct {
-		zone           int64
+		name, domain   string
+		records        []Record
 		wantBody, file string
 	}{
-		{one, ";A records\r\nwww.example.com.\tIN\t5m\tA\t192.168.1.100\t\r\n\r\n", "zone_file_example_com.bind"},
-		{empty, "", "zone_file_empty_example_com.bind"},
+		{"one A record", "example.com", []Record{{Type: 0, Name: "www", Value: "192.168.1.100", TTL: 300}},
+			";A records\r\nwww.example.com.\tIN\t5m\tA\t192.168.1.100\t\r\n\r\n", "zone_file_example_com.bind"},
+		{"no records", "empty.example.com", nil, "", "zone_file_empty_example_com.bind"},
+		{"every type", "example.com", probeRecords(), probeZone, "zone_file_example_com.bind"},
 	} {
-		status, h, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d/export", tt.zone), "")
+		id := s.AddZoneWithRecords(tt.domain, tt.records)
+		status, h, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d/export", id), "")
 		if status != http.StatusOK || body != tt.wantBody {
-			t.Errorf("%s: got %d %q, want 200 %q", tt.file, status, body, tt.wantBody)
+			t.Errorf("%s: got %d %q, want 200 %q", tt.name, status, body, tt.wantBody)
 		}
 		for name, want := range map[string]string{
 			"Content-Type":        "text/plain",
@@ -154,9 +207,137 @@ func TestMeasured_Export(t *testing.T) {
 			"X-Filename":          tt.file,
 		} {
 			if got := h.Get(name); got != want {
-				t.Errorf("%s: header %s: got %q, want %q", tt.file, name, got, want)
+				t.Errorf("%s: header %s: got %q, want %q", tt.name, name, got, want)
 			}
 		}
+	}
+}
+
+// Not in the recordings. The first two follow the example in
+// .claude/dev/E2E_TEST_COVERAGE_ANALYSIS.md, the others are assumed.
+func TestExport_NotRecorded(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	for _, tt := range []struct {
+		name    string
+		records []Record
+		want    string
+	}{
+		{"several records of a type share a block",
+			[]Record{{Type: 0, Name: "a", Value: "192.0.2.1", TTL: 300}, {Type: 0, Name: "b", Value: "192.0.2.2", TTL: 300}},
+			";A records\r\na.example.com.\tIN\t5m\tA\t192.0.2.1\t\r\nb.example.com.\tIN\t5m\tA\t192.0.2.2\t\r\n\r\n"},
+		{"a record on the zone itself",
+			[]Record{{Type: 0, Name: "@", Value: "192.0.2.1", TTL: 300}},
+			";A records\r\nexample.com.\tIN\t5m\tA\t192.0.2.1\t\r\n\r\n"},
+		{"a TTL that is not whole minutes",
+			[]Record{{Type: 0, Name: "a", Value: "192.0.2.1", TTL: 90}},
+			";A records\r\na.example.com.\tIN\t90\tA\t192.0.2.1\t\r\n\r\n"},
+		{"SVCB: the value as it is",
+			[]Record{{Type: 13, Name: "_svc", Value: "1 svc.example.com alpn=h2", TTL: 300}},
+			";SVCB records\r\n_svc.example.com.\tIN\t5m\tSVCB\t1 svc.example.com alpn=h2\t\r\n\r\n"},
+		{"types that DNS does not have are left out",
+			[]Record{{Type: 5, Name: "r", Value: "https://example.com/", TTL: 300}, {Type: 7, Name: "p", Value: "1", TTL: 300}, {Type: 11, Name: "s", Value: "2", TTL: 300}},
+			""},
+	} {
+		id := s.AddZoneWithRecords("example.com", tt.records)
+		if _, _, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d/export", id), ""); body != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, body, tt.want)
+		}
+	}
+}
+
+// importInto imports a zone file into a new zone example.com and returns the
+// records without their IDs and defaults.
+func importInto(t *testing.T, s *Server, file string, wantFailed int) (int64, []addRecordRequestInput) {
+	t.Helper()
+	id := s.AddZone("example.com")
+	status, _, body := call(t, s, "POST", fmt.Sprintf("/dnszone/%d/import", id), file)
+	records := s.GetZone(id).Records
+	got := make([]addRecordRequestInput, 0, len(records))
+	for _, r := range records {
+		got = append(got, addRecordRequestInput{Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL,
+			Priority: r.Priority, Weight: r.Weight, Port: r.Port, Flags: r.Flags, Tag: r.Tag})
+	}
+	want := fmt.Sprintf(`{"RecordsSuccessful":%d,"RecordsFailed":%d,"RecordsSkipped":0}`, len(got), wantFailed)
+	if status != http.StatusOK || body != want {
+		t.Errorf("import of %q: got %d %s, want 200 %s", file, status, body, want)
+	}
+	return id, got
+}
+
+// Measured in CI run 51858283828 (issue #505).
+func TestMeasured_ImportOnTheZoneItself(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	_, got := importInto(t, s, "example.com. 300 IN A 1.2.3.4\nexample.com. 300 IN TXT \"hello world\"", 0)
+	want := []addRecordRequestInput{{Type: 0, Value: "1.2.3.4", TTL: 300}, {Type: 3, Value: "hello world", TTL: 300}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestImport_OwnExport(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id, got := importInto(t, s, probeZone, 0)
+	var want []addRecordRequestInput
+	for _, r := range probeRecords() {
+		if r.Type != 5 { // not in the export
+			want = append(want, addRecordRequestInput{Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL,
+				Priority: r.Priority, Weight: r.Weight, Port: r.Port, Flags: r.Flags, Tag: r.Tag})
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	if _, _, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d/export", id), ""); body != probeZone {
+		t.Errorf("exported again: got %q, want %q", body, probeZone)
+	}
+}
+
+// How bunny.net reads these lines is not measured: it is what the mock assumes.
+func TestImport_NotMeasured(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	for _, tt := range []struct {
+		line string
+		want addRecordRequestInput
+	}{
+		{"www.example.com. 300 IN A 192.0.2.1", addRecordRequestInput{Name: "www", Value: "192.0.2.1", TTL: 300}},
+		{"www 300 IN A 192.0.2.1", addRecordRequestInput{Name: "www", Value: "192.0.2.1", TTL: 300}},
+		{"www IN 300 A 192.0.2.1", addRecordRequestInput{Name: "www", Value: "192.0.2.1", TTL: 300}},
+		{"example.com 300 IN A 192.0.2.1", addRecordRequestInput{Value: "192.0.2.1", TTL: 300}},
+		{"@ 300 IN A 192.0.2.1", addRecordRequestInput{Value: "192.0.2.1", TTL: 300}},
+		{"www.other.org. 300 IN A 192.0.2.1", addRecordRequestInput{Name: "www.other.org", Value: "192.0.2.1", TTL: 300}},
+		{"notexample.com. 300 IN A 192.0.2.1", addRecordRequestInput{Name: "notexample.com", Value: "192.0.2.1", TTL: 300}},
+		{`t 300 IN TXT "two  spaces; and more"`, addRecordRequestInput{Type: 3, Name: "t", Value: "two  spaces; and more", TTL: 300}},
+		{`t 300 IN TXT "one" "two"`, addRecordRequestInput{Type: 3, Name: "t", Value: "onetwo", TTL: 300}},
+		{`t 300 IN TXT plain`, addRecordRequestInput{Type: 3, Name: "t", Value: "plain", TTL: 300}},
+		{"s 300 IN SVCB 1 svc.example.com alpn=h2", addRecordRequestInput{Type: 13, Name: "s", Value: "1 svc.example.com alpn=h2", TTL: 300}},
+	} {
+		if _, got := importInto(t, s, tt.line, 0); !slices.Equal(got, []addRecordRequestInput{tt.want}) {
+			t.Errorf("%s: got %+v, want %+v", tt.line, got, tt.want)
+		}
+	}
+	for _, line := range []string{
+		"www 300 IN A",
+		"www soon IN A 192.0.2.1",
+		"www -1 IN A 192.0.2.1",
+		"www 99999999m IN A 192.0.2.1",
+		"www 300 CH A 192.0.2.1",
+		"www 300 IN NOSUCHTYPE x",
+		"www 300 IN MX mail.example.com.",
+		"www 300 IN MX first mail.example.com.",
+		"www 300 IN SRV 10 5 sip.example.com.",
+		"www 300 IN SRV 10 5 port sip.example.com.",
+		`www 300 IN CAA issue "letsencrypt.org"`,
+		`www 300 IN CAA none issue "letsencrypt.org"`,
+	} {
+		importInto(t, s, line, 1)
 	}
 }
 
@@ -186,15 +367,25 @@ func TestMeasured_ApexNameIsEmpty(t *testing.T) {
 	if got := s.GetZone(id).Records[0].Name; got != "" {
 		t.Errorf("after an update: got name %q, want an empty name", got)
 	}
+
+	// Seeded by a test: a zone never has a record named "@".
+	seeded := s.AddZoneWithRecords("seeded.example", []Record{{Type: 0, Name: "@", Value: "192.0.2.1"}})
+	if got := s.GetZone(seeded).Records[0].Name; got != "" {
+		t.Errorf("AddZoneWithRecords: got name %q, want an empty name", got)
+	}
 }
 
+// Measured: sorted by type. Not known: the order within a type. In every real
+// list the records had been created in alphabetical order, so it can be the
+// order of creation, which the mock uses, or the order of the names.
 func TestMeasured_RecordOrder(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 	want := []string{"www0", "www1", "_acme0", "_acme1"}
 
-	// Added one by one through the API, and all at once by a test.
+	// Added one by one through the API and the admin route, all at once by a
+	// test, and by an import.
 	added := s.AddZone("added.example")
 	for _, rec := range []string{
 		`{"Type":3,"Name":"_acme0","Value":"v"}`,
@@ -219,7 +410,16 @@ func TestMeasured_RecordOrder(t *testing.T) {
 		}
 		return out
 	}
-	for _, zone := range []int64{added, seeded} {
+	byAdmin := s.AddZone("admin.example")
+	for _, rec := range given {
+		body := fmt.Sprintf(`{"Type":%d,"Name":%q,"Value":"v"}`, rec.Type, rec.Name)
+		if status, _, answer := call(t, s, "POST", fmt.Sprintf("/admin/zones/%d/records", byAdmin), body); status != http.StatusCreated {
+			t.Fatalf("admin add %s: got %d %q", body, status, answer)
+		}
+	}
+	imported, _ := importInto(t, s, "_acme0 300 IN TXT v\nwww0 300 IN A 192.0.2.1\n_acme1 300 IN TXT v\nwww1 300 IN A 192.0.2.1", 0)
+
+	for _, zone := range []int64{added, seeded, byAdmin, imported} {
 		var list struct{ Items []Record }
 		var get struct{ Records []Record }
 		var zones struct {
@@ -267,14 +467,122 @@ func TestMeasured_StatisticsOfNewZone(t *testing.T) {
 	// A test that needs numbers sets them. What it leaves out stays empty.
 	s.SetStatistics(id, ZoneStatistics{
 		TotalQueriesServed: 3,
-		QueriesByTypeChart: map[string]int64{"A": 3},
+		QueriesByTypeChart: map[string]int64{"1": 2, "16": 1},
 	})
 	_, _, body = call(t, s, "GET", path, "")
-	want = `{"TotalQueriesServed":3,"QueriesServedChart":{},"NormalQueriesServedChart":{},"SmartQueriesServedChart":{},"QueriesByTypeChart":{"A":3}}`
+	want = `{"TotalQueriesServed":3,"QueriesServedChart":{},"NormalQueriesServedChart":{},"SmartQueriesServedChart":{},"QueriesByTypeChart":{"1":2,"16":1}}`
 	if body != want {
 		t.Errorf("set by the test: got %q, want %q", body, want)
 	}
 	if s.SetStatistics(999, ZoneStatistics{}) {
 		t.Error("setting statistics of an unknown zone must report that it does not exist")
+	}
+}
+
+func TestMeasured_DNSSECSwitchedOff(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	path := fmt.Sprintf("/dnszone/%d/dnssec", s.AddZone("example.com"))
+
+	const want = `{"Enabled":false,"DsRecord":null,"Digest":null,"DigestType":null,"Algorithm":0,"PublicKey":null,"KeyTag":0,"Flags":0,"DsConfigured":false}`
+	call(t, s, "POST", path, "")
+	if status, _, body := call(t, s, "DELETE", path, ""); status != http.StatusOK || body != want {
+		t.Errorf("got %d %s, want 200 %s", status, body, want)
+	}
+}
+
+// A scan answers with a job; its result is null until the scan is finished.
+func TestMeasured_Scan(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZone("example.com")
+	result := fmt.Sprintf("/dnszone/%d/records/scan", id)
+	const guid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+	const moment = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?\+00:00`
+	trigger := func(body string) (jobID string) {
+		t.Helper()
+		status, _, answer := call(t, s, "POST", "/dnszone/records/scan", body)
+		m := regexp.MustCompile(`^\{"JobId":"(` + guid + `)","Status":0\}$`).FindStringSubmatch(answer)
+		if status != http.StatusOK || m == nil {
+			t.Fatalf("trigger %s: got %d %s", body, status, answer)
+		}
+		return m[1]
+	}
+	poll := func(jobID, rest string) string {
+		t.Helper()
+		status, _, answer := call(t, s, "GET", result, "")
+		want := fmt.Sprintf(`^\{"JobId":"%s","ZoneId":%d,"Domain":null,"AccountId":null,%s,"Error":null\}$`, jobID, id, rest)
+		if status != http.StatusOK || !regexp.MustCompile(want).MatchString(answer) {
+			t.Errorf("result: got %d %s, want %s", status, answer, want)
+		}
+		return answer
+	}
+	running := `"Status":1,"CreatedAt":"` + moment + `","CompletedAt":null,"Records":null`
+	finished := `"Status":2,"CreatedAt":"` + moment + `","CompletedAt":"` + moment + `","Records":\[\]`
+
+	// The spelling of the domain does not matter (assumed for the scan itself;
+	// measured for the zone a scoped key needs, see scanZoneID).
+	first := trigger(`{"Domain":"Example.COM"}`)
+	poll(first, running)
+	done := poll(first, finished)
+	if again := poll(first, finished); again != done {
+		t.Errorf("a finished scan changed: %s, before %s", again, done)
+	}
+
+	// A new scan replaces the old one; one for a domain that is not in the
+	// account also gets a job, but has no zone to show it.
+	second := trigger(fmt.Sprintf(`{"ZoneId":%d}`, id))
+	if other := trigger(`{"Domain":"unknown.example"}`); first == second || second == other {
+		t.Errorf("job IDs are not unique: %s, %s, %s", first, second, other)
+	}
+	poll(second, running)
+}
+
+// These statuses come from the spec, the error bodies are assumptions.
+func TestScan_Refused(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZone("example.com")
+	for _, tt := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"zone and domain", "POST", "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d,"Domain":"example.com"}`, id), http.StatusBadRequest},
+		{"no zone or domain", "POST", "/dnszone/records/scan", `{}`, http.StatusBadRequest},
+		{"unknown zone", "POST", "/dnszone/records/scan", `{"ZoneId":999}`, http.StatusNotFound},
+		// Last: also none of the refused requests above started a scan.
+		{"result without a scan", "GET", fmt.Sprintf("/dnszone/%d/records/scan", id), "", http.StatusNotFound},
+	} {
+		if status, _, body := call(t, s, tt.method, tt.path, tt.body); status != tt.want {
+			t.Errorf("%s: got %d %s, want %d", tt.name, status, body, tt.want)
+		}
+	}
+}
+
+// What a scan finds has the fields and the record types of the spec's
+// DnsZoneDiscoveredRecordModel.
+func TestScan_DiscoveredRecords(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZoneWithRecords("example.com", []Record{
+		{Type: 0, Value: "192.0.2.1", TTL: 300},
+		{Type: 4, Name: "www", Value: "mail.example.com", TTL: 300, Priority: 10},
+		{Type: 5, Name: "old", Value: "https://example.com/", TTL: 300}, // Redirect: not a DNS record
+		{Type: 8, Name: "_sip._tcp", Value: "sip.example.com", TTL: 300, Weight: 5, Port: 5060},
+	})
+	call(t, s, "POST", "/dnszone/records/scan", `{"Domain":"example.com"}`)
+	path := fmt.Sprintf("/dnszone/%d/records/scan", id)
+	call(t, s, "GET", path, "")
+	_, _, body := call(t, s, "GET", path, "")
+	const want = `"Records":[` +
+		`{"Name":"@","Type":0,"Ttl":300,"Value":"192.0.2.1","Priority":null,"Weight":null,"Port":null,"IsProxied":false},` +
+		`{"Name":"www","Type":4,"Ttl":300,"Value":"mail.example.com","Priority":10,"Weight":null,"Port":null,"IsProxied":false},` +
+		`{"Name":"_sip._tcp","Type":8,"Ttl":300,"Value":"sip.example.com","Priority":0,"Weight":5,"Port":5060,"IsProxied":false}]`
+	if !strings.Contains(body, want) {
+		t.Errorf("got %s\nwant %s", body, want)
 	}
 }

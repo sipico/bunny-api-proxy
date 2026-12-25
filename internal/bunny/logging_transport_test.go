@@ -1149,9 +1149,9 @@ func TestRetryTransport_RetryableMethodDetection(t *testing.T) {
 
 // TestRetryTransport_NoRetryOnTimeout checks that a timed-out request is not
 // sent again. For reads and deletes there is no time left: one deadline covers
-// all attempts. For writes a second attempt would be wrong: a timeout does not mean the request missed the
-// server: against the real bunny.net API, PUTs whose client gave up after
-// 50-500 ms had all created their record.
+// all attempts. For writes a second attempt would also be wrong: a timeout
+// does not mean the request missed the server. Against the real bunny.net API,
+// PUTs whose client gave up after 50-500 ms had all created their record.
 func TestRetryTransport_NoRetryOnTimeout(t *testing.T) {
 	t.Parallel()
 	for _, method := range []string{http.MethodGet, http.MethodDelete, http.MethodPost, http.MethodPut, http.MethodPatch} {

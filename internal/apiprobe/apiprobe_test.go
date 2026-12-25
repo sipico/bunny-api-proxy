@@ -351,6 +351,9 @@ func TestProber_RunAgainstMock(t *testing.T) {
 	if s := steps["list zones with invalid key"]; s == nil || s.Status != http.StatusUnauthorized {
 		t.Errorf("invalid key step: %+v", s)
 	}
+	if s := steps["get record scan result before a scan"]; s == nil || s.Status != http.StatusNotFound {
+		t.Errorf("scan result before a scan: %+v", s)
+	}
 	if s := steps["delete zone"]; s == nil || s.Status != http.StatusNoContent {
 		t.Errorf("zone not deleted: %+v", s)
 	}

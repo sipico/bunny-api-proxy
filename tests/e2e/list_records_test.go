@@ -79,8 +79,9 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 	require.False(t, all.HasMoreItems)
 	require.Equal(t, 1, all.CurrentPage)
 
-	// bunny.net's order: by type, then in order of creation. The A records come
-	// first, although they were added last.
+	// bunny.net's order: by type, so the A records come first, although they
+	// were added last. Within a type it is the order of creation or of the names:
+	// here both are the same.
 	names := func(records []recordItem) []string {
 		out := make([]string, 0, len(records))
 		for _, r := range records {

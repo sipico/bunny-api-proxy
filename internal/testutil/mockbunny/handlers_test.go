@@ -1165,40 +1165,33 @@ func TestUpdateRecord_TypeImmutable(t *testing.T) {
 }
 
 // TestErrorResponsesHaveTrailingCR verifies that error responses include a
-// trailing carriage return (\r) in the Message field, like most errors of the
-// real API. Not all have one: see TestMeasured_UnknownZone.
+// trailing carriage return (\r) in the Message field, like the real API's
+// validation errors. Its "not found" errors have none: see
+// TestMeasured_UnknownZone and TestMeasured_UnknownRecord.
 func TestErrorResponsesHaveTrailingCR(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 
-	// Test 1: deleting a record that does not exist should include \r in error message
-	delReq, _ := http.NewRequest(http.MethodDelete, fmt.Sprintf("%s/dnszone/%d/records/9999", s.URL(), s.AddZone("example.com")), nil)
-	resp, err := http.DefaultClient.Do(delReq)
-	if err != nil {
-		t.Fatalf("failed to delete record: %v", err)
-	}
-	defer resp.Body.Close()
-
-	var errResp ErrorResponse
-	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
-		t.Fatalf("failed to decode error response: %v", err)
+	// Test 1: two validation errors for which the \r was measured
+	records := fmt.Sprintf("/dnszone/%d/records", s.AddZone("example.com"))
+	for _, body := range []string{`{"Type":3,"Name":"","Value":""}`, `{"Type":99,"Name":"bad","Value":"x"}`} {
+		if status, _, answer := call(t, s, http.MethodPut, records, body); status != http.StatusBadRequest || !strings.HasSuffix(answer, `\r"}`) {
+			t.Errorf("%s: expected 400 and a Message that ends with \\r, got: %d %q", body, status, answer)
+		}
 	}
 
-	if !strings.HasSuffix(errResp.Message, "\r") {
-		t.Errorf("expected Message to end with \\r, got: %q", errResp.Message)
-	}
-
-	// Test 2: AddZone without domain should include \r in error message
+	// Test 2: AddZone without domain should include \r in error message (not measured)
 	reqBody := `{}`
 	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/dnszone", s.URL()), strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("failed to send request: %v", err)
 	}
 	defer resp.Body.Close()
 
+	var errResp ErrorResponse
 	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
 		t.Fatalf("failed to decode error response: %v", err)
 	}
@@ -1756,8 +1749,8 @@ ipv6 300 IN AAAA 2001:db8::1`
 	if len(txtRecords) != 1 {
 		t.Errorf("expected 1 TXT record, got %d", len(txtRecords))
 	}
-	if txtRecords[0].Value != `"v=spf1 ~all"` {
-		t.Errorf("expected TXT value %q, got %q", `"v=spf1 ~all"`, txtRecords[0].Value)
+	if txtRecords[0].Value != "v=spf1 ~all" {
+		t.Errorf("expected TXT value %q, got %q", "v=spf1 ~all", txtRecords[0].Value)
 	}
 
 	// Check CNAME records (type 2)
@@ -2218,14 +2211,13 @@ func TestHandleTriggerScan_Success(t *testing.T) {
 	}
 
 	var result struct {
-		Status  int `json:"Status"`
-		Records []interface{}
+		Status int `json:"Status"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if result.Status != 1 {
-		t.Errorf("expected Status 1 (InProgress), got %d", result.Status)
+	if result.Status != 0 {
+		t.Errorf("expected Status 0 (Pending), got %d", result.Status)
 	}
 }
 
@@ -2234,7 +2226,7 @@ func TestHandleTriggerScan_UnknownDomain(t *testing.T) {
 	s := New()
 	defer s.Close()
 
-	// Real API accepts any domain and returns 200 with Status 1
+	// Real API accepts any domain and returns 200 with Status 0 (Pending)
 	reqBody := strings.NewReader(`{"Domain":"nonexistent.com"}`)
 	resp, err := http.Post(s.URL()+"/dnszone/records/scan", "application/json", reqBody)
 	if err != nil {
@@ -2252,8 +2244,8 @@ func TestHandleTriggerScan_UnknownDomain(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if result.Status != 1 {
-		t.Errorf("expected Status 1, got %d", result.Status)
+	if result.Status != 0 {
+		t.Errorf("expected Status 0, got %d", result.Status)
 	}
 }
 
@@ -2305,18 +2297,9 @@ func TestHandleGetScanResult_NotStarted(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	var result struct {
-		Status int `json:"Status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if result.Status != 0 {
-		t.Errorf("expected Status 0 (NotStarted), got %d", result.Status)
+	// The spec: 404 "No scan found".
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("expected status %d, got %d", http.StatusNotFound, resp.StatusCode)
 	}
 }
 

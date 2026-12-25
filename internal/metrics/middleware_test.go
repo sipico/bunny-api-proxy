@@ -419,6 +419,48 @@ func TestMetricsMiddlewareLargePayload(t *testing.T) {
 	}
 }
 
+// TestMetricsMiddlewareNormalStatus: a request that does not panic is counted
+// once, with the status that was sent.
+func TestMetricsMiddlewareNormalStatus(t *testing.T) {
+	// Not parallel: Init() modifies global state
+	reg := prometheus.NewRegistry()
+	if err := Init(reg); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
+
+	for _, tc := range []struct {
+		path string
+		send int // 0: the handler does not call WriteHeader
+		want string
+	}{
+		{"/normal-no-header", 0, "OK"},
+		{"/normal-404", http.StatusNotFound, "Not Found"},
+	} {
+		handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.send != 0 {
+				w.WriteHeader(tc.send)
+			}
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil))
+		checkCountedOnce(t, reg, tc.path, tc.want)
+	}
+}
+
+// checkCountedOnce expects one GET of path, counted under status only.
+func checkCountedOnce(t *testing.T, reg *prometheus.Registry, path, status string) {
+	t.Helper()
+	text, err := GetMetricsText(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"requests_total", "request_duration_seconds_count"} {
+		series := name + `{method="GET",path="` + path + `",status=`
+		if strings.Count(text, series) != 1 || !strings.Contains(text, series+`"`+status+`"} 1`+"\n") {
+			t.Errorf("%s: %s is not 1 for (only) status %q", path, name, status)
+		}
+	}
+}
+
 // TestMetricsMiddlewarePanic: a panic is counted as a 500, whatever status was
 // sent before it, and reaches the caller unchanged. The middleware itself
 // writes no answer: that is the job of middleware.Recoverer.
@@ -457,14 +499,7 @@ func TestMetricsMiddlewarePanic(t *testing.T) {
 		if w.Code != tc.send {
 			t.Errorf("%s: status %d written, want %d", tc.path, w.Code, tc.send)
 		}
-		text, err := GetMetricsText(reg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		series := `requests_total{method="GET",path="` + tc.path + `",status=`
-		if strings.Count(text, series) != 1 || !strings.Contains(text, series+`"Internal Server Error"} `) {
-			t.Errorf("%s: not counted as (only) Internal Server Error", tc.path)
-		}
+		checkCountedOnce(t, reg, tc.path, "Internal Server Error")
 	}
 }
 
