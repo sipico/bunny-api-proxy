@@ -3,7 +3,9 @@ version: 2
 # possible. Every PR is assigned so it shows up in notifications.
 #
 # Note: Dependabot PRs skip the real-API E2E job (no secrets). Before merging
-# one, run it via Actions -> CI -> Run workflow on the Dependabot branch.
+# one: first review what changed in the dependencies (release notes, diff),
+# then run CI via Actions -> CI -> Run workflow on the Dependabot branch. That
+# run gives the new, still unmerged code the bunny.net test key.
 updates:
   # Go modules (go.mod): one grouped PR for all minor and patch updates.
   # Major updates (new import paths) still arrive as separate PRs.
