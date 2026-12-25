@@ -4,7 +4,8 @@ name: Create scoped test keys
 # every combination of the DNS permissions, for all zones.
 # bunny.net sends an e-mail for EVERY key (33), so run this only:
 #   - the first time;
-#   - after replacing BUNNY_API_TEST_KEY (the file is encrypted with it);
+#   - right after replacing BUNNY_API_TEST_KEY (the file is encrypted with it,
+#     and a leaked old key still opens it; this run deletes those keys);
 #   - once a year, before the keys expire (the weekly probe fails in time).
 #
 # The result is the artifact "scoped-test-keys": one file, encrypted with
@@ -27,8 +28,10 @@ concurrency:
 jobs:
   create:
     name: Create keys
+    # Only main has the file in use; without it, its keys would be deleted.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -41,6 +44,7 @@ jobs:
           go-version: '1.27.5'
 
       - name: Create keys
+        timeout-minutes: 25
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
         run: |
@@ -55,3 +59,10 @@ jobs:
           path: ${{ runner.temp }}/scoped-test-keys.json
           retention-days: 7
           if-no-files-found: error
+
+      # Without the uploaded file the new keys are lost.
+      - name: Delete the new keys after a failure
+        if: failure() || cancelled()
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        run: go run ./cmd/scopedkeys clean -unused-keys

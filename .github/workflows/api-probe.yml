@@ -92,8 +92,10 @@ jobs:
 
   scoped-keys:
     name: Compare scoped keys with mockbunny
+    # Only main: the file of another branch says nothing about the keys in use.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -106,6 +108,7 @@ jobs:
           go-version: '1.27.5'
 
       - name: Check scoped keys
+        timeout-minutes: 25
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
         run: |
@@ -119,3 +122,10 @@ jobs:
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/scoped.md" ]; then cat "$RUNNER_TEMP/scoped.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # The check cleans up itself, except when it is cancelled.
+      - name: Delete temporary zones and keys
+        if: always()
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        run: go run ./cmd/scopedkeys clean

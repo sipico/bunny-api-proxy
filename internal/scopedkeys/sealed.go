@@ -5,7 +5,9 @@
 // bunny.net sends an e-mail for every key that is created, so the keys are
 // made once and reused. The file is encrypted with the account's API key.
 // Whoever has that key already controls the account, so the file gives them
-// nothing extra.
+// nothing extra. That changes when the account key leaks and is replaced: the
+// old key still opens the old file. Then make new keys at once; Create
+// deletes keys whose file the current account key cannot open.
 package scopedkeys
 
 import (
@@ -95,15 +97,6 @@ func Seal(accountKey string, header Header, set *Set) ([]byte, error) {
 	f.Data = aead.Seal(nil, f.Nonce, plain, aad)
 	out, err := json.MarshalIndent(f, "", "  ")
 	return append(out, '\n'), err
-}
-
-// ReadHeader returns the readable part of a sealed file.
-func ReadHeader(sealed []byte) (Header, error) {
-	var f sealedFile
-	if err := json.Unmarshal(sealed, &f); err != nil {
-		return Header{}, fmt.Errorf("not a file with scoped test keys: %w", err)
-	}
-	return f.Header, nil
 }
 
 // Open decrypts a sealed file.

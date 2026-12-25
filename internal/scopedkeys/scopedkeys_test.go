@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,10 +113,6 @@ func TestSealOpen(t *testing.T) {
 	if _, err := Seal("", Header{}, set); err == nil {
 		t.Error("sealed without a key")
 	}
-	// The batch can be read without the account key.
-	if h, err := ReadHeader(sealed); err != nil || h.Batch != "b1" {
-		t.Errorf("ReadHeader = %+v %v", h, err)
-	}
 	path := filepath.Join(t.TempDir(), "keys.json")
 	if _, _, err := OpenFile(testAccountKey, path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file: %v", err)
@@ -124,9 +122,6 @@ func TestSealOpen(t *testing.T) {
 	}
 	if _, got, err := OpenFile(testAccountKey, path); err != nil || len(got.Keys) != 1 {
 		t.Errorf("OpenFile = %+v %v", got, err)
-	}
-	if _, err := ReadHeader([]byte("x")); err == nil {
-		t.Error("read the header of nonsense")
 	}
 }
 
@@ -222,14 +217,14 @@ func TestCheck_FindsDifferences(t *testing.T) {
 				return true
 			}
 			return false
-		}, "bunny.net accepts the key, mockbunny refuses it", 2},
+		}, "bunny.net does not refuse the key, mockbunny refuses it", 2},
 		"accepts less": {func(w http.ResponseWriter, r *http.Request) bool {
 			if export(r) {
 				w.WriteHeader(http.StatusForbidden)
 				return true
 			}
 			return false
-		}, "bunny.net refuses the key, mockbunny accepts it", 2},
+		}, "bunny.net refuses the key, mockbunny does not refuse it", 2},
 		"other refusal": {func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodPost && r.URL.Path == "/dnszone" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -264,8 +259,8 @@ func TestCheck_FindsDifferences(t *testing.T) {
 				t.Errorf("%d findings, want %d: %q", len(r.Findings), tt.count, r.Findings)
 			}
 			for _, f := range r.Findings {
-				if !strings.Contains(f, tt.want) || !strings.Contains(f, "all-RU") {
-					t.Errorf("finding %q, want %q for all-RU", f, tt.want)
+				if !strings.Contains(f, tt.want) {
+					t.Errorf("finding %q, want %q", f, tt.want)
 				}
 			}
 		})
@@ -293,13 +288,13 @@ func TestCheck_LeavesNothing(t *testing.T) {
 		reply        func(http.ResponseWriter)
 		want         string // "" = succeeds
 	}{
-		"zone A":         {"POST", "/dnszone", 0, reply(500, "oops"), "status 500"},
+		"zone A":         {"POST", "/dnszone", 0, reply(401, "oops"), "status 401"},
 		"zone B":         {"POST", "/dnszone", 1, reply(201, "{}"), "without an ID"},
-		"permissions":    {"GET", "/apikey/scoped/permissions", 0, reply(500, "oops"), "status 500"},
+		"permissions":    {"GET", "/apikey/scoped/permissions", 0, reply(401, "oops"), "status 401"},
 		"no DNS":         {"GET", "/apikey/scoped/permissions", 0, reply(200, "{}"), "does not list"},
-		"third key":      {"POST", "/apikey/scoped", 2, reply(500, "oops"), "status 500"},
+		"third key":      {"POST", "/apikey/scoped", 2, reply(401, "oops"), "status 401"},
 		"key refused":    {"POST", "/apikey/scoped", 3, reply(400, `{"ErrorKey":"scopedapikey.validation"}`), ""},
-		"clean-up fails": {"GET", "/apikey/scoped", 0, reply(500, "oops"), "status 500"},
+		"clean-up fails": {"GET", "/apikey/scoped", 0, reply(401, "oops"), "status 401"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			seen := 0
@@ -316,7 +311,7 @@ func TestCheck_LeavesNothing(t *testing.T) {
 			})
 			r, err := Check(ctx, c, h, set, now)
 			switch {
-			case tt.want == "" && (err != nil || len(r.NotMade) != 1 || !strings.Contains(r.Markdown(), "Not made: a-D")):
+			case tt.want == "" && (err != nil || len(r.Findings) != 1 || !strings.Contains(r.Findings[0], "`a-D` for one zone was not made")):
 				t.Errorf("report %+v, %v", r, err)
 			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
 				t.Errorf("error %v, want %q", err, tt.want)
@@ -367,8 +362,24 @@ func TestCheck_CannotRun(t *testing.T) {
 		}
 		return false
 	})
-	if err := run(); err == nil || !strings.Contains(err.Error(), "with the account key") {
-		t.Errorf("account key refused: %v", err)
+	r, err := Check(context.Background(), c, h, set, now)
+	if err != nil || len(r.Findings) != 2 || !strings.Contains(r.Findings[0], "refused with the account key") {
+		t.Errorf("one call refused with the account key: %+v %v", r, err)
+	}
+	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+		missing := r.URL.Path == "/dnszone/2000000000"
+		cleanUp := r.Method == http.MethodDelete && strings.Count(r.URL.Path, "/") == 2 && !missing
+		if strings.HasPrefix(r.URL.Path, "/apikey") || cleanUp || r.URL.RawQuery != "" || missing && r.Method == http.MethodGet {
+			return false
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/dnszone" && len(mock.GetState()) < 2 {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	if err := run(); err == nil {
+		t.Error("no error though the account key can do nothing")
 	}
 	front(t, mock, c, func(_ http.ResponseWriter, r *http.Request) bool {
 		return r.URL.Path == "/dnszone/2000000000" // 200
@@ -414,13 +425,23 @@ func TestBatches(t *testing.T) {
 
 func TestCreate_LimitReached(t *testing.T) {
 	mock, c := newMock(t)
-	mock.SetScopedKeyLimit(5)
-	_, result, _, set := create(t, c, now, "")
-	if !result.LimitReached || len(set.Keys) != 5 || set.Keys[0].Name != FullKeyName {
+	mock.SetScopedKeyLimit(12)
+	_, result, h, set := create(t, c, now, "")
+	if !result.LimitReached || len(set.Keys) != 7 || result.Created != 7 || set.Keys[0].Name != FullKeyName {
 		t.Errorf("result %+v, %d keys", result, len(set.Keys))
 	}
 	if !strings.Contains(result.Markdown(), "limit on the number of keys was reached") {
 		t.Error("the limit is not in the report")
+	}
+	// The check still has room for its five keys.
+	r, err := Check(context.Background(), c, h, set, now)
+	if err != nil || len(r.Findings) != 0 {
+		t.Errorf("check: %+v %v", r, err)
+	}
+	mock.SetScopedKeyLimit(9)
+	r, err = Check(context.Background(), c, h, set, now)
+	if err != nil || r.Keys != 9 || len(r.Findings) != 3 || !strings.Contains(r.Findings[0], "limit_reached") {
+		t.Errorf("check without room: %+v %v", r, err)
 	}
 }
 
@@ -438,12 +459,13 @@ func TestCreate_Failures(t *testing.T) {
 		"permissions":         {"GET", "/apikey/scoped/permissions", 0, reply(401, `{"ErrorKey":"unauthorized"}`), "status 401"},
 		"no DNS resource":     {"GET", "/apikey/scoped/permissions", 0, reply(200, `{}`), "does not list the permission"},
 		"no other product":    {"GET", "/apikey/scoped/permissions", 0, reply(200, `{"dnszone":{"Permissions":{"DnsZone.Read":{}}}}`), "PullZone.Read"},
-		"list keys":           {"GET", "/apikey/scoped", 0, reply(500, "oops"), "status 500: oops"},
-		"canary not made":     {"POST", "/apikey/scoped", 0, reply(500, "oops"), "status 500"},
+		"list keys":           {"GET", "/apikey/scoped", 0, reply(401, "oops"), "status 401: oops"},
+		"canary not made":     {"POST", "/apikey/scoped", 0, reply(401, "oops"), "status 401"},
 		"key does not parse":  {"POST", "/apikey/scoped", 0, reply(200, `bnyscpd_secret`), "not the expected JSON"},
 		"key is empty":        {"POST", "/apikey/scoped", 0, reply(200, `{}`), "without an ID or key"},
-		"canary not deleted":  {"DELETE", "/apikey/scoped/", 0, reply(404, "no"), "status 404"},
-		"breaks half-way":     {"POST", "/apikey/scoped", 20, reply(500, "oops"), "status 500"},
+		"canary not deleted":  {"DELETE", "/apikey/scoped/", 0, reply(403, "no"), "status 403"},
+		"429 half-way":        {"POST", "/apikey/scoped", 20, reply(429, "slow down"), ""},
+		"breaks half-way":     {"POST", "/apikey/scoped", 20, reply(401, "oops"), "status 401"},
 		"combination refused": {"POST", "/apikey/scoped", 20, reply(400, `{"ErrorKey":"scopedapikey.validation","Message":"needs all zones"}`), ""},
 	}
 	for name, tt := range tests {
@@ -465,6 +487,12 @@ func TestCreate_Failures(t *testing.T) {
 			})
 			_, result, err := Create(context.Background(), c, now, "")
 			if tt.want == "" {
+				if name == "429 half-way" { // repeated: no key is lost
+					if err != nil || result.Created != 32 || len(keyNames(t, &direct)) != 32 {
+						t.Fatalf("result %+v, %v", result, err)
+					}
+					return
+				}
 				if err != nil || result.Created != 31 || len(result.Refused) != 1 || !strings.Contains(result.Markdown(), "needs all zones") {
 					t.Fatalf("result %+v, %v", result, err)
 				}
@@ -515,12 +543,94 @@ func TestCreate_Canary(t *testing.T) {
 	}
 }
 
+// TestCheck_TemporaryAnswers: "try again" answers never count as an answer
+// about the key, and only cost patience when they go away.
+func TestCheck_TemporaryAnswers(t *testing.T) {
+	for _, status := range []int{http.StatusConflict, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			mock, c := newMock(t)
+			_, _, h, set := create(t, c, now, "")
+			set.Keys = set.Keys[:3]
+			var mu sync.Mutex
+			seen := map[string]int{}
+			front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				seen[r.Method+r.URL.Path]++
+				if r.Method != http.MethodDelete || seen[r.Method+r.URL.Path]%2 == 0 {
+					return false
+				}
+				w.WriteHeader(status) // every other DELETE
+				return true
+			})
+			r, err := Check(context.Background(), c, h, set, now)
+			if err != nil || len(r.Findings) != 0 {
+				t.Errorf("passing: %+v %v", r, err)
+			}
+
+			special := set.Keys[0].Key // all permissions
+			front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("AccessKey") != special || r.Method != http.MethodDelete || !strings.HasSuffix(r.URL.Path, "/dnssec") {
+					return false
+				}
+				w.WriteHeader(status)
+				return true
+			})
+			r, err = Check(context.Background(), c, h, set, now)
+			if err != nil || len(r.Findings) != 2 || !strings.Contains(r.Findings[0], "no answer") {
+				t.Errorf("lasting: %+v %v", r, err)
+			}
+		})
+	}
+}
+
+// TestCheck_CleanUpFails: the report is not lost, and the rest is still
+// cleaned up.
+func TestCheck_CleanUpFails(t *testing.T) {
+	mock, c := newMock(t)
+	_, _, h, set := create(t, c, now, "")
+	direct := *c
+	first := ""
+	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodDelete || !strings.HasPrefix(r.URL.Path, "/apikey/") {
+			return false
+		}
+		if first == "" {
+			first = r.URL.Path
+		}
+		if r.URL.Path != first {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	r, err := Check(context.Background(), c, h, set, now)
+	if err == nil || !strings.Contains(err.Error(), "clean-up") || r == nil || r.Requests == 0 {
+		t.Fatalf("report %+v, error %v", r, err)
+	}
+	if n := len(keyNames(t, &direct)); n != 33 {
+		t.Errorf("%d keys, want the 32 in the file and the one that could not be deleted", n)
+	}
+	if n := len(mock.GetState()); n != 0 {
+		t.Errorf("%d zones left", n)
+	}
+
+	// Later: Clean removes it, and the keys of a cancelled Create on request.
+	create(t, &direct, now.Add(time.Hour), h.Batch)
+	if err := Clean(context.Background(), &direct, false, h.Batch); err != nil || len(keyNames(t, &direct)) != 64 {
+		t.Errorf("clean: %v, %d keys, want both batches", err, len(keyNames(t, &direct)))
+	}
+	if err := Clean(context.Background(), &direct, true, h.Batch); err != nil || len(keyNames(t, &direct)) != 32 {
+		t.Errorf("clean -unused-keys: %v, %d keys, want the 32 in the file", err, len(keyNames(t, &direct)))
+	}
+}
+
 func TestClient_Retry(t *testing.T) {
-	calls := 0
+	calls, status := 0, http.StatusTooManyRequests
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		if calls < 3 {
-			w.WriteHeader(http.StatusTooManyRequests)
+			w.WriteHeader(status)
 			return
 		}
 		_, _ = w.Write([]byte(strings.Repeat("x", 1000)))
@@ -535,8 +645,13 @@ func TestClient_Retry(t *testing.T) {
 		t.Errorf("excerpt has %d bytes", len(s))
 	}
 	calls = 0
-	if a, _ := c.do(context.Background(), "k", http.MethodPost, "/", "", false); a.Status != http.StatusTooManyRequests || calls != 1 {
-		t.Errorf("repeated without permission: %d calls", calls)
+	if _, err := c.do(context.Background(), "k", http.MethodPost, "/", "", false); err != nil || calls != 3 {
+		t.Errorf("429 not repeated: %d calls, %v", calls, err)
+	}
+	status = http.StatusBadGateway
+	calls = 0
+	if _, err := c.do(context.Background(), "k", http.MethodPost, "/", "", false); err == nil || calls != 1 {
+		t.Errorf("repeated though it may have been carried out: %d calls, %v", calls, err)
 	}
 	c.BaseURL = "://"
 	if _, err := c.do(context.Background(), "k", http.MethodGet, "/", "", false); err == nil {

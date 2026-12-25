@@ -62,7 +62,17 @@ func TestRun(t *testing.T) {
 		t.Errorf("check with a deleted key: exit %d", code)
 	}
 
+	if code, _, stderr = do("clean", "-unused-keys"); code != 0 {
+		t.Errorf("clean: exit %d %q", code, stderr)
+	}
+	if code, _, _ = do("get"); code != 0 {
+		t.Error("clean broke the file in use")
+	}
+
 	key = "replaced-account-key"
+	if batch, err := currentBatch(key, file); batch != "" || err != nil {
+		t.Errorf("keys that only an old account key can open are kept: %q %v", batch, err)
+	}
 	if code, _, stderr = do("get"); code != 2 || !strings.Contains(stderr, scopedkeys.ErrCannotOpen.Error()) {
 		t.Errorf("another account key: exit %d %q", code, stderr)
 	}
@@ -73,14 +83,14 @@ func TestRun(t *testing.T) {
 }
 
 func TestCurrentBatch(t *testing.T) {
-	if _, err := currentBatch(t.TempDir()); err == nil {
+	if _, err := currentBatch("k", t.TempDir()); err == nil {
 		t.Error("a directory has a batch")
 	}
 	bad := filepath.Join(t.TempDir(), "x")
 	if err := os.WriteFile(bad, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := currentBatch(bad); err == nil {
+	if _, err := currentBatch("k", bad); err == nil {
 		t.Error("nonsense has a batch")
 	}
 }

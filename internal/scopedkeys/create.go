@@ -28,6 +28,7 @@ const (
 	zonePrefix   = "bunnyproxytestzone-" // temporary keys of the check, for one zone
 	keyLifetime  = 365 * 24 * time.Hour
 	canaryPolls  = 150 // x 2 seconds
+	spareKeys    = 5   // room for zoneVariants when bunny.net's limit is reached
 	otherProduct = "PullZone.Read"
 )
 
@@ -149,6 +150,7 @@ func Create(ctx context.Context, c *Client, now time.Time, keepBatch string) (se
 		return nil, nil, err
 	}
 
+	var ids []string
 	for _, k := range variants() {
 		resource := dns
 		if k.Scope == scopeOther {
@@ -159,6 +161,15 @@ func Create(ctx context.Context, c *Client, now time.Time, keepBatch string) (se
 		var refusal *apiError
 		if errors.As(err, &refusal) && refusal.Key == "scopedapikey.limit_reached" {
 			result.LimitReached = true
+			// Leave room for the keys of the check. The least telling ones go.
+			for range min(spareKeys, len(ids)-1) {
+				last := len(ids) - 1
+				if err = c.deleteKey(ctx, ids[last]); err != nil {
+					return nil, nil, err
+				}
+				ids, set.Keys = ids[:last], set.Keys[:last]
+				result.Created--
+			}
 			break
 		}
 		if errors.As(err, &refusal) && refusal.Key == "scopedapikey.validation" {
@@ -169,6 +180,7 @@ func Create(ctx context.Context, c *Client, now time.Time, keepBatch string) (se
 			return nil, nil, err
 		}
 		k.Key = created.Key
+		ids = append(ids, created.ID)
 		set.Keys = append(set.Keys, k)
 		result.Created++
 	}
@@ -218,13 +230,14 @@ func (c *Client) waitFor(ctx context.Context, key string, done func(answer) bool
 }
 
 // deleteKeys deletes the test keys with this name prefix (and only those) of
-// the batches that match.
+// the batches that match. It goes on after an error.
 func (c *Client) deleteKeys(ctx context.Context, prefix string, match func(batch string) bool) (int, error) {
 	keys, err := c.listKeys(ctx)
 	if err != nil {
 		return 0, err
 	}
 	deleted := 0
+	var errs []error
 	for _, k := range keys {
 		rest, ours := strings.CutPrefix(strings.ToLower(k.Name), prefix)
 		batch, _, named := strings.Cut(rest, "-")
@@ -232,9 +245,22 @@ func (c *Client) deleteKeys(ctx context.Context, prefix string, match func(batch
 			continue
 		}
 		if err := c.deleteKey(ctx, k.ID); err != nil {
-			return deleted, err
+			errs = append(errs, err)
+			continue
 		}
 		deleted++
 	}
-	return deleted, nil
+	return deleted, errors.Join(errs...)
+}
+
+// Clean deletes what an interrupted run left behind: the temporary zones and
+// keys of a check and, after a failed or cancelled Create (unusedBatches),
+// all keys except those of keepBatch.
+func Clean(ctx context.Context, c *Client, unusedBatches bool, keepBatch string) error {
+	err := c.cleanUp(ctx)
+	if unusedBatches {
+		_, keysErr := c.deleteKeys(ctx, namePrefix, func(batch string) bool { return batch != keepBatch })
+		err = errors.Join(err, keysErr)
+	}
+	return err
 }

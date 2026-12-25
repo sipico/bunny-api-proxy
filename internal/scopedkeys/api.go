@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ type Client struct {
 	Pause      time.Duration // wait between polls and retries; 0 = 2 seconds
 }
 
-const maxAttempts = 4
+const maxAttempts = 6
 
 var defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
@@ -34,6 +35,12 @@ func (a answer) ok() bool { return a.Status >= 200 && a.Status < 300 }
 // refused reports whether bunny.net refused the key, not the request.
 func (a answer) refused() bool {
 	return a.Status == http.StatusUnauthorized || a.Status == http.StatusForbidden
+}
+
+// temporary reports whether the answer says nothing about the request itself.
+// 409: "being modified by another request. Retry shortly."
+func (a answer) temporary() bool {
+	return a.Status == http.StatusConflict || a.Status == http.StatusTooManyRequests || a.Status >= http.StatusInternalServerError
 }
 
 func (a answer) errorKey() string {
@@ -55,14 +62,21 @@ func (c *Client) pause(ctx context.Context, times int) error {
 	}
 }
 
-// do sends a request with the given key. Requests that did not get a real
-// answer (connection error, 429, 502-504) are repeated when retry is set.
-func (c *Client) do(ctx context.Context, key, method, path, body string, retry bool) (answer, error) {
+// do sends a request with the given key, and repeats it when there is no
+// answer or a temporary one. After the last attempt a temporary answer is an
+// error. When repeat is false, only 429 is repeated: any other answer leaves
+// open whether the request was carried out.
+func (c *Client) do(ctx context.Context, key, method, path, body string, repeat bool) (answer, error) {
 	for attempt := 1; ; attempt++ {
 		a, err := c.once(ctx, key, method, path, body)
-		temporary := err != nil || a.Status == http.StatusTooManyRequests ||
-			a.Status >= http.StatusBadGateway && a.Status <= http.StatusGatewayTimeout
-		if !temporary || !retry || attempt == maxAttempts {
+		if err == nil && !a.temporary() {
+			return a, nil
+		}
+		again := repeat || err == nil && a.Status == http.StatusTooManyRequests
+		if !again || attempt == maxAttempts {
+			if err == nil {
+				err = &apiError{Method: method, Path: path, Status: a.Status, Key: a.errorKey(), Body: excerpt(a.Body)}
+			}
 			return a, err
 		}
 		if err := c.pause(ctx, attempt); err != nil {
@@ -108,7 +122,10 @@ func (c *Client) account(ctx context.Context, method, path string, body, into an
 	// A repeated POST could make something twice.
 	a, err := c.do(ctx, c.AccountKey, method, path, payload, method != http.MethodPost)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, err)
+		return err
+	}
+	if method == http.MethodDelete && a.Status == http.StatusNotFound {
+		return nil // gone already, for example by an attempt whose answer got lost
 	}
 	if !a.ok() {
 		return &apiError{Method: method, Path: path, Status: a.Status, Key: a.errorKey(), Body: excerpt(a.Body)}
@@ -166,21 +183,19 @@ func (c *Client) createZone(ctx context.Context, domain string) (zone, error) {
 }
 
 // deleteCheckZones deletes the zones of this check and of earlier ones that
-// were interrupted, and no others.
+// were interrupted, and no others. It goes on after an error.
 func (c *Client) deleteCheckZones(ctx context.Context) error {
 	var list struct{ Items []zone }
 	if err := c.account(ctx, http.MethodGet, "/dnszone?perPage=1000", nil, &list); err != nil {
 		return err
 	}
+	var errs []error
 	for _, z := range list.Items {
-		if !IsCheckZone(z.Domain) {
-			continue
-		}
-		if err := c.account(ctx, http.MethodDelete, fmt.Sprintf("/dnszone/%d", z.ID), nil, nil); err != nil {
-			return err
+		if IsCheckZone(z.Domain) {
+			errs = append(errs, c.account(ctx, http.MethodDelete, fmt.Sprintf("/dnszone/%d", z.ID), nil, nil))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 type resourceTypes map[string]struct {

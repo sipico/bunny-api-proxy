@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -75,8 +76,8 @@ var deletions = []struct {
 	call
 }{
 	{scopeA + "-D", call{method: "DELETE", path: "/dnszone/{B}", statusVaries: true}},
-	{scopeA + "-D", call{method: "DELETE", path: "/dnszone/{A}", statusVaries: true}},
-	{scopeAll + "-D", call{method: "DELETE", path: "/dnszone/{B}", statusVaries: true}},
+	{scopeA + "-D", call{method: "DELETE", path: "/dnszone/{A}"}},
+	{scopeAll + "-D", call{method: "DELETE", path: "/dnszone/{B}"}},
 }
 
 func (c call) fill(a, b zone) call {
@@ -91,8 +92,9 @@ type Report struct {
 	Keys, Requests int
 	Deleted        int
 	Refusals       []string // the different ways in which bunny.net refused a key
-	NotMade        []string // keys for one zone that bunny.net does not want to make
 	Findings       []string
+
+	otherRefusals map[string]int // refusals that differ from mockbunny's, with how often
 }
 
 // Markdown renders the report for the job summary. It contains no keys.
@@ -103,9 +105,6 @@ func (r *Report) Markdown() string {
 	b.WriteString("## How bunny.net refuses a key\n\n")
 	for _, s := range r.Refusals {
 		fmt.Fprintf(&b, "- `%s`\n", s)
-	}
-	for _, s := range r.NotMade {
-		fmt.Fprintf(&b, "- Not made: %s\n", s)
 	}
 	b.WriteString("\n## Differences\n\n")
 	if len(r.Findings) == 0 {
@@ -126,6 +125,7 @@ type outcome struct {
 // checker is one running check.
 type checker struct {
 	*Report
+	writes sync.Mutex // bunny.net answers 409 to changes of one zone at the same time
 	c      *Client
 	a, b   zone // at bunny.net
 	mock   *mockbunny.Server
@@ -139,6 +139,7 @@ type checker struct {
 // status as with the account key.
 //
 // It makes two temporary zones, and keys for one of them, and deletes them.
+// With an error there can also be a report: when only the clean-up failed.
 func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Time) (report *Report, err error) {
 	r := &Report{}
 	if left := header.Expires.Sub(now); left < renewBefore {
@@ -161,7 +162,7 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
 		if cleanupErr := c.cleanUp(cctx); cleanupErr != nil {
-			report, err = nil, errors.Join(err, fmt.Errorf("clean-up: %w", cleanupErr))
+			err = errors.Join(err, fmt.Errorf("clean-up: %w", cleanupErr))
 		}
 	}()
 
@@ -178,6 +179,11 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 	ch.mA = zone{ID: mock.AddZone(ch.a.Domain), Domain: ch.a.Domain}
 	ch.mB = zone{ID: mock.AddZone(ch.b.Domain), Domain: ch.b.Domain}
 
+	// Before making keys, which costs e-mails.
+	all, baseline, err := ch.baseline(ctx)
+	if err != nil {
+		return nil, err
+	}
 	zoneKeys, err := ch.makeZoneKeys(ctx, batch, now)
 	if err != nil {
 		return nil, err
@@ -192,17 +198,18 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 		mock.AddScopedKey(mockKey)
 	}
 
-	if err := ch.compareCalls(ctx, keys); err != nil {
-		return nil, err
-	}
+	ch.compareCalls(ctx, keys, all, baseline)
 	for _, d := range deletions {
 		i := slices.IndexFunc(keys, func(k Key) bool { return k.Name == d.key })
 		if i < 0 {
 			continue // bunny.net did not want to make this key
 		}
-		r.compare(keys[i], d.call, ch.both(ctx, keys[i], d.call), answer{})
+		r.compare(keys[i], d.call, ch.both(ctx, keys[i], d.call), answer{Status: http.StatusNoContent})
 	}
 	slices.Sort(r.Refusals)
+	for _, text := range slices.Sorted(maps.Keys(r.otherRefusals)) {
+		r.Findings = append(r.Findings, fmt.Sprintf("%d calls refused in another way. %s", r.otherRefusals[text], text))
+	}
 
 	// Keys of batches older than this file are no longer used by anyone.
 	r.Deleted, err = c.deleteKeys(ctx, namePrefix, func(b string) bool { return b < header.Batch })
@@ -215,7 +222,9 @@ func (c *Client) cleanUp(ctx context.Context) error {
 	return errors.Join(err, c.deleteCheckZones(ctx))
 }
 
-// makeZoneKeys makes the keys for zone A and waits until they work.
+// makeZoneKeys makes the keys for zone A and waits until they work. They are
+// deleted within minutes; the long expiry prevents an extra e-mail from
+// bunny.net that they are about to expire.
 func (ch *checker) makeZoneKeys(ctx context.Context, batch string, now time.Time) ([]Key, error) {
 	types, err := ch.c.resourceTypes(ctx)
 	if err != nil {
@@ -227,10 +236,10 @@ func (ch *checker) makeZoneKeys(ctx context.Context, batch string, now time.Time
 	}
 	var keys []Key
 	for _, k := range zoneVariants() {
-		created, err := ch.c.createKey(ctx, zonePrefix+batch+"-"+k.Name, now.Add(2*time.Hour), k.Permissions, dns, []string{fmt.Sprint(ch.a.ID)})
+		created, err := ch.c.createKey(ctx, zonePrefix+batch+"-"+k.Name, now.Add(keyLifetime), k.Permissions, dns, []string{fmt.Sprint(ch.a.ID)})
 		var refusal *apiError
-		if errors.As(err, &refusal) && refusal.Key == "scopedapikey.validation" {
-			ch.NotMade = append(ch.NotMade, k.Name+": "+refusal.Body)
+		if errors.As(err, &refusal) && (refusal.Key == "scopedapikey.validation" || refusal.Key == "scopedapikey.limit_reached") {
+			ch.Findings = append(ch.Findings, fmt.Sprintf("key `%s` for one zone was not made, so it is not compared: `%s`", k.Name, refusal.Body))
 			continue
 		}
 		if err != nil {
@@ -254,6 +263,10 @@ func mockKeyName(k Key) string { return "mock-" + k.Name }
 func (ch *checker) both(ctx context.Context, k Key, cl call) outcome {
 	var o outcome
 	rc, mc := cl.fill(ch.a, ch.b), cl.fill(ch.mA, ch.mB)
+	if cl.method != http.MethodGet {
+		ch.writes.Lock()
+		defer ch.writes.Unlock()
+	}
 	o.real, o.err = ch.c.do(ctx, k.Key, rc.method, rc.path, rc.body, true)
 	if o.err == nil {
 		o.mock, o.err = ch.mockC.do(ctx, mockKeyName(k), mc.method, mc.path, mc.body, false)
@@ -261,23 +274,34 @@ func (ch *checker) both(ctx context.Context, k Key, cl call) outcome {
 	return o
 }
 
-// compareCalls compares all calls for all keys, and with the account key.
-func (ch *checker) compareCalls(ctx context.Context, keys []Key) error {
-	all := calls()
-	baseline := make([]answer, len(all))
-	for i, cl := range all {
-		cl = cl.fill(ch.a, ch.b)
-		a, err := ch.c.do(ctx, ch.c.AccountKey, cl.method, cl.path, cl.body, true)
-		if err != nil {
-			return fmt.Errorf("%s with the account key: %w", cl, err)
-		}
-		if a.refused() {
-			return fmt.Errorf("%s with the account key: status %d %s", cl, a.Status, excerpt(a.Body))
-		}
-		baseline[i] = a
+// baseline sends every call with the account key. It returns the calls that
+// got a usable answer, with the answers; the others are findings.
+func (ch *checker) baseline(ctx context.Context) ([]call, []answer, error) {
+	var usable []call
+	var answers []answer
+	for _, cl := range calls() {
 		ch.Requests++
+		f := cl.fill(ch.a, ch.b)
+		a, err := ch.c.do(ctx, ch.c.AccountKey, f.method, f.path, f.body, true)
+		switch {
+		case ctx.Err() != nil:
+			return nil, nil, ctx.Err()
+		case err != nil:
+			ch.Findings = append(ch.Findings, fmt.Sprintf("`%s` has no usable answer with the account key, so it is not compared: %v", cl, err))
+		case a.refused():
+			ch.Findings = append(ch.Findings, fmt.Sprintf("`%s` is refused with the account key, so it is not compared: %d `%s`", cl, a.Status, excerpt(a.Body)))
+		default:
+			usable, answers = append(usable, cl), append(answers, a)
+		}
 	}
+	if len(usable) == 0 {
+		return nil, nil, errors.New("no call works with the account key")
+	}
+	return usable, answers, nil
+}
 
+// compareCalls compares the calls for all keys, and with the account key.
+func (ch *checker) compareCalls(ctx context.Context, keys []Key, all []call, baseline []answer) {
 	// A few keys at a time; the calls of one key one after the other.
 	outcomes := make([][]outcome, len(keys))
 	limit := make(chan struct{}, 4)
@@ -297,7 +321,6 @@ func (ch *checker) compareCalls(ctx context.Context, keys []Key) error {
 			ch.compare(k, cl, outcomes[i][j], baseline[j])
 		}
 	}
-	return nil
 }
 
 func (r *Report) compare(k Key, cl call, o outcome, baseline answer) {
@@ -319,13 +342,16 @@ func (r *Report) compare(k Key, cl call, o outcome, baseline answer) {
 	case o.err != nil:
 		add("no answer: %v", o.err)
 	case o.real.refused() != o.mock.refused():
-		word := map[bool]string{true: "refuses", false: "accepts"}
+		word := map[bool]string{true: "refuses", false: "does not refuse"}
 		add("bunny.net %s the key, mockbunny %s it. bunny.net: %d `%s`",
 			word[o.real.refused()], word[o.mock.refused()], o.real.Status, excerpt(o.real.Body))
 	case o.real.refused():
 		if o.real.Status != o.mock.Status || excerpt(o.real.Body) != excerpt(o.mock.Body) {
-			add("refused in another way. bunny.net: %d `%s`, mockbunny: %d `%s`",
-				o.real.Status, excerpt(o.real.Body), o.mock.Status, excerpt(o.mock.Body))
+			if r.otherRefusals == nil {
+				r.otherRefusals = map[string]int{}
+			}
+			r.otherRefusals[fmt.Sprintf("bunny.net: %d `%s`, mockbunny: %d `%s`",
+				o.real.Status, excerpt(o.real.Body), o.mock.Status, excerpt(o.mock.Body))]++
 		}
 	case !cl.statusVaries && o.real.Status != baseline.Status:
 		add("status %d, but %d with the account key", o.real.Status, baseline.Status)
