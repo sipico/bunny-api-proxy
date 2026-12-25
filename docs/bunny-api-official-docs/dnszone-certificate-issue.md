@@ -37,6 +37,7 @@ servers:
     description: bunny.net API Server
 security:
   - AccessKey: []
+  - bearer: []
 tags:
   - name: Stream Video Library
   - name: User
@@ -44,6 +45,7 @@ tags:
   - name: Storage Zone
   - name: Statistics
   - name: Search
+  - name: Scoped API Keys
   - name: Pull Zone
   - name: Pricing
   - name: Load Balancer
@@ -102,6 +104,7 @@ paths:
       security:
         - Scoped API Key: []
         - AccessKey: []
+        - bearer: []
 components:
   schemas:
     IssueWildcardCertificateRequestModel:
@@ -129,6 +132,11 @@ components:
       type: apiKey
       description: API Access Key authorization header
       name: AccessKey
+      in: header
+    bearer:
+      type: apiKey
+      description: Bearer token authorization header
+      name: Authorization
       in: header
     Scoped API Key:
       type: apiKey

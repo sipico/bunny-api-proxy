@@ -4,9 +4,9 @@ This directory contains the complete official markdown documentation files from 
 
 ## Quick Start
 
-**All 18 Endpoints at a Glance:**
+**All 19 Endpoints at a Glance:**
 
-"Scoped" means scoped tokens can call the endpoint, within their permissions; "Admin" means only admin tokens can. The last column is the scoped API key permission bunny.net itself requires (see [Scoped API keys at bunny.net](#scoped-api-keys-at-bunnynet)).
+"Scoped" means scoped tokens can call the endpoint, within their permissions; "Admin" means only admin tokens can; "Not proxied" means the proxy does not offer it. The last column is the scoped API key permission bunny.net itself requires (see [Scoped API keys at bunny.net](#scoped-api-keys-at-bunnynet)).
 
 | Operation | Method | Path | Proxy | bunny.net permission |
 |-----------|--------|------|-------|----------------------|
@@ -28,6 +28,7 @@ This directory contains the complete official markdown documentation files from 
 | Issue Wildcard Certificate | POST | `/dnszone/{zoneId}/certificate/issue` | Admin | `DnsZone.Update` |
 | Trigger Record Scan | POST | `/dnszone/records/scan` | Admin | `DnsZone.Update` or `.Create` |
 | Get Scan Results | GET | `/dnszone/{zoneId}/records/scan` | Admin | `DnsZone.Read` or `.Update` |
+| Resolve DNS Zone ID by domain | GET | `/dnszone/resolve` | Not proxied | `DnsZone.Read` or `.Update` |
 
 ## Purpose
 
@@ -48,6 +49,7 @@ These files serve as the official reference for implementing API calls to bunny.
 
 - **[dnszone-list.md](dnszone-list.md)** - List all DNS zones (GET `/dnszone`)
 - **[dnszone-get.md](dnszone-get.md)** - Get a specific DNS zone (GET `/dnszone/{id}`)
+- **[dnszone-resolve.md](dnszone-resolve.md)** - Get a zone ID by its exact domain (GET `/dnszone/resolve`)
 - **[dnszone-add.md](dnszone-add.md)** - Create a new DNS zone (POST `/dnszone`)
 - **[dnszone-update.md](dnszone-update.md)** - Update DNS zone configuration (POST `/dnszone/{id}`)
 - **[dnszone-delete.md](dnszone-delete.md)** - Delete a DNS zone (DELETE `/dnszone/{id}`)
@@ -83,7 +85,7 @@ These files serve as the official reference for implementing API calls to bunny.
 
 **Primary Source:** https://bunny.net/docs/api-reference/core/dns-zone/ (formerly docs.bunny.net)
 
-All 18 endpoint documentation files were downloaded directly from bunny.net's official API documentation at this location. Each markdown file includes:
+All 19 endpoint documentation files were downloaded directly from bunny.net's official API documentation at this location. Each markdown file includes:
 - Complete OpenAPI 3.0.0 specification embedded in YAML format
 - Request/response schemas with all properties and constraints
 - Parameter definitions with types, defaults, and validation rules
@@ -98,11 +100,11 @@ The complete official bunny.net API specification is also available in machine-r
 
 - **[openapi-v3.json](openapi-v3.json)** - Full OpenAPI 3.0.0 specification (507 KB), downloaded unchanged
   - Original source: https://core-api-public-docs.b-cdn.net/docs/v3/public.json
-  - Last updated: 2026-12-04 (adds scoped API keys: a "Scoped API Key" security scheme on every DNS endpoint, the required permission in each endpoint's description, and the `/apikey/scoped` endpoints). Before: 2026-11-05; the snapshot of 2026-01-27 referred to a schema it did not contain (`ApiErrorData`).
+  - Last updated: 2026-12-25 (adds `GET /dnszone/resolve`, and `bearer` as an extra authentication option on the DNS endpoints that lacked it). Before: 2026-12-04 (added scoped API keys: a "Scoped API Key" security scheme on every DNS endpoint, the required permission in each endpoint's description, and the `/apikey/scoped` endpoints). Before: 2026-11-05; the snapshot of 2026-01-27 referred to a schema it did not contain (`ApiErrorData`).
   - The API probe (`cmd/apiprobe`, workflow "bunny.net API probe", weekly) compares this snapshot with the live spec and checks real API responses against it. When it reports spec changes, replace this file with the new download.
 - **[known-deviations.json](known-deviations.json)** - Confirmed places where the real API differs from this spec (for example dates without a time zone), each with its evidence. The probe reports them separately instead of failing. `TestMockbunnyConformsToSpec` runs the same probe against mockbunny in normal CI, so the mock follows the spec and these deviations exactly.
 
-The per-endpoint markdown files were downloaded on 2026-12-04 from `https://bunny.net/docs/api-reference/core/dns-zone/<page>.md`. The probe does not check them; when they and the OpenAPI file disagree, the OpenAPI file is the reference.
+The per-endpoint markdown files were downloaded on 2026-12-25 from `https://bunny.net/docs/api-reference/core/dns-zone/<page>.md`, without the `agent:` header (site search instructions for AI agents, not API documentation). The probe does not check them; when they and the OpenAPI file disagree, the OpenAPI file is the reference.
 
 ## Scoped API keys at bunny.net
 
@@ -115,11 +117,11 @@ What bunny.net's keys cannot limit, and this proxy can:
 
 ## Endpoint Summary
 
-**Total Endpoints:** 18 DNS Zone API endpoints (all endpoints documented)
+**Total Endpoints:** 19 DNS Zone API endpoints (all endpoints documented)
 
 | Category | Count | Coverage |
 |----------|-------|----------|
-| Zone Management | 5 | List, Get, Add, Update, Delete |
+| Zone Management | 6 | List, Get, Resolve, Add, Update, Delete |
 | Record Management | 4 | List, Add, Update, Delete |
 | Zone Operations | 5 | Availability, Statistics, Export, Import, Scan (2 endpoints) |
 | DNSSEC Management | 2 | Enable, Disable |

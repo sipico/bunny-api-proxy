@@ -2,7 +2,7 @@
 
 This document tracks features and improvements deferred from MVP to keep scope manageable. Items here may migrate to GitHub Issues for better tracking.
 
-**Last Updated:** 2026-11-05
+**Last Updated:** 2026-12-25
 
 ---
 
@@ -20,6 +20,8 @@ _Note: These are out of MVP scope. The project focuses on DNS operations only._
 ### Additional DNS Operations
 
 _Tracked in GitHub Issues: Update DNS Record (#235), Import/Export (#238, #239). Opening zone-level operations to scoped keys depends on the permission groups design below (#246)._
+
+- [ ] **Resolve zone by domain** - bunny.net added `GET /dnszone/resolve?domain=...` in December 2026 (returns the zone ID). If proxied for scoped tokens, it must only resolve zones the token may see, with authorization matrix cases
 
 ---
 
