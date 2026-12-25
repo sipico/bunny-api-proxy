@@ -673,8 +673,9 @@ When the proxy receives an error from the bunny.net API:
 - **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
 - **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
-- **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
-- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. An error message with a status that is not an error (below 400) also becomes `502`.
+- **429 Too Many Requests** (from bunny) → Returns `429 Too Many Requests` with `bunny.net limits the number of requests. Wait before you try again.` The request was not carried out. The answer has a `Retry-After` header if bunny.net sent a valid one of at most one day: a number of seconds or an HTTP date.
+- **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message; without a message, `502 Bad Gateway`
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. A status below 400 that the endpoint should not have also becomes `502`.
 - **3xx** (from bunny) → Returns `502 Bad Gateway`. bunny.net's API does not redirect, and the proxy never follows a redirect, because its bunny.net key would go along. If you see this, check `BUNNY_API_URL`.
 - **An answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. If a list of zones is too large, ask for fewer zones at a time with `perPage`.
 - **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
@@ -688,7 +689,7 @@ When the proxy receives an error from the bunny.net API:
 }
 ```
 
-The proxy retries reads and deletes itself when bunny.net answers with 5xx: up to 3 times, after 1, 2 and 4 seconds, as far as the 30 seconds allow. It never retries after a timeout, and never retries writes (adding a record twice creates two records). Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
+The proxy retries reads and deletes itself when bunny.net answers with 5xx: up to 3 times, after 1, 2 and 4 seconds, as far as the 30 seconds allow. It never retries after a timeout, and never retries writes (adding a record twice creates two records). It does not retry after a `429` either: that would hold your request and add load. Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
 
 ---
 
@@ -765,7 +766,7 @@ For certbot, use [`examples/certbot/bunny-proxy-hook.sh`](../examples/certbot/bu
 
 ## Rate Limiting
 
-Currently, there are no built-in rate limits. Consider deploying behind a reverse proxy with rate limiting for production use.
+Currently, there are no built-in rate limits. A `429` comes from bunny.net, see [Upstream API Errors](#upstream-api-errors): wait before you try again. Listing the zones of a scoped token costs one request to bunny.net per zone; a `429` for one of them gives `429` for the whole list. Consider deploying behind a reverse proxy with rate limiting for production use.
 
 ---
 

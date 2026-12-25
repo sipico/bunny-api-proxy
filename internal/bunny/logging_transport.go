@@ -151,6 +151,8 @@ func redactSensitiveData(key string) string {
 // retries (4 attempts). When the request's deadline leaves no time for the
 // next wait, the 5xx response is returned instead.
 //
+// A 429 is not retried: that would hold the request and add load.
+//
 // Errors without a response, timeouts included, are not retried: one deadline
 // covers all attempts together, so after a timeout no time is left.
 //

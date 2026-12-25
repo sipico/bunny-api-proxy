@@ -95,6 +95,37 @@ func TestUpstreamRedirect(t *testing.T) {
 	}
 }
 
+// TestUpstreamUnexpectedStatus: a status that the endpoint does not have,
+// without an error message, gives 502 with that status and the hint.
+func TestUpstreamUnexpectedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusAccepted, ""},
+		{http.StatusNonAuthoritativeInfo, `{"Id":1,"Domain":"text of bunny.net"}`},
+		{http.StatusBadRequest, ""},
+		{http.StatusConflict, "<html>text of bunny.net"},
+	} {
+		logs := captureStdout(t)
+		synctest.Test(t, func(t *testing.T) {
+			p := newTimeoutProxy(t, "info", answerAfter(0, tc.status, tc.body))
+			for method, path := range map[string]string{http.MethodGet: "/dnszone/1", http.MethodPut: "/dnszone/1/records", http.MethodDelete: "/dnszone/1"} {
+				before := len(logs())
+				status, body, err := p.do(t, p.admin, method, path, recordBody)
+				want := fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). ", tc.status)
+				if err != nil || status != http.StatusBadGateway || !strings.Contains(body, want) ||
+					!strings.Contains(body, "may have been applied") || strings.Contains(body, "text of bunny.net") {
+					t.Errorf("%s: answer %d %s (error %v), want 502 with %q and the hint", method, status, body, err, want)
+				}
+				if log, want := logs()[before:], fmt.Sprintf(`"msg":"unexpected status from bunny.net","status":%d`, tc.status); !strings.Contains(log, want) {
+					t.Errorf("%s: log %s, want %s", method, log, want)
+				}
+			}
+		})
+	}
+}
+
 // zoneOfSize is a zone as JSON with exactly size bytes.
 func zoneOfSize(size int) string {
 	const start, end = `{"Id":1,"Records":[],"Domain":"`, `"}`

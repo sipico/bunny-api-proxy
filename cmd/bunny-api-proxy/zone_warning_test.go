@@ -130,6 +130,7 @@ func TestZoneWarnings_BunnyNotWorking(t *testing.T) {
 		{"slow answers", answerAfter(2*time.Second, http.StatusOK, `{}`), limit},
 		{"500", answerAfter(0, http.StatusInternalServerError, ``), limit},
 		{"401", answerAfter(0, http.StatusUnauthorized, ``), 0},
+		{"429", answerAfter(0, http.StatusTooManyRequests, ``), 0},
 		{"not a zone", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -75,7 +75,7 @@ func NoRedirects(client *http.Client) *http.Client {
 }
 
 // readBody reads the whole answer to req.
-//   - A 3xx gives a *RedirectError.
+//   - A 3xx gives a *RedirectError, a 429 a *RateLimitError, whatever the body.
 //   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
 //     the answer.
 //   - An answer that breaks off gives a *url.Error, the type http.Client uses
@@ -84,6 +84,9 @@ func NoRedirects(client *http.Client) *http.Client {
 func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 	if isRedirect(resp.StatusCode) {
 		return nil, &RedirectError{StatusCode: resp.StatusCode}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &RateLimitError{RetryAfter: checkedRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
@@ -863,11 +866,11 @@ func parseError(statusCode int, body []byte) error {
 			apiErr.StatusCode = statusCode
 			return &apiErr
 		}
-		// Fall back to generic error (any other 5xx is a server error)
+		// Fall back to an error with only the status
 		if statusCode >= 500 {
 			return &ServerError{StatusCode: statusCode}
 		}
-		return fmt.Errorf("bunny: request failed (status %d)", statusCode)
+		return &UnexpectedStatusError{StatusCode: statusCode}
 	}
 }
 

@@ -116,6 +116,8 @@ func writeError(w http.ResponseWriter, status int, message string) {
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	var redirect *bunny.RedirectError
 	var tooLarge *bunny.TooLargeError
+	var rateLimit *bunny.RateLimitError
+	var unexpected *bunny.UnexpectedStatusError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -125,6 +127,16 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusBadGateway, "upstream authentication failed")
 	case errors.Is(err, bunny.ErrForbidden):
 		handleRefusedKey(w, r, err)
+	case errors.As(err, &rateLimit):
+		// Not carried out, so without mayHaveBeenApplied. bunny.net's text is
+		// left out: it may be about the account of the proxy's key.
+		slog.Default().Warn("bunny.net limits the number of requests", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "retry_after", rateLimit.RetryAfter)
+		if rateLimit.RetryAfter != "" {
+			w.Header().Set("Retry-After", rateLimit.RetryAfter)
+		}
+		writeError(w, http.StatusTooManyRequests,
+			"bunny.net limits the number of requests. Wait before you try again.")
 	case isUpstreamTimeout(err):
 		// The request may have reached bunny.net and been applied: measured
 		// against the real API, PUTs whose client timed out had created
@@ -150,6 +162,10 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unexpected):
+		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
@@ -172,7 +188,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// mayHaveBeenApplied is added to every upstream failure: bunny.net may have
+// mayHaveBeenApplied is added to every upstream failure except a 429: bunny.net may have
 // applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
 

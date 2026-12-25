@@ -314,6 +314,8 @@ func TestZoneList_FailedZone(t *testing.T) {
 			http.StatusBadGateway, "upstream authentication failed", 0},
 		{"503", answer(http.StatusServiceUnavailable, ""), true,
 			http.StatusBadGateway, "HTTP 503", 7 * time.Second}, // after 3 retries
+		{"429", answer(http.StatusTooManyRequests, ""), true,
+			http.StatusTooManyRequests, rateLimitAnswer, 0},
 		{"not a zone", answer(http.StatusOK, "<html>"), true,
 			http.StatusInternalServerError, "internal server error", 0},
 	} {

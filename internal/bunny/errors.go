@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // APIError represents a structured error from the bunny.net API.
@@ -58,6 +60,48 @@ type TooLargeError struct {
 // Error implements the error interface for TooLargeError.
 func (e *TooLargeError) Error() string {
 	return fmt.Sprintf("bunny: answer larger than %d bytes (status %d)", MaxResponseSize, e.StatusCode)
+}
+
+// RateLimitError is a 429 answer: bunny.net did not carry out the request,
+// because there were too many.
+type RateLimitError struct {
+	RetryAfter string // a valid Retry-After value, or empty
+}
+
+// Error implements the error interface for RateLimitError.
+func (e *RateLimitError) Error() string {
+	return "bunny: too many requests (status 429)"
+}
+
+// maxRetryAfter is the longest wait that checkedRetryAfter believes.
+const maxRetryAfter = 24 * time.Hour
+
+// checkedRetryAfter returns the value of a Retry-After header, written anew
+// from what was read: a number of seconds or an HTTP date. It returns an empty
+// text for anything else, and for more than maxRetryAfter.
+func checkedRetryAfter(value string) string {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil { // digits only
+		if seconds > uint64(maxRetryAfter/time.Second) {
+			return ""
+		}
+		return strconv.FormatUint(seconds, 10)
+	}
+	date, err := http.ParseTime(value)
+	if err != nil || time.Until(date) > maxRetryAfter {
+		return ""
+	}
+	return date.UTC().Format(http.TimeFormat)
+}
+
+// UnexpectedStatusError is an answer without an error message whose status
+// the Client does not expect. A 5xx is a *ServerError.
+type UnexpectedStatusError struct {
+	StatusCode int
+}
+
+// Error implements the error interface for UnexpectedStatusError.
+func (e *UnexpectedStatusError) Error() string {
+	return fmt.Sprintf("bunny: request failed (status %d)", e.StatusCode)
 }
 
 // Sentinel errors for common API error cases.

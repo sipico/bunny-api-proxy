@@ -108,6 +108,13 @@ func (p *timeoutProxy) createToken(t *testing.T, key, body string) string {
 
 func (p *timeoutProxy) do(t *testing.T, key, method, path, body string) (int, string, error) {
 	t.Helper()
+	status, _, answer, err := p.doWithHeader(t, key, method, path, body)
+	return status, answer, err
+}
+
+// doWithHeader is do that also returns the headers of the answer.
+func (p *timeoutProxy) doWithHeader(t *testing.T, key, method, path, body string) (int, http.Header, string, error) {
+	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, "http://proxy.example"+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -116,11 +123,11 @@ func (p *timeoutProxy) do(t *testing.T, key, method, path, body string) (int, st
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(answer), err
+	return resp.StatusCode, resp.Header, string(answer), err
 }
 
 // answerAfter answers every request with status and body after d.
