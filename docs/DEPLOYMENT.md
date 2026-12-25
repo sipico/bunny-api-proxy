@@ -90,17 +90,26 @@ docker run -d \
 
 ### Verify where a download came from
 
-Images and binaries published after release 2026.11.1 have a signed attestation: proof that this repository's workflow built them, and from which commit. Older ones do not. Check it with the [GitHub CLI](https://cli.github.com/) (`gh`, logged in):
+Images and binaries have a signed attestation: proof that a workflow on this repository's `main` branch built them, and from which commit. **Release 2026.11.1 and older, and images built before attestations were added, have none:** for those the commands below fail with `HTTP 404`.
+
+You need the [GitHub CLI](https://cli.github.com/) (`gh`, logged in).
+
+**Image.** Check the exact image you pulled, by its digest. A tag such as `latest` can move to another image in the meantime.
 
 ```bash
-# Image: a version, or latest
-gh attestation verify oci://ghcr.io/sipico/bunny-api-proxy:latest --repo sipico/bunny-api-proxy
-
-# Downloaded release binary
-gh attestation verify "bunny-api-proxy-$VERSION-linux-$ARCH" --repo sipico/bunny-api-proxy
+docker pull ghcr.io/sipico/bunny-api-proxy:latest
+IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/sipico/bunny-api-proxy:latest)
+gh attestation verify "oci://$IMAGE" --repo sipico/bunny-api-proxy --source-ref refs/heads/main
+echo "$IMAGE"   # run this one: ghcr.io/sipico/bunny-api-proxy@sha256:...
 ```
 
-The command fails when the attestation is missing or does not match. Do not use that image or binary.
+**Downloaded release binary.** `VERSION` and `ARCH` as in [the download](#pattern-2-systemd-service-bare-metal):
+
+```bash
+gh attestation verify "bunny-api-proxy-$VERSION-linux-$ARCH" --repo sipico/bunny-api-proxy --source-ref refs/heads/main
+```
+
+If the command fails for a newer version, do not use that image or binary.
 
 ### Verify Deployment
 
@@ -613,7 +622,7 @@ sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
 sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 ```
 
-`SHA256SUMS` only shows that the download is complete. To check where it came from, see [Verify where a download came from](#verify-where-a-download-came-from).
+`SHA256SUMS` only shows that the download is complete. To check where a release after 2026.11.1 came from, see [Verify where a download came from](#verify-where-a-download-came-from).
 
 **Or build from source:**
 ```bash

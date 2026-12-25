@@ -239,9 +239,7 @@ jobs:
           file: .claude/docker/Dockerfile.prebuilt
           platforms: linux/amd64,linux/arm64
           push: ${{ !inputs.dry_run }}
-          tags: |
-            ghcr.io/sipico/bunny-api-proxy:${{ needs.calculate-version.outputs.version }}
-            ghcr.io/sipico/bunny-api-proxy:latest
+          tags: ghcr.io/sipico/bunny-api-proxy:${{ needs.calculate-version.outputs.version }}
 
       - name: Attest the image
         # Signed proof of the commit and workflow that built it. Check it with
@@ -251,6 +249,21 @@ jobs:
         with:
           subject-name: ghcr.io/sipico/bunny-api-proxy
           subject-digest: ${{ steps.build.outputs.digest }}
+
+      - name: Move latest to the attested image
+        # Last, so that a failure above leaves latest on the previous image.
+        if: ${{ !inputs.dry_run }}
+        env:
+          IMAGE: ghcr.io/sipico/bunny-api-proxy
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          got=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::error::latest is $got, not the attested $DIGEST"
+            exit 1
+          fi
 
       - name: Check the image can be pulled without a login (amd64 + arm64)
         # External users pull anonymously; CI's own login would hide a
@@ -334,11 +347,23 @@ jobs:
 
       - name: Create git tag
         if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ needs.calculate-version.outputs.version }}
         run: |
+          set -euo pipefail
+          # "Re-run failed jobs" after a failure below: the tag is there already
+          if tagged=$(git rev-parse --quiet --verify "refs/tags/$VERSION^{commit}"); then
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::tag $VERSION exists, on another commit ($tagged)"
+              exit 1
+            fi
+            echo "tag $VERSION exists already, on this commit"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ needs.calculate-version.outputs.version }}" -m "Release ${{ needs.calculate-version.outputs.version }}"
-          git push origin "${{ needs.calculate-version.outputs.version }}"
+          git tag -a "$VERSION" -m "Release $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
 
       - name: Check for custom changelog
         id: check_changelog

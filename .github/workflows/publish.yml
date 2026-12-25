@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# One at a time, so that latest ends on the newest commit
+concurrency:
+  group: publish-latest
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build Binary
@@ -96,9 +101,7 @@ jobs:
           file: .claude/docker/Dockerfile.prebuilt
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/sipico/bunny-api-proxy:latest
-            ghcr.io/sipico/bunny-api-proxy:main-${{ steps.git.outputs.sha_short }}
+          tags: ghcr.io/sipico/bunny-api-proxy:main-${{ steps.git.outputs.sha_short }}
 
       - name: Attest the image
         # Signed proof of the commit and workflow that built it. Check it with
@@ -107,6 +110,20 @@ jobs:
         with:
           subject-name: ghcr.io/sipico/bunny-api-proxy
           subject-digest: ${{ steps.build.outputs.digest }}
+
+      - name: Move latest to the attested image
+        # Last, so that a failure above leaves latest on the previous image.
+        env:
+          IMAGE: ghcr.io/sipico/bunny-api-proxy
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          got=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::error::latest is $got, not the attested $DIGEST"
+            exit 1
+          fi
 
       - name: Check the image can be pulled without a login (amd64 + arm64)
         # External users pull anonymously; CI's own login would hide a
