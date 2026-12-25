@@ -389,12 +389,8 @@ func TestIntegration_ImportRecords_AdminOnly(t *testing.T) {
 	}
 
 	// Verify response
-	var result bunny.ImportRecordsResponse
-	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if result.Created != 2 {
-		t.Errorf("expected 2 created records, got %d", result.Created)
+	if got, want := strings.TrimSpace(w.Body.String()), `{"RecordsSuccessful":2,"RecordsFailed":0,"RecordsSkipped":0}`; got != want {
+		t.Errorf("import answer = %s, want %s", got, want)
 	}
 
 	// Test 2: Non-admin token should fail with 403

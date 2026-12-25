@@ -274,8 +274,8 @@ func TestE2E_CheckAvailability_EmptyName(t *testing.T) {
 
 // TestE2E_ImportRecords_Success verifies importing records in BIND zone file format.
 // Uses the same BIND format validated in the explore workflow.
-// Note: The real bunny.net API may return TotalRecordsParsed=0 for test zones with
-// short-lived domains, since the import parser validates domain ownership.
+// The answer must hold bunny.net's three counts (a missing one fails), and the
+// records must then be in the zone.
 func TestE2E_ImportRecords_Success(t *testing.T) {
 	env := testenv.Setup(t)
 	zones := env.CreateTestZones(t, 1)
@@ -292,18 +292,24 @@ func TestE2E_ImportRecords_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var result struct {
-		TotalRecordsParsed int `json:"TotalRecordsParsed"`
-		Created            int `json:"Created"`
-		Failed             int `json:"Failed"`
-		Skipped            int `json:"Skipped"`
-	}
-	err := json.NewDecoder(resp.Body).Decode(&result)
+	answer, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	// Mock parses and creates records; real API may return 0 for freshly created test zones.
-	// Just verify the response structure is valid and no server errors occurred.
-	assert.GreaterOrEqual(t, result.TotalRecordsParsed, 0, "TotalRecordsParsed should be non-negative")
-	assert.GreaterOrEqual(t, result.Created, 0, "Created should be non-negative")
+	assert.JSONEq(t, `{"RecordsSuccessful":2,"RecordsFailed":0,"RecordsSkipped":0}`, string(answer))
+
+	// Only type and value are checked: how the real API stores the name of a
+	// record at the zone's own name, and the quotes of a TXT value, is not measured.
+	page := getRecordPage(t, env.AdminToken, zone.ID, "")
+	var foundA, foundTXT bool
+	for _, record := range page.Items {
+		switch record.Type {
+		case 0: // A
+			foundA = foundA || record.Value == "1.2.3.4"
+		case 3: // TXT
+			foundTXT = foundTXT || strings.Contains(record.Value, "hello world")
+		}
+	}
+	assert.True(t, foundA, "imported A record not in the zone: %+v", page.Items)
+	assert.True(t, foundTXT, "imported TXT record not in the zone: %+v", page.Items)
 }
 
 // TestE2E_ImportRecords_ZoneNotFound verifies importing to non-existent zone returns 404.

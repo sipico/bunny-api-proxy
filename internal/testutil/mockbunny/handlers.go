@@ -678,16 +678,17 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 	// Update zone modification time
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
+	// The real API's field names (DnsZoneImportResultModel). Not measured: what
+	// it counts as failed or as skipped. The mock counts an unreadable line as
+	// failed and never skips one.
 	writeJSON(w, http.StatusOK, struct {
-		TotalRecordsParsed int `json:"TotalRecordsParsed"`
-		Created            int `json:"Created"`
-		Failed             int `json:"Failed"`
-		Skipped            int `json:"Skipped"`
+		RecordsSuccessful int `json:"RecordsSuccessful"`
+		RecordsFailed     int `json:"RecordsFailed"`
+		RecordsSkipped    int `json:"RecordsSkipped"`
 	}{
-		TotalRecordsParsed: created + failed,
-		Created:            created,
-		Failed:             failed,
-		Skipped:            0,
+		RecordsSuccessful: created,
+		RecordsFailed:     failed,
+		RecordsSkipped:    0,
 	})
 }
 

@@ -18,9 +18,10 @@ type recordPage struct {
 	TotalItems   int  `json:"TotalItems"`
 	HasMoreItems bool `json:"HasMoreItems"`
 	Items        []struct {
-		ID   int64  `json:"Id"`
-		Type int    `json:"Type"`
-		Name string `json:"Name"`
+		ID    int64  `json:"Id"`
+		Type  int    `json:"Type"`
+		Name  string `json:"Name"`
+		Value string `json:"Value"`
 	} `json:"Items"`
 }
 
