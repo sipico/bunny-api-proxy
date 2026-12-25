@@ -29,6 +29,8 @@ This directory contains the complete official markdown documentation files from 
 | Trigger Record Scan | POST | `/dnszone/records/scan` | Admin | `DnsZone.Update` or `.Create` |
 | Get Scan Results | GET | `/dnszone/{zoneId}/records/scan` | Admin | `DnsZone.Read` or `.Update` |
 
+Not proxied: `GET /dnszone/resolve?domain=...` (zone ID by exact domain, new in December 2026, `DnsZone.Read` or `.Update`). It is in the OpenAPI file only.
+
 ## Purpose
 
 These files serve as the official reference for implementing API calls to bunny.net's DNS Zone management endpoints. They contain:
@@ -98,7 +100,7 @@ The complete official bunny.net API specification is also available in machine-r
 
 - **[openapi-v3.json](openapi-v3.json)** - Full OpenAPI 3.0.0 specification (507 KB), downloaded unchanged
   - Original source: https://core-api-public-docs.b-cdn.net/docs/v3/public.json
-  - Last updated: 2026-12-04 (adds scoped API keys: a "Scoped API Key" security scheme on every DNS endpoint, the required permission in each endpoint's description, and the `/apikey/scoped` endpoints). Before: 2026-11-05; the snapshot of 2026-01-27 referred to a schema it did not contain (`ApiErrorData`).
+  - Last updated: 2026-12-25 (adds `GET /dnszone/resolve`, and `bearer` as an extra authentication option on the DNS endpoints that lacked it). Before: 2026-12-04 (added scoped API keys: a "Scoped API Key" security scheme on every DNS endpoint, the required permission in each endpoint's description, and the `/apikey/scoped` endpoints). Before: 2026-11-05; the snapshot of 2026-01-27 referred to a schema it did not contain (`ApiErrorData`).
   - The API probe (`cmd/apiprobe`, workflow "bunny.net API probe", weekly) compares this snapshot with the live spec and checks real API responses against it. When it reports spec changes, replace this file with the new download.
 - **[known-deviations.json](known-deviations.json)** - Confirmed places where the real API differs from this spec (for example dates without a time zone), each with its evidence. The probe reports them separately instead of failing. `TestMockbunnyConformsToSpec` runs the same probe against mockbunny in normal CI, so the mock follows the spec and these deviations exactly.
 
