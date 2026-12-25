@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,15 +21,23 @@ type Client struct {
 	AccountKey string
 	HTTP       *http.Client  // nil = a client with a timeout
 	Pause      time.Duration // wait between polls and retries; 0 = 2 seconds
+
+	// writes, when set, lets one change through at a time: bunny.net answers
+	// 409 to changes of one zone at the same time.
+	writes *sync.Mutex
 }
 
-const maxAttempts = 6
+const (
+	maxAttempts   = 6
+	maxRetryAfter = time.Minute
+)
 
 var defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type answer struct {
-	Status int
-	Body   []byte
+	Status     int
+	Body       []byte
+	retryAfter time.Duration
 }
 
 func (a answer) ok() bool { return a.Status >= 200 && a.Status < 300 }
@@ -54,10 +64,14 @@ func (c *Client) pause(ctx context.Context, times int) error {
 	if d == 0 {
 		d = 2 * time.Second
 	}
+	return sleep(ctx, d*time.Duration(times))
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(d * time.Duration(times)):
+	case <-time.After(d):
 		return nil
 	}
 }
@@ -82,6 +96,9 @@ func (c *Client) do(ctx context.Context, key, method, path, body string, repeat 
 		if err := c.pause(ctx, attempt); err != nil {
 			return a, err
 		}
+		if err := sleep(ctx, min(a.retryAfter, maxRetryAfter)); err != nil {
+			return a, err
+		}
 	}
 }
 
@@ -95,6 +112,10 @@ func (c *Client) once(ctx context.Context, key, method, path, body string) (answ
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.writes != nil && method != http.MethodGet {
+		c.writes.Lock()
+		defer c.writes.Unlock()
+	}
 	client := c.HTTP
 	if client == nil {
 		client = defaultHTTPClient
@@ -105,7 +126,8 @@ func (c *Client) once(ctx context.Context, key, method, path, body string) (answ
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return answer{Status: resp.StatusCode, Body: b}, err
+	seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After")) //nolint:errcheck // absent or a date: 0
+	return answer{Status: resp.StatusCode, Body: b, retryAfter: time.Duration(seconds) * time.Second}, err
 }
 
 // account sends a request with the account key and decodes the answer.

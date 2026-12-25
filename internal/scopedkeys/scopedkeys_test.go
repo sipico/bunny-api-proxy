@@ -3,8 +3,10 @@ package scopedkeys
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,7 +234,7 @@ func TestCheck_FindsDifferences(t *testing.T) {
 				return true
 			}
 			return false
-		}, "refused in another way", 1},
+		}, "refused in another way, 1 times. bunny.net: 401 ``, mockbunny: 403", 1},
 		"other status": {func(w http.ResponseWriter, r *http.Request) bool {
 			if export(r) {
 				w.WriteHeader(http.StatusTeapot)
@@ -378,8 +381,8 @@ func TestCheck_CannotRun(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		return true
 	})
-	if err := run(); err == nil {
-		t.Error("no error though the account key can do nothing")
+	if err := run(); err == nil || !strings.Contains(err.Error(), "no call works with the account key") {
+		t.Errorf("the account key can do nothing: %v", err)
 	}
 	front(t, mock, c, func(_ http.ResponseWriter, r *http.Request) bool {
 		return r.URL.Path == "/dnszone/2000000000" // 200
@@ -617,11 +620,101 @@ func TestCheck_CleanUpFails(t *testing.T) {
 
 	// Later: Clean removes it, and the keys of a cancelled Create on request.
 	create(t, &direct, now.Add(time.Hour), h.Batch)
-	if err := Clean(context.Background(), &direct, false, h.Batch); err != nil || len(keyNames(t, &direct)) != 64 {
+	if err := CleanCheck(context.Background(), &direct); err != nil || len(keyNames(t, &direct)) != 64 {
 		t.Errorf("clean: %v, %d keys, want both batches", err, len(keyNames(t, &direct)))
 	}
-	if err := Clean(context.Background(), &direct, true, h.Batch); err != nil || len(keyNames(t, &direct)) != 32 {
+	if err := CleanCreate(context.Background(), &direct, h.Batch); err != nil || len(keyNames(t, &direct)) != 32 {
 		t.Errorf("clean -unused-keys: %v, %d keys, want the 32 in the file", err, len(keyNames(t, &direct)))
+	}
+}
+
+// TestCheck_RealRequests looks at what the check sends to bunny.net.
+func TestCheck_RealRequests(t *testing.T) {
+	mock, c := newMock(t)
+	_, _, h, set := create(t, c, now, "")
+	set.Keys = set.Keys[:8]
+	var writes, zoneKeys, deletedA atomic.Int32
+	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet {
+			return false
+		}
+		if n := writes.Add(1); n > 1 {
+			t.Errorf("%d changes at the same time", n)
+		}
+		defer writes.Add(-1)
+		time.Sleep(100 * time.Microsecond)
+		if r.Method == http.MethodPost && r.URL.Path == "/apikey/scoped" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req struct{ Expiry time.Time }
+			// Shorter, and bunny.net may mail that the key is about to expire.
+			if json.Unmarshal(body, &req) != nil || req.Expiry.Before(now.Add(90*24*time.Hour)) {
+				t.Errorf("key for one zone: %s", body)
+			}
+			zoneKeys.Add(1)
+		}
+		if r.Method == http.MethodDelete && r.Header.Get("AccessKey") == testAccountKey && strings.Count(r.URL.Path, "/") == 3 {
+			// Deleted, but the answer says it was gone already.
+			mock.Handler().ServeHTTP(httptest.NewRecorder(), r)
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		// The key for deleting zone A: deletions[1] is its first permitted DELETE.
+		if r.Method == http.MethodDelete && r.Header.Get("AccessKey") != testAccountKey && strings.Count(r.URL.Path, "/") == 2 {
+			rec := httptest.NewRecorder()
+			mock.Handler().ServeHTTP(rec, r)
+			if rec.Code == http.StatusNoContent && deletedA.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return true
+		}
+		return false
+	})
+	r, err := Check(context.Background(), c, h, set, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zoneKeys.Load() != 5 {
+		t.Errorf("%d keys made, want 5 (one e-mail each)", zoneKeys.Load())
+	}
+	if len(r.Findings) != 1 || !strings.Contains(r.Findings[0], "key `a-D`, `DELETE /dnszone/{A}`: status 400") {
+		t.Errorf("findings: %q, want only the failed deletion of zone A", r.Findings)
+	}
+}
+
+// TestCheck_GivesUpOnACall: a call that keeps failing does not use up the time
+// for the rest.
+func TestCheck_GivesUpOnACall(t *testing.T) {
+	mock, c := newMock(t)
+	_, _, h, set := create(t, c, now, "")
+	var tried atomic.Int32
+	front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("AccessKey") == testAccountKey || !strings.HasSuffix(r.URL.Path, "/statistics") {
+			return false
+		}
+		tried.Add(1)
+		w.WriteHeader(http.StatusConflict)
+		return true
+	})
+	r, err := Check(context.Background(), c, h, set, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two zones; three keys, and at most three more that were already busy.
+	if n := tried.Load(); n > 2*6*maxAttempts {
+		t.Errorf("%d attempts", n)
+	}
+	skipped := 0
+	for _, f := range r.Findings {
+		if strings.Contains(f, "skipped for the other keys") {
+			skipped++
+		}
+	}
+	if skipped != 2 {
+		t.Errorf("findings: %q", r.Findings)
 	}
 }
 

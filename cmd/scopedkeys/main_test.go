@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/scopedkeys"
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
@@ -67,6 +68,21 @@ func TestRun(t *testing.T) {
 	}
 	if code, _, _ = do("get"); code != 0 {
 		t.Error("clean broke the file in use")
+	}
+
+	if code, _, stderr = do("clean"); code != 0 {
+		t.Errorf("clean: exit %d %q", code, stderr)
+	}
+	expired, err := scopedkeys.Seal(account, scopedkeys.Header{Batch: "1", Expires: time.Now().Add(-time.Minute)},
+		&scopedkeys.Set{Keys: []scopedkeys.Key{{Name: scopedkeys.FullKeyName, Key: "bnyscpd_x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newFile, expired, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr = do("get", "-file", newFile); code != 2 || out != "" || !strings.Contains(stderr, "expired") {
+		t.Errorf("get an expired key: exit %d %q %q", code, out, stderr)
 	}
 
 	key = "replaced-account-key"

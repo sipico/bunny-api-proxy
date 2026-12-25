@@ -253,14 +253,12 @@ func (c *Client) deleteKeys(ctx context.Context, prefix string, match func(batch
 	return deleted, errors.Join(errs...)
 }
 
-// Clean deletes what an interrupted run left behind: the temporary zones and
-// keys of a check and, after a failed or cancelled Create (unusedBatches),
-// all keys except those of keepBatch.
-func Clean(ctx context.Context, c *Client, unusedBatches bool, keepBatch string) error {
-	err := c.cleanUp(ctx)
-	if unusedBatches {
-		_, keysErr := c.deleteKeys(ctx, namePrefix, func(batch string) bool { return batch != keepBatch })
-		err = errors.Join(err, keysErr)
-	}
+// CleanCheck deletes the temporary zones and keys of an interrupted Check.
+func CleanCheck(ctx context.Context, c *Client) error { return c.cleanUp(ctx) }
+
+// CleanCreate deletes the keys of an interrupted Create: all except those of
+// keepBatch, the batch in use. It does not touch a check that is running.
+func CleanCreate(ctx context.Context, c *Client, keepBatch string) error {
+	_, err := c.deleteKeys(ctx, namePrefix, func(batch string) bool { return batch != keepBatch })
 	return err
 }

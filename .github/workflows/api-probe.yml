@@ -107,16 +107,21 @@ jobs:
         with:
           go-version: '1.27.5'
 
+      - name: Build
+        run: go build -o "$RUNNER_TEMP/scopedkeys" ./cmd/scopedkeys
+
       - name: Check scoped keys
         timeout-minutes: 25
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        # exec: a cancelled step then stops the program itself. With "go run" it
+        # would go on while the last step already cleans up.
         run: |
           if [ ! -f .github/scoped-test-keys.json ]; then
             echo "::warning::There are no scoped test keys yet: run the workflow 'Create scoped test keys' and commit its file."
             exit 0
           fi
-          go run ./cmd/scopedkeys check -report "$RUNNER_TEMP/scoped.md"
+          exec "$RUNNER_TEMP/scopedkeys" check -report "$RUNNER_TEMP/scoped.md"
 
       - name: Job summary
         if: always()
@@ -128,4 +133,6 @@ jobs:
         if: always()
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
-        run: go run ./cmd/scopedkeys clean
+        run: |
+          sleep 5  # a request that was on its way when the run was cancelled
+          "$RUNNER_TEMP/scopedkeys" clean

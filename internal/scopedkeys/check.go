@@ -38,6 +38,14 @@ type call struct {
 
 func (c call) String() string { return c.method + " " + c.path }
 
+// label is the call as it is shown in the report.
+func (c call) label() string {
+	if c.path == "/dnszone/records/scan" { // two calls differ only in the body
+		return fmt.Sprintf("`%s` `%s`", c, c.body)
+	}
+	return fmt.Sprintf("`%s`", c)
+}
+
 func calls() []call {
 	list := make([]call, 0, 33)
 	list = append(list, []call{
@@ -94,7 +102,7 @@ type Report struct {
 	Refusals       []string // the different ways in which bunny.net refused a key
 	Findings       []string
 
-	otherRefusals map[string]int // refusals that differ from mockbunny's, with how often
+	otherRefusals map[string][]string // refusals that differ from mockbunny's: the calls
 }
 
 // Markdown renders the report for the job summary. It contains no keys.
@@ -120,18 +128,26 @@ type outcome struct {
 	real answer
 	err  error
 	mock answer
+
+	skipped bool // see giveUpAfter
 }
 
 // checker is one running check.
 type checker struct {
 	*Report
-	writes sync.Mutex // bunny.net answers 409 to changes of one zone at the same time
 	c      *Client
 	a, b   zone // at bunny.net
 	mock   *mockbunny.Server
 	mockC  *Client
 	mA, mB zone // the same zones at mockbunny
+
+	mu       sync.Mutex
+	noAnswer map[call]int // how often a call got no usable answer
 }
+
+// giveUpAfter is how often a call may get no usable answer, each time after
+// many attempts, before it is skipped for the other keys.
+const giveUpAfter = 3
 
 // Check sends every call with every key to the real API and to a mockbunny
 // with the same zones and keys, and reports the differences: whether the key
@@ -141,7 +157,10 @@ type checker struct {
 // It makes two temporary zones, and keys for one of them, and deletes them.
 // With an error there can also be a report: when only the clean-up failed.
 func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Time) (report *Report, err error) {
-	r := &Report{}
+	oneWrite := *c
+	oneWrite.writes = &sync.Mutex{}
+	c = &oneWrite
+	r := &Report{otherRefusals: map[string][]string{}}
 	if left := header.Expires.Sub(now); left < renewBefore {
 		r.Findings = append(r.Findings, fmt.Sprintf("the test keys expire on %s: run the workflow \"Create scoped test keys\" again",
 			header.Expires.Format(time.DateOnly)))
@@ -169,7 +188,7 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 	batch := now.UTC().Format("20060102150405")
 	mock := mockbunny.New()
 	defer mock.Close()
-	ch := &checker{Report: r, c: c, mock: mock, mockC: &Client{BaseURL: mock.URL()}}
+	ch := &checker{Report: r, c: c, mock: mock, mockC: &Client{BaseURL: mock.URL()}, noAnswer: map[call]int{}}
 	if ch.a, err = c.createZone(ctx, "a-"+batch+zoneSuffix); err != nil {
 		return nil, err
 	}
@@ -208,7 +227,15 @@ func Check(ctx context.Context, c *Client, header Header, set *Set, now time.Tim
 	}
 	slices.Sort(r.Refusals)
 	for _, text := range slices.Sorted(maps.Keys(r.otherRefusals)) {
-		r.Findings = append(r.Findings, fmt.Sprintf("%d calls refused in another way. %s", r.otherRefusals[text], text))
+		list := r.otherRefusals[text]
+		n := len(list)
+		slices.Sort(list)
+		r.Findings = append(r.Findings, fmt.Sprintf("refused in another way, %d times. %s. Calls: %s", n, text, strings.Join(slices.Compact(list), ", ")))
+	}
+	for cl, n := range ch.noAnswer {
+		if n >= giveUpAfter {
+			r.Findings = append(r.Findings, fmt.Sprintf("%s: skipped for the other keys, after no usable answer for %d", cl.label(), n))
+		}
 	}
 
 	// Keys of batches older than this file are no longer used by anyone.
@@ -263,12 +290,18 @@ func mockKeyName(k Key) string { return "mock-" + k.Name }
 func (ch *checker) both(ctx context.Context, k Key, cl call) outcome {
 	var o outcome
 	rc, mc := cl.fill(ch.a, ch.b), cl.fill(ch.mA, ch.mB)
-	if cl.method != http.MethodGet {
-		ch.writes.Lock()
-		defer ch.writes.Unlock()
+	ch.mu.Lock()
+	o.skipped = ch.noAnswer[cl] >= giveUpAfter
+	ch.mu.Unlock()
+	if o.skipped {
+		return o
 	}
 	o.real, o.err = ch.c.do(ctx, k.Key, rc.method, rc.path, rc.body, true)
-	if o.err == nil {
+	if o.err != nil {
+		ch.mu.Lock()
+		ch.noAnswer[cl]++
+		ch.mu.Unlock()
+	} else {
 		o.mock, o.err = ch.mockC.do(ctx, mockKeyName(k), mc.method, mc.path, mc.body, false)
 	}
 	return o
@@ -324,13 +357,12 @@ func (ch *checker) compareCalls(ctx context.Context, keys []Key, all []call, bas
 }
 
 func (r *Report) compare(k Key, cl call, o outcome, baseline answer) {
+	if o.skipped {
+		return
+	}
 	r.Requests++
 	add := func(format string, a ...any) {
-		what := fmt.Sprintf("key `%s`, `%s`", k.Name, cl)
-		if cl.path == "/dnszone/records/scan" {
-			what += " `" + cl.body + "`"
-		}
-		r.Findings = append(r.Findings, what+": "+fmt.Sprintf(format, a...))
+		r.Findings = append(r.Findings, fmt.Sprintf("key `%s`, %s: ", k.Name, cl.label())+fmt.Sprintf(format, a...))
 	}
 	if o.real.refused() {
 		s := fmt.Sprintf("%d %s", o.real.Status, excerpt(o.real.Body))
@@ -347,11 +379,9 @@ func (r *Report) compare(k Key, cl call, o outcome, baseline answer) {
 			word[o.real.refused()], word[o.mock.refused()], o.real.Status, excerpt(o.real.Body))
 	case o.real.refused():
 		if o.real.Status != o.mock.Status || excerpt(o.real.Body) != excerpt(o.mock.Body) {
-			if r.otherRefusals == nil {
-				r.otherRefusals = map[string]int{}
-			}
-			r.otherRefusals[fmt.Sprintf("bunny.net: %d `%s`, mockbunny: %d `%s`",
-				o.real.Status, excerpt(o.real.Body), o.mock.Status, excerpt(o.mock.Body))]++
+			text := fmt.Sprintf("bunny.net: %d `%s`, mockbunny: %d `%s`",
+				o.real.Status, excerpt(o.real.Body), o.mock.Status, excerpt(o.mock.Body))
+			r.otherRefusals[text] = append(r.otherRefusals[text], cl.label())
 		}
 	case !cl.statusVaries && o.real.Status != baseline.Status:
 		add("status %d, but %d with the account key", o.real.Status, baseline.Status)

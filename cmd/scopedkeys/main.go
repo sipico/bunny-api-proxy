@@ -2,7 +2,8 @@
 //
 //	scopedkeys create -out new-keys.json   make a new set of keys (one e-mail per key)
 //	scopedkeys check                       compare the real API with mockbunny for every key
-//	scopedkeys clean [-unused-keys]        delete what an interrupted run left behind
+//	scopedkeys clean                       delete what an interrupted check left behind
+//	scopedkeys clean -unused-keys          the same for create: all keys that are not in the file
 //	scopedkeys get -name all-RUCDS         print one key
 //
 // The keys are in a file that is encrypted with the account's API key, which
@@ -43,7 +44,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	baseURL := fs.String("base-url", "https://api.bunny.net", "API base URL")
 	file := fs.String("file", defaultFile, "the encrypted keys now in use")
 	out := fs.String("out", "scoped-test-keys.json", "create: where to write the new encrypted keys")
-	unused := fs.Bool("unused-keys", false, "clean: also delete all test keys that are not in -file")
+	unused := fs.Bool("unused-keys", false, "clean: delete the test keys that are not in -file, instead of what a check left")
 	name := fs.String("name", scopedkeys.FullKeyName, "get: which key")
 	report := fs.String("report", "", "also write the report to this file")
 	pause := fs.Duration("pause", 2*time.Second, "wait between polls and retries")
@@ -104,11 +105,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			return 1
 		}
 	case "clean":
+		if !*unused {
+			if err := scopedkeys.CleanCheck(ctx, client); err != nil {
+				return fail(err)
+			}
+			return 0
+		}
 		keep, err := currentBatch(account, *file)
 		if err != nil {
 			return fail(err)
 		}
-		if err := scopedkeys.Clean(ctx, client, *unused, keep); err != nil {
+		if err := scopedkeys.CleanCreate(ctx, client, keep); err != nil {
 			return fail(err)
 		}
 	case "get":
