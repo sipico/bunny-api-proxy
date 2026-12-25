@@ -611,10 +611,10 @@ func TestE2E_GetScanResult_ZoneNotFound(t *testing.T) {
 // Certificate Issuance (Admin-only)
 // =============================================================================
 
-// TestE2E_IssueCertificate_Success verifies issuing a certificate through the proxy.
-// Note: The real API may return 4xx for newly created zones (no valid DNS setup).
-// Both mock and real API should not return 500 (internal server error).
-func TestE2E_IssueCertificate_Success(t *testing.T) {
+// TestE2E_IssueCertificate_NotDelegated verifies that bunny.net's refusal
+// reaches the client: the domains of the test zones are not delegated to
+// bunny.net, so it issues no certificate for them.
+func TestE2E_IssueCertificate_NotDelegated(t *testing.T) {
 	env := testenv.Setup(t)
 	zones := env.CreateTestZones(t, 1)
 	zone := zones[0]
@@ -623,10 +623,12 @@ func TestE2E_IssueCertificate_Success(t *testing.T) {
 	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/certificate/issue", zone.ID), env.AdminToken, body)
 	defer resp.Body.Close()
 
-	// Mock returns 200, real API may return 4xx for zones without proper DNS setup.
-	// Key assertion: should not be a 500 server error.
-	require.Less(t, resp.StatusCode, 500,
-		"certificate issuance should not cause a server error (got %d)", resp.StatusCode)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	var result struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	require.Equal(t, "DNS Zone not pointing at Bunny Nameservers - "+zone.Domain, result.Error)
 }
 
 // TestE2E_IssueCertificate_ZoneNotFound verifies issuing cert for non-existent zone returns 404.

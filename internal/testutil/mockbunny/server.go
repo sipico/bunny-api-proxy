@@ -100,6 +100,7 @@ func New() *Server {
 	r.Route("/admin", func(r chi.Router) {
 		r.Post("/zones", server.handleAdminCreateZone)
 		r.Post("/zones/{zoneId}/records", server.handleAdminCreateRecord)
+		r.Post("/zones/{zoneId}/delegated", server.handleAdminSetDelegated)
 		r.Delete("/reset", server.handleAdminReset)
 		r.Get("/state", server.handleAdminState)
 	})
@@ -146,7 +147,8 @@ func (s *Server) AddZone(domain string) int64 {
 }
 
 // AddZoneWithRecords adds a zone with the given pre-populated records.
-// Returns the zone ID. This method is thread-safe.
+// Returns the zone ID. The records get their IDs in the given order, also in
+// the caller's slice. This method is thread-safe.
 func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 	id := s.AddZone(domain)
 
@@ -164,10 +166,40 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		// AutoSslIssuance always defaults to true in real API
 		records[i].AutoSslIssuance = true
 	}
-	zone.Records = records
+	zone.insertRecords(records...)
+	for i := range zone.Records {
+		zone.Records[i].Name = recordName(zone.Records[i].Name)
+	}
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
 	return id
+}
+
+// SetDelegated says whether the zone's domain is delegated to bunny.net's
+// nameservers. Only then a certificate can be issued. New zones are not
+// delegated. It reports whether the zone exists. This method is thread-safe.
+func (s *Server) SetDelegated(id int64, delegated bool) bool {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+
+	zone, ok := s.state.zones[id]
+	if ok {
+		zone.delegated = delegated
+	}
+	return ok
+}
+
+// SetStatistics sets the statistics of a zone, which has no queries otherwise.
+// It reports whether the zone exists. This method is thread-safe.
+func (s *Server) SetStatistics(id int64, statistics ZoneStatistics) bool {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+
+	zone, ok := s.state.zones[id]
+	if ok {
+		zone.statistics = statistics
+	}
+	return ok
 }
 
 // GetZone returns a copy of a zone by ID, or nil if not found.
@@ -268,7 +300,7 @@ func (s *Server) newRecord(req addRecordRequestInput) Record {
 	return Record{
 		ID:                    s.state.nextRecordID,
 		Type:                  req.Type,
-		Name:                  req.Name,
+		Name:                  recordName(req.Name),
 		Value:                 req.Value,
 		TTL:                   req.TTL,
 		Priority:              req.Priority,

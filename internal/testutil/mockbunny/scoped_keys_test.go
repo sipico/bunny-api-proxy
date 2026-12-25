@@ -65,6 +65,7 @@ func newScopedEnv(t *testing.T) *scopedEnv {
 	recs = []Record{{Type: 3, Name: "txt", Value: "v", TTL: 300}}
 	e.other = s.AddZoneWithRecords("two.example", recs)
 	e.oRec = recs[0].ID
+	s.SetDelegated(e.zone, true) // or bunny.net refuses a certificate for it
 	return e
 }
 
