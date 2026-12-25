@@ -148,14 +148,23 @@ func (s *SQLiteStorage) ListTokens(ctx context.Context) ([]*Token, error) {
 	return tokens, nil
 }
 
-// DeleteToken deletes a token by ID.
+// DeleteToken deletes a token and its permissions in one transaction.
 // Returns ErrNotFound if the token doesn't exist.
-// Cascades to permissions via foreign key constraint.
+//
+// The permissions are deleted explicitly, not only by the foreign key's
+// ON DELETE CASCADE: SQLite ignores that when a connection has foreign keys
+// switched off.
 func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
-	result, err := s.db.ExecContext(ctx,
-		"DELETE FROM tokens WHERE id = ?",
-		id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to delete token: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no effect after a commit
 
+	if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE token_id = ?", id); err != nil {
+		return fmt.Errorf("failed to delete permissions of token: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, "DELETE FROM tokens WHERE id = ?", id)
 	if err != nil {
 		return fmt.Errorf("failed to delete token: %w", err)
 	}
@@ -170,6 +179,9 @@ func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to delete token: %w", err)
+	}
 	return nil
 }
 

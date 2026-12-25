@@ -19,9 +19,9 @@ type SQLiteStorage struct {
 // existing file database is migrated, a backup is written next to it as
 // <dbPath>.v<old version>-backup-<UTC timestamp>.
 func New(dbPath string) (*SQLiteStorage, error) {
-	// Open database connection
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil { // coverage-ignore: sql.Open only fails for unknown driver names
+	// Every connection gets its settings on open (see connector.go)
+	db, err := openDB(dbPath)
+	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
@@ -30,39 +30,17 @@ func New(dbPath string) (*SQLiteStorage, error) {
 	// migration so every statement below runs on the same connection.
 	db.SetMaxOpenConns(1)
 
-	// Set busy timeout to wait for locks instead of failing immediately (5 seconds).
-	// Set before the migration so a second process starting at the same time
-	// waits for the first one's migration instead of failing.
-	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil { // coverage-ignore: pragma fails only on corrupted DB
-		_ = db.Close() //nolint:errcheck
-		return nil, fmt.Errorf("failed to set busy timeout: %w", err)
-	}
-
 	// Migrate the schema (one transaction, backup first for file databases)
 	if _, err := migrateDB(context.Background(), db, migrations, backupBaseFor(dbPath)); err != nil {
 		_ = db.Close() //nolint:errcheck
 		return nil, fmt.Errorf("failed to initialize schema: %w", err)
 	}
 
-	// Enable WAL mode for better concurrent access support
+	// Enable WAL mode for better concurrent access support. The mode is stored
+	// in the database file, so new connections keep it.
 	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil { // coverage-ignore: pragma fails only on corrupted DB
 		_ = db.Close() //nolint:errcheck
 		return nil, fmt.Errorf("failed to set WAL mode: %w", err)
-	}
-
-	// Disable memory-mapped I/O to prevent SIGBUS on Docker bind mounts
-	// and resource-constrained CI runners. modernc.org/sqlite (pure Go) uses mmap
-	// internally; under pressure, mmap'd regions can become invalid.
-	// Trade-off: minor read performance cost, eliminates SIGBUS-prone codepath.
-	if _, err := db.Exec("PRAGMA mmap_size = 0"); err != nil { // coverage-ignore: pragma fails only on corrupted DB
-		_ = db.Close() //nolint:errcheck
-		return nil, fmt.Errorf("failed to disable mmap: %w", err)
-	}
-
-	// Enable foreign key constraints
-	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil { // coverage-ignore: pragma fails only on corrupted DB
-		_ = db.Close() //nolint:errcheck
-		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
 	}
 
 	return &SQLiteStorage{
