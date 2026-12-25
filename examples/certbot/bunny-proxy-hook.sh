@@ -18,7 +18,7 @@
 #   BUNNY_PROXY_ZONE                 the zone (e.g. example.com) if it cannot
 #                                    be found from the domain
 #
-# Needs bash, curl and python3 (certbot itself runs on Python).
+# Needs bash, curl 7.55 or newer and python3 (certbot itself runs on Python).
 # certbot passes the domain in CERTBOT_DOMAIN and the challenge in
 # CERTBOT_VALIDATION; what the auth hook prints becomes CERTBOT_AUTH_OUTPUT
 # for the cleanup hook, which is how cleanup knows which record to delete.
@@ -35,11 +35,13 @@ domain="${CERTBOT_DOMAIN#\*.}"
 domain="${domain%.}"
 
 # api METHOD PATH [BODY]: prints the response body; fails on HTTP >= 400.
+# curl reads the token from a file descriptor: every local user can see the
+# arguments of a command. printf is part of bash, so it is no such command.
 api() {
   local method=$1 path=$2 body=${3:-} out status
-  local args=(-sS -X "$method" -H "AccessKey: $BUNNY_PROXY_TOKEN" -w $'\n%{http_code}')
+  local args=(-sS -X "$method" -w $'\n%{http_code}')
   [ -n "$body" ] && args+=(-H "Content-Type: application/json" --data-binary "$body")
-  out=$(curl "${args[@]}" "$base$path") || fail "cannot reach $base"
+  out=$(curl -H @<(printf 'AccessKey: %s\n' "$BUNNY_PROXY_TOKEN") "${args[@]}" "$base$path") || fail "cannot reach $base"
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   if [ "$status" -ge 400 ]; then
@@ -49,7 +51,8 @@ api() {
 }
 
 # json EXPR: evaluates a Python expression on the JSON from stdin (as d).
-json() { python3 -c "import json,sys; d=json.load(sys.stdin); v=$1; print('' if v is None else v)"; }
+# -I: Python must not load modules from the current directory.
+json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); v=$1; print('' if v is None else v)"; }
 
 # find_zone: prints "<zone id> <zone domain>" for the domain, trying the
 # domain and then each parent (www.a.example.com, a.example.com, ...).
@@ -77,7 +80,7 @@ auth)
   if [ "$domain" != "$zone" ]; then
     name="_acme-challenge.${domain%."$zone"}"
   fi
-  body=$(NAME="$name" VALUE="$CERTBOT_VALIDATION" python3 -c \
+  body=$(NAME="$name" VALUE="$CERTBOT_VALIDATION" python3 -I -c \
     'import json,os; print(json.dumps({"Type": 3, "Name": os.environ["NAME"], "Value": os.environ["VALUE"], "Ttl": 120}))')
   record_id=$(api PUT "/dnszone/$zone_id/records" "$body" | json 'd["Id"]')
   [ -n "$record_id" ] || fail "the proxy did not return a record ID"
