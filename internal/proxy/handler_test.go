@@ -352,6 +352,33 @@ func TestHandleBunnyError_Unauthorized(t *testing.T) {
 	}
 }
 
+// TestHandleBunnyError_Forbidden: bunny.net refuses the proxy's own key. The
+// client gets 502, never 403 (its own token is fine); the log says why.
+func TestHandleBunnyError_Forbidden(t *testing.T) { // not parallel: replaces the default logger
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	w := httptest.NewRecorder()
+	handleBunnyError(w, fmt.Errorf("list zones: %w", &bunny.APIError{
+		StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden", Message: "No permission."}))
+
+	if w.Code != http.StatusBadGateway {
+		t.Errorf("status %d, want 502", w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, "the proxy's bunny.net key is not allowed to do this") {
+		t.Errorf("body does not name the cause: %s", body)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatalf("want one log line, got %s", logs.String())
+	}
+	if line["level"] != "ERROR" || line["error_key"] != "scopedApiKey.forbidden" || line["error_message"] != "No permission." {
+		t.Errorf("log line %v", line)
+	}
+}
+
 // TestHandleBunnyError_GenericError tests generic error mapping
 func TestHandleBunnyError_GenericError(t *testing.T) {
 	t.Parallel()

@@ -75,8 +75,20 @@ type matrixEnv struct {
 
 func newMatrixEnv(t *testing.T) *matrixEnv {
 	t.Helper()
+	return newMatrixEnvWithKey(t, nil)
+}
+
+// newMatrixEnvWithKey is newMatrixEnv with a scoped bunny.net key as the
+// proxy's own key; nil means the account key.
+func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEnv {
+	t.Helper()
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
+	upstreamKey := matrixMasterKey
+	if scopedKey != nil {
+		mock.AddScopedKey(*scopedKey)
+		upstreamKey = scopedKey.Key
+	}
 
 	e := &matrixEnv{mock: mock, otherZoneDomain: "other.example", tokens: map[string]string{}}
 	allowedRecs := []mockbunny.Record{
@@ -94,7 +106,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 		ListenAddr:        ":0",
 		DatabasePath:      filepath.Join(t.TempDir(), "proxy.db"),
 		BunnyAPIURL:       mock.URL(),
-		BunnyAPIKey:       matrixMasterKey,
+		BunnyAPIKey:       upstreamKey,
 		MetricsListenAddr: "localhost:0",
 	}
 	c, err := initializeComponents(cfg)
@@ -104,7 +116,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	t.Cleanup(func() { _ = c.store.Close() })
 	e.handler = c.mainRouter
 
-	admin := e.createToken(t, matrixMasterKey, `{"name":"matrix-admin","is_admin":true}`)
+	admin := e.createToken(t, upstreamKey, `{"name":"matrix-admin","is_admin":true}`)
 	e.tokens[roleAdmin] = admin.Token
 	scoped := e.createToken(t, admin.Token, fmt.Sprintf(
 		`{"name":"matrix-scoped","is_admin":false,"zones":[%d],"actions":["list_records","add_record","update_record","delete_record"],"record_types":["TXT"]}`,
@@ -116,7 +128,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	e.tokens[roleExpired] = createExpiredToken(t, c.store, e.allowedZone)
 	e.tokens[roleNoKey] = ""
 	e.tokens[roleInvalid] = "not-a-real-token"
-	e.tokens[roleMaster] = matrixMasterKey
+	e.tokens[roleMaster] = upstreamKey
 
 	// The permission ID of the scoped token, for the permission routes.
 	status, body := e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", e.scopedTokenID), "")
@@ -200,6 +212,7 @@ type matrixCase struct {
 	route  string // "METHOD pattern", as chi.Walk reports it
 	name   string
 	public bool
+	local  bool // answered by the proxy itself, bunny.net is not called
 	req    func(e *matrixEnv) (method, path, body string)
 	want   map[string]int
 	// check runs on the admin's answer when set (e.g. sees every zone).
@@ -302,11 +315,17 @@ func matrixCases() []matrixCase {
 		adminOnly("DELETE /dnszone/{zoneID}/dnssec", http.MethodDelete, func(e *matrixEnv) string { return z(e.allowedZone, "/dnssec") }, ""),
 		adminOnly("POST /dnszone/{zoneID}/certificate/issue", http.MethodPost, func(e *matrixEnv) string { return z(e.allowedZone, "/certificate/issue") }, `{"Domain":"*.allowed.example"}`),
 		adminOnly("GET /dnszone/{zoneID}/statistics", http.MethodGet, func(e *matrixEnv) string { return z(e.allowedZone, "/statistics") }, ""),
-		{route: "POST /dnszone/records/scan", name: "admin only",
+		// The proxy only scans by domain: a zone ID gets 400.
+		{route: "POST /dnszone/records/scan", name: "admin only", local: true,
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d}`, e.allowedZone)
 			},
 			want: map[string]int{roleAdmin: allowed, roleScoped: http.StatusForbidden}},
+		{route: "POST /dnszone/records/scan", name: "by domain",
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, "/dnszone/records/scan", `{"Domain":"allowed.example"}`
+			},
+			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusForbidden}},
 		adminOnly("GET /dnszone/{zoneID}/records/scan", http.MethodGet, func(e *matrixEnv) string { return z(e.allowedZone, "/records/scan") }, ""),
 
 		// Records: list.
@@ -378,31 +397,38 @@ func TestAuthzMatrix(t *testing.T) {
 	for _, c := range matrixCases() {
 		for _, role := range allRoles {
 			t.Run(fmt.Sprintf("%s/%s/%s", c.route, c.name, role), func(t *testing.T) {
-				e := newMatrixEnv(t)
-				method, path, body := c.req(e)
-				status, resp := e.do(role, method, path, body)
-
-				want := c.expected(role)
-				switch {
-				case want == allowed:
-					if status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500 {
-						t.Errorf("%s %s: status %d, want the request allowed (body %s)", method, path, status, resp)
-					}
-				case status != want:
-					t.Errorf("%s %s: status %d, want %d (body %s)", method, path, status, want, resp)
-				}
-
-				if role == roleScoped && status >= 200 && status < 300 {
-					for _, leak := range leakCheck(e, resp) {
-						t.Errorf("%s %s: scoped token sees data outside its scope: %s", method, path, leak)
-					}
-				}
-				if role == roleAdmin && c.adminCheck != nil && status < 300 {
-					c.adminCheck(t, e, resp)
-				}
+				checkCase(t, newMatrixEnv(t), c, role)
 			})
 		}
 	}
+}
+
+// checkCase sends one case as one role and checks the answer: the expected
+// status, and nothing outside a scoped token's grant. It returns the status.
+func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
+	t.Helper()
+	method, path, body := c.req(e)
+	status, resp := e.do(role, method, path, body)
+
+	want := c.expected(role)
+	switch {
+	case want == allowed:
+		if status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500 {
+			t.Errorf("%s %s: status %d, want the request allowed (body %s)", method, path, status, resp)
+		}
+	case status != want:
+		t.Errorf("%s %s: status %d, want %d (body %s)", method, path, status, want, resp)
+	}
+
+	if role == roleScoped && status >= 200 && status < 300 {
+		for _, leak := range leakCheck(e, resp) {
+			t.Errorf("%s %s: scoped token sees data outside its scope: %s", method, path, leak)
+		}
+	}
+	if role == roleAdmin && c.adminCheck != nil && status < 300 {
+		c.adminCheck(t, e, resp)
+	}
+	return status
 }
 
 // TestAuthzMatrix_CoversEveryRoute fails when the router and the matrix

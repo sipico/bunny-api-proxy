@@ -1,0 +1,312 @@
+package main
+
+// Upstream key tests: how the proxy behaves with a scoped bunny.net key as
+// its own key (BUNNY_API_KEY), through the real stack. They reuse the cases
+// of the authorization matrix (authz_matrix_test.go).
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sipico/bunny-api-proxy/internal/config"
+	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
+)
+
+const scopedUpstreamKey = "bnyscpd_upstream-key"
+
+var allDNSPermissions = []string{
+	mockbunny.PermissionRead, mockbunny.PermissionUpdate, mockbunny.PermissionCreate,
+	mockbunny.PermissionDelete, mockbunny.PermissionStatistics,
+}
+
+// upstreamKey is a scoped bunny.net key for all zones.
+func upstreamKey(permissions ...string) *mockbunny.ScopedKey {
+	return &mockbunny.ScopedKey{Key: scopedUpstreamKey, Permissions: permissions}
+}
+
+// proxiedCases are the matrix cases of all routes that call bunny.net.
+func proxiedCases() []matrixCase {
+	return slices.DeleteFunc(matrixCases(), func(c matrixCase) bool {
+		return c.local || !strings.Contains(c.route, " /dnszone")
+	})
+}
+
+var pathParam = regexp.MustCompile(`\{[^}]*\}`)
+
+// acceptedPermissions returns the bunny.net permissions for a proxy route
+// (any one is enough), from the endpoint descriptions in bunny.net's spec.
+func acceptedPermissions(t *testing.T, route string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Description string `json:"description"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if route == "POST /dnszone/{zoneID}/records" {
+		route = "PUT /dnszone/{zoneID}/records" // the proxy's alias
+	}
+	method, path, _ := strings.Cut(route, " ")
+	for specPath, ops := range spec.Paths {
+		if pathParam.ReplaceAllString(specPath, "{}") != pathParam.ReplaceAllString(path, "{}") {
+			continue
+		}
+		perms := regexp.MustCompile(`DnsZone\.\w+`).FindAllString(ops[strings.ToLower(method)].Description, -1)
+		if len(perms) > 0 {
+			return perms
+		}
+	}
+	t.Fatalf("no scoped key permission for %s in the spec", route)
+	return nil
+}
+
+// checkUpstreamRefused sends the case as admin, and as the scoped token when
+// that token may do it: the answer must be 502 and say whose key it is.
+func checkUpstreamRefused(t *testing.T, c matrixCase, key *mockbunny.ScopedKey) {
+	t.Helper()
+	roles := []string{roleAdmin}
+	if want := c.expected(roleScoped); want >= 200 && want < 300 {
+		roles = append(roles, roleScoped)
+	}
+	for _, role := range roles {
+		e := newMatrixEnvWithKey(t, key)
+		method, path, body := c.req(e)
+		status, resp := e.do(role, method, path, body)
+		if status != http.StatusBadGateway || !strings.Contains(string(resp), "the proxy's bunny.net key is not allowed") {
+			t.Errorf("%s: %s %s = %d %s, want 502 naming the proxy's key", role, method, path, status, resp)
+		}
+		if strings.Contains(string(resp), scopedUpstreamKey) {
+			t.Errorf("%s: the answer reveals the key: %s", role, resp)
+		}
+	}
+}
+
+// TestUpstreamKey_NotAllowed: bunny.net refuses the proxy's key, because it
+// lacks the permission or the zone. The client must not see 403.
+func TestUpstreamKey_NotAllowed(t *testing.T) {
+	covered := map[string]bool{}
+	for _, c := range proxiedCases() {
+		covered[c.route] = true
+		t.Run(fmt.Sprintf("%s/%s/permission", c.route, c.name), func(t *testing.T) {
+			accepted := acceptedPermissions(t, c.route)
+			others := slices.DeleteFunc(slices.Clone(allDNSPermissions), func(p string) bool { return slices.Contains(accepted, p) })
+			checkUpstreamRefused(t, c, upstreamKey(others...))
+		})
+		t.Run(fmt.Sprintf("%s/%s/zone", c.route, c.name), func(t *testing.T) {
+			key := upstreamKey(allDNSPermissions...)
+			key.ZoneIDs = []int64{999999}
+			checkUpstreamRefused(t, c, key)
+		})
+	}
+	for _, c := range matrixCases() {
+		if strings.Contains(c.route, " /dnszone") && !covered[c.route] {
+			t.Errorf("no case for %s reaches bunny.net", c.route)
+		}
+	}
+}
+
+// TestUpstreamKey_RightPermission: with a bunny.net key that has just one
+// accepted permission, every caller gets the same answers as with the account
+// key: an admin can do everything, a scoped token only what it was granted.
+func TestUpstreamKey_RightPermission(t *testing.T) {
+	for _, c := range proxiedCases() {
+		for _, perm := range acceptedPermissions(t, c.route) {
+			for _, role := range []string{roleAdmin, roleScoped} {
+				t.Run(fmt.Sprintf("%s/%s/%s/%s", c.route, c.name, perm, role), func(t *testing.T) {
+					status := checkCase(t, newMatrixEnvWithKey(t, upstreamKey(perm)), c, role)
+					if c.expected(role) == allowed && status > 299 {
+						t.Errorf("status %d, want success", status)
+					}
+				})
+			}
+		}
+	}
+}
+
+// replaceEnv is a proxy whose database survives a restart, against a
+// mockbunny with two zones and an account key (matrixMasterKey).
+type replaceEnv struct {
+	*matrixEnv
+	db    string
+	store io.Closer
+}
+
+func newReplaceEnv(t *testing.T) *replaceEnv {
+	t.Helper()
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey) // read by mockbunny.New
+	mock := mockbunny.New()
+	t.Cleanup(mock.Close)
+	e := &replaceEnv{matrixEnv: &matrixEnv{mock: mock, tokens: map[string]string{}}, db: filepath.Join(t.TempDir(), "proxy.db")}
+	e.allowedZone = mock.AddZone("allowed.example")
+	e.otherZone = mock.AddZone("other.example")
+	t.Cleanup(func() { _ = e.store.Close() })
+	return e
+}
+
+// start starts the proxy with the given BUNNY_API_KEY, after stopping it when
+// it runs.
+func (e *replaceEnv) start(t *testing.T, key string) {
+	t.Helper()
+	if e.store != nil {
+		if err := e.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := initializeComponents(&config.Config{LogLevel: "error", ListenAddr: ":0", DatabasePath: e.db,
+		BunnyAPIURL: e.mock.URL(), BunnyAPIKey: key, MetricsListenAddr: "localhost:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.handler, e.store = c.mainRouter, c.store
+}
+
+// bootstrap creates the admin token and a token for TXT records in one zone.
+func (e *replaceEnv) bootstrap(t *testing.T, key string) {
+	t.Helper()
+	e.tokens[roleAdmin] = e.createToken(t, key, `{"name":"admin","is_admin":true}`).Token
+	e.tokens[roleScoped] = e.createToken(t, e.tokens[roleAdmin], fmt.Sprintf(
+		`{"name":"acme","is_admin":false,"zones":[%d],"actions":["add_record","delete_record"],"record_types":["TXT"]}`, e.allowedZone)).Token
+}
+
+// want sends a request and checks the status.
+func (e *replaceEnv) want(t *testing.T, status int, role, method, path, body string) []byte {
+	t.Helper()
+	got, resp := e.do(role, method, path, body)
+	if got != status {
+		t.Errorf("%s: %s %s = %d %s, want %d", role, method, path, got, resp, status)
+	}
+	return resp
+}
+
+// checkTokens checks that both tokens can do what they were granted, and no
+// more. It returns their descriptions in the admin API, for comparison.
+func (e *replaceEnv) checkTokens(t *testing.T) string {
+	t.Helper()
+	allowedRecords := fmt.Sprintf("/dnszone/%d/records", e.allowedZone)
+	otherRecords := fmt.Sprintf("/dnszone/%d/records", e.otherZone)
+
+	zones := e.want(t, http.StatusOK, roleAdmin, http.MethodGet, "/dnszone", "")
+	if !containsZone(zones, e.allowedZone) || !containsZone(zones, e.otherZone) {
+		t.Errorf("admin does not see both zones: %s", zones)
+	}
+	e.want(t, http.StatusCreated, roleAdmin, http.MethodPut, otherRecords, aBody("www"))
+
+	zones = e.want(t, http.StatusOK, roleScoped, http.MethodGet, "/dnszone", "")
+	if !containsZone(zones, e.allowedZone) || containsZone(zones, e.otherZone) {
+		t.Errorf("scoped token should see only its own zone: %s", zones)
+	}
+	var rec struct{ ID int64 }
+	if err := json.Unmarshal(e.want(t, http.StatusCreated, roleScoped, http.MethodPut, allowedRecords, txtBody("_acme-challenge")), &rec); err != nil {
+		t.Fatal(err)
+	}
+	e.want(t, http.StatusNoContent, roleScoped, http.MethodDelete, fmt.Sprintf("%s/%d", allowedRecords, rec.ID), "")
+	e.want(t, http.StatusForbidden, roleScoped, http.MethodPut, allowedRecords, aBody("www"))
+	e.want(t, http.StatusForbidden, roleScoped, http.MethodPut, otherRecords, txtBody("_acme-challenge"))
+
+	return string(e.want(t, http.StatusOK, roleAdmin, http.MethodGet, "/admin/api/tokens", "")) +
+		string(e.want(t, http.StatusOK, roleAdmin, http.MethodGet, "/admin/api/whoami", "")) +
+		string(e.want(t, http.StatusOK, roleScoped, http.MethodGet, "/admin/api/whoami", ""))
+}
+
+// wantLocked checks that the proxy does not accept a bunny.net key.
+func (e *replaceEnv) wantLocked(t *testing.T, key string) {
+	t.Helper()
+	e.tokens["bunny.net key"] = key
+	e.want(t, http.StatusUnauthorized, "bunny.net key", http.MethodPost, "/admin/api/tokens", `{"name":"x","is_admin":true}`)
+	e.want(t, http.StatusUnauthorized, "bunny.net key", http.MethodGet, "/admin/api/whoami", "")
+	e.want(t, http.StatusUnauthorized, "bunny.net key", http.MethodGet, "/dnszone", "")
+}
+
+// TestReplaceKey: replacing BUNNY_API_KEY changes nothing for the tokens of
+// the proxy, and no bunny.net key can be used on the proxy.
+func TestReplaceKey(t *testing.T) {
+	const scoped1, scoped2 = "bnyscpd_first", "bnyscpd_second"
+	for _, tc := range []struct{ name, old, new string }{
+		{"account to scoped", matrixMasterKey, scoped1},
+		{"scoped to scoped", scoped1, scoped2},
+		{"scoped to account", scoped1, matrixMasterKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReplaceEnv(t)
+			for _, key := range []string{tc.old, tc.new} {
+				if key != matrixMasterKey {
+					e.mock.AddScopedKey(mockbunny.ScopedKey{Key: key,
+						Permissions: []string{mockbunny.PermissionRead, mockbunny.PermissionUpdate}})
+				}
+			}
+			e.start(t, tc.old)
+			e.bootstrap(t, tc.old)
+			before := e.checkTokens(t)
+
+			e.start(t, tc.new)
+			if tc.old != matrixMasterKey {
+				e.mock.RevokeScopedKey(tc.old) // the proxy must not use it any more
+			}
+			if after := e.checkTokens(t); after != before {
+				t.Errorf("tokens changed:\nbefore %s\nafter  %s", before, after)
+			}
+			e.wantLocked(t, tc.old)
+			e.wantLocked(t, tc.new)
+		})
+	}
+}
+
+// TestReplaceKey_Narrower: what the new key does not cover gives 502, the
+// rest works.
+func TestReplaceKey_Narrower(t *testing.T) {
+	const all, records, oneZone = "bnyscpd_all", "bnyscpd_records", "bnyscpd_one-zone"
+	e := newReplaceEnv(t)
+	e.mock.AddScopedKey(mockbunny.ScopedKey{Key: all, Permissions: allDNSPermissions})
+	recordsOnly := []string{mockbunny.PermissionRead, mockbunny.PermissionUpdate}
+	e.mock.AddScopedKey(mockbunny.ScopedKey{Key: records, Permissions: recordsOnly})
+	e.mock.AddScopedKey(mockbunny.ScopedKey{Key: oneZone, Permissions: recordsOnly, ZoneIDs: []int64{e.allowedZone}})
+	allowedZone, otherZone := fmt.Sprintf("/dnszone/%d", e.allowedZone), fmt.Sprintf("/dnszone/%d", e.otherZone)
+
+	e.start(t, all)
+	e.bootstrap(t, all)
+	e.want(t, http.StatusOK, roleAdmin, http.MethodGet, allowedZone+"/statistics", "")
+	e.want(t, http.StatusCreated, roleAdmin, http.MethodPost, "/dnszone", `{"Domain":"new.example"}`)
+
+	// Fewer permissions.
+	e.start(t, records)
+	e.checkTokens(t)
+	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, allowedZone+"/statistics", "")
+	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodPost, "/dnszone", `{"Domain":"new2.example"}`)
+	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodDelete, otherZone, "")
+
+	// Fewer zones: listing zones fails for every token, also the scoped one.
+	e.start(t, oneZone)
+	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, "/dnszone", "")
+	e.want(t, http.StatusBadGateway, roleScoped, http.MethodGet, "/dnszone", "")
+	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, otherZone, "")
+	e.want(t, http.StatusOK, roleAdmin, http.MethodGet, allowedZone, "")
+	e.want(t, http.StatusCreated, roleScoped, http.MethodPut, allowedZone+"/records", txtBody("_acme-challenge"))
+}
+
+// TestReplaceKey_BeforeBootstrap: without an admin token, only the current
+// key can create one.
+func TestReplaceKey_BeforeBootstrap(t *testing.T) {
+	const newKey = "bnyscpd_new"
+	e := newReplaceEnv(t)
+	e.mock.AddScopedKey(mockbunny.ScopedKey{Key: newKey, Permissions: []string{mockbunny.PermissionRead, mockbunny.PermissionUpdate}})
+	e.start(t, matrixMasterKey)
+	e.start(t, newKey)
+	e.wantLocked(t, matrixMasterKey)
+	e.bootstrap(t, newKey)
+	e.checkTokens(t)
+	e.wantLocked(t, newKey)
+}

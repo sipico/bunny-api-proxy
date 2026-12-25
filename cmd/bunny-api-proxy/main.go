@@ -381,6 +381,12 @@ func run() error {
 		metricsErrors <- metricsServer.ListenAndServe()
 	}()
 
+	// Check the bunny.net key in the background, until the shutdown at most
+	checkCtx, stopCheck := context.WithCancel(context.Background())
+	defer stopCheck()
+	mainServer.RegisterOnShutdown(stopCheck)
+	go checkBunnyKey(checkCtx, components.bunnyClient, cfg.BunnyAPIKey, components.logger)
+
 	// Start main server and handle graceful shutdown for both
 	return startServersAndWaitForShutdown(components.logger, mainServer, metricsServer, metricsErrors)
 }

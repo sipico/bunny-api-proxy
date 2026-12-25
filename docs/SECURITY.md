@@ -35,7 +35,7 @@ The Bunny API Proxy implements a **two-tier authentication architecture** design
 
 The proxy enforces **allowlist-based permissions** (deny by default):
 
-- **Master API Key**: Single unscoped key stored encrypted, used only by proxy
+- **bunny.net API Key**: Held in memory, used only by the proxy; can itself be [limited to DNS](#bunnynet-master-api-key-management)
 - **Scoped Keys**: Limited to specific zones and actions
 - **No Wildcards**: All permissions must explicitly name zone IDs
 - **Granular Actions**: Can restrict to `list_zones`, `get_zone`, `list_records`, `add_record`, `delete_record`
@@ -160,15 +160,14 @@ The master bunny.net API key is provided through the `BUNNY_API_KEY` environment
 
 #### Key Recovery
 
-Since the master key is stored as a hash:
+The master key is not in the database:
 
-1. **Lost bunny.net Master Key**: Get a new one from bunny.net dashboard
+1. **Lost bunny.net Master Key**: Create a new one at bunny.net and [replace it](#bunnynet-master-api-key-management)
    - All scoped keys and admin tokens remain functional
    - Bootstrap endpoint becomes available if no admin tokens exist
 
-2. **Compromised Database**: Attacker cannot recover the master key from hash
-   - SHA-256 hashes are one-way
-   - The master key is not in the database at all
+2. **Compromised Database**: Attacker cannot recover the master key
+   - Neither the master key nor its hash is in the database
    - All tokens (admin and scoped) are SHA-256 hashed and cannot be recovered
 
 ### 3.3 Hashing Strategies
@@ -231,9 +230,9 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 #### Environment Configuration
 
 1. **bunny.net Master API Key**
-   - **Use**: Only during bootstrap to create first admin token
+   - **Use**: For every request to bunny.net, and once to create the first admin token
+   - **Permissions**: Use a scoped bunny.net key with only `DnsZone` permissions (see [Master API Key Management](#bunnynet-master-api-key-management))
    - **Storage**: Keep in password manager, never commit to git
-   - **Note**: The proxy stores only a hash - the original key is needed for bunny.net API calls
 
 2. **Admin Tokens**
    - **Creation**: Via bootstrap or Admin API
@@ -320,21 +319,43 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 
 #### bunny.net Master API Key Management
 
-1. **Storage**
+The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it for **every** request to bunny.net and, once, to create the first admin token. It is read at startup and kept in memory only; neither the key nor a hash of it is stored.
+
+1. **Which key to use**
+
+   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Give the key these permissions, always for **all** DNS zones:
+
+   | Use | Permissions |
+   |---|---|
+   | Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
+   | All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+
+   - Add no other products, and do not choose "Grant all permissions and resources".
+   - **Selected zones:** do not limit the key to selected zones. bunny.net then refuses to list zones, so `GET /dnszone` fails for every token, and the certbot hook uses it to find the zone. Limit the zones in the proxy's scoped tokens instead.
+   - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
+   - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
+   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used, with bunny.net's reason in the log.
+
+2. **Storage**
    - Store in password manager or secrets management system
    - Never hardcode in configuration files or Docker images
    - Never commit to version control
 
-2. **Usage**
-   - Only needed during bootstrap to create first admin token
-   - The proxy stores only a hash for validation
-   - Keep the original key for bunny.net API access
+3. **Replacing the key**
 
-3. **Rotation**
-   - If the bunny.net key needs rotation:
-     1. Generate new key at bunny.net dashboard
-     2. Bootstrap endpoint becomes available when no admin tokens exist
-     3. Or use existing admin token to update master key via API
+   It makes no difference whether the old and new key are account keys or scoped keys:
+
+   1. Create the new key at bunny.net.
+   2. Change `BUNNY_API_KEY`.
+   3. Restart the proxy. In Docker, recreate the container: `docker restart` keeps the old value.
+   4. Check the log for the line about the bunny.net key.
+   5. Delete the old key at bunny.net.
+
+   What to expect:
+   - Admin tokens and scoped tokens keep working, with the same permissions.
+   - The proxy does not accept the old or the new bunny.net key from clients: bootstrap stays locked while an admin token exists. If there is no admin token yet, only the new key can create the first one.
+   - If the new key has fewer permissions, requests that need the missing ones get `502 Bad Gateway`; the others work.
+   - **A key of a different bunny.net account:** scoped tokens refer to zone IDs, and that account does not have those zones. Create new scoped tokens.
 
 #### Monitoring & Logging
 
@@ -550,9 +571,8 @@ Rate limiting is implemented at the reverse proxy layer, not in the application,
 
 **Mitigation** (user's responsibility):
 - Store the master key securely in a password manager
-- Only use during bootstrap (not stored in proxy)
-- Rotate the key at bunny.net if compromise suspected
-- The proxy only stores a hash - cannot be used to recover the key
+- Give the proxy a scoped bunny.net key with only `DnsZone` permissions, so that a leaked key exposes DNS only
+- [Replace the key](#bunnynet-master-api-key-management) if compromise is suspected
 
 #### Compromised Reverse Proxy
 
@@ -680,7 +700,7 @@ The proxy provides audit capability via structured logs:
 **What's logged**:
 - Auth attempts (success/failure, key/token name, remote IP)
 - API requests (action, zone, scoped key name)
-- Admin actions (master key updates, key/permission changes)
+- Admin actions (key/permission changes)
 - Errors (detailed for debugging)
 
 **Audit strategy**:
@@ -699,7 +719,7 @@ Use this checklist when deploying Bunny API Proxy to production:
 
 ### Pre-Deployment
 
-- [ ] Have your bunny.net master API key ready (from bunny.net dashboard)
+- [ ] Create a scoped bunny.net API key with only `DnsZone` permissions (see [Master API Key Management](#bunnynet-master-api-key-management))
 - [ ] Plan database backup strategy
 - [ ] Set up reverse proxy with TLS termination
 - [ ] Configure firewall rules (block direct port 8080 access)

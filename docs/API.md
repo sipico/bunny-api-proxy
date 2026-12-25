@@ -40,13 +40,13 @@ AccessKey: <admin-token>
 AccessKey: <bunny.net-master-api-key>
 ```
 
-For initial setup, use your bunny.net master API key with the bootstrap endpoint to create your first admin token. After that, use admin tokens for all admin API operations.
+For initial setup, use the bunny.net API key from `BUNNY_API_KEY` (called the master key in this document; it can be a [scoped bunny.net key](SECURITY.md#bunnynet-master-api-key-management)) with the bootstrap endpoint to create your first admin token. After that, use admin tokens for all admin API operations.
 
 ### Bootstrap (First Setup)
 
 #### POST /admin/api/tokens (Bootstrap)
 
-Create the first admin token using your bunny.net master API key. During bootstrap (when no admin tokens exist), use your master key and set `is_admin: true`.
+Create the first admin token using the bunny.net API key from `BUNNY_API_KEY`. During bootstrap (when no admin tokens exist), use your master key and set `is_admin: true`.
 
 **Authentication:** bunny.net master API key in AccessKey header
 **Response:** 201 Created, or 401 Unauthorized if the master key is used after an admin token exists (the same response as any invalid key, so the master key cannot be identified)
@@ -54,7 +54,7 @@ Create the first admin token using your bunny.net master API key. During bootstr
 **Example Request:**
 ```bash
 curl -X POST http://localhost:8080/admin/api/tokens \
-  -H "AccessKey: your-bunny-net-master-api-key" \
+  -H "AccessKey: your-bunny-net-api-key" \
   -H "Content-Type: application/json" \
   -d '{"name": "initial-admin-token", "is_admin": true}'
 ```
@@ -321,7 +321,7 @@ Both lists are validated when a token or permission is created: an unknown value
 
 ### Implemented Endpoints
 
-The proxy implements all 18 DNS zone endpoints of bunny.net's API, at the same paths. Scoped tokens can use the endpoints marked **scoped**, within their permissions (zone, action and record type). The others need an admin token. For the full request and response specifications, see the [Official bunny.net API Documentation](bunny-api-official-docs/).
+The proxy implements 18 of the 19 DNS zone endpoints of bunny.net's API, at the same paths (`GET /dnszone/resolve` is not proxied). Scoped tokens can use the endpoints marked **scoped**, within their permissions (zone, action and record type). The others need an admin token. For the full request and response specifications, see the [Official bunny.net API Documentation](bunny-api-official-docs/).
 
 | Operation | Method | Path | Access |
 |-----------|--------|------|--------|
@@ -647,7 +647,8 @@ All endpoints that return JSON will include error information in the response bo
 ### Upstream API Errors
 
 When the proxy receives an error from the bunny.net API:
-- **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (indicates master key issue)
+- **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. bunny.net's error key and message are in the proxy's log. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
 - **5xx** (from bunny), or bunny.net unreachable → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.
@@ -685,7 +686,7 @@ Example configuration for an ACME client using the Bunny API Proxy:
 ```bash
 # 1. Bootstrap: Create first admin token using bunny.net master key
 curl -X POST http://localhost:8080/admin/api/tokens \
-  -H "AccessKey: your-bunny-net-master-api-key" \
+  -H "AccessKey: your-bunny-net-api-key" \
   -H "Content-Type: application/json" \
   -d '{"name": "initial-admin", "is_admin": true}'
 
@@ -728,7 +729,7 @@ For certbot, use [`examples/certbot/bunny-proxy-hook.sh`](../examples/certbot/bu
 
 | Variable | Description | Default |
 |---|---|---|
-| `BUNNY_API_KEY` | Your bunny.net API key (required). Used to call bunny.net and, once, to create the first admin token; never stored | (none) |
+| `BUNNY_API_KEY` | bunny.net API key (required): a [scoped key with DNS permissions](SECURITY.md#bunnynet-master-api-key-management) or the account key. Used to call bunny.net and, once, to create the first admin token; never stored | (none) |
 | `LISTEN_ADDR` | Address and port to listen on | :8080 |
 | `DATABASE_PATH` | SQLite database file path | /data/proxy.db |
 | `LOG_LEVEL` | Default log level | info |
@@ -757,7 +758,7 @@ All API requests are logged with structured JSON logging. Check server logs for:
 
 For complete specifications of all bunny.net DNS Zone API endpoints (both implemented and future), see the dedicated documentation directory:
 
-- **[Official API Docs](bunny-api-official-docs/)** - All 17 endpoints with complete OpenAPI specifications and reference material
+- **[Official API Docs](bunny-api-official-docs/)** - All 19 DNS zone endpoints with complete OpenAPI specifications and reference material
 - **[OpenAPI Specification](bunny-api-official-docs/openapi-v3.json)** - Machine-readable format for tools and code generation
 
 The proxy implements the DNS zone endpoints shown above. Other bunny.net APIs (pull zones, storage, ...) are out of scope. A new bunny.net DNS endpoint can be integrated by:

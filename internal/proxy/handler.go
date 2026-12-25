@@ -114,6 +114,18 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		// Master key issue - proxy's bunny.net credentials are invalid
 		slog.Default().Error("upstream authentication failed", "error", err)
 		writeError(w, http.StatusBadGateway, "upstream authentication failed")
+	case errors.Is(err, bunny.ErrForbidden):
+		// bunny.net refuses the proxy's own key (a scoped key without the
+		// permission or zone, or a disallowed IP address). Not a 403: that
+		// would tell the client that its own token lacks permission.
+		var apiErr *bunny.APIError
+		if !errors.As(err, &apiErr) {
+			apiErr = &bunny.APIError{}
+		}
+		slog.Default().Error("bunny.net refused the proxy's API key",
+			"error_key", apiErr.ErrorKey, "error_message", apiErr.Message)
+		writeError(w, http.StatusBadGateway,
+			"the proxy's bunny.net key is not allowed to do this. Your own token is not the problem; ask the administrator of the proxy.")
 	case isUpstreamTimeout(err):
 		// The request may have reached bunny.net and been applied: measured
 		// against the real API, PUTs whose client timed out had created
