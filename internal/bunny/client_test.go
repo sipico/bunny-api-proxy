@@ -2391,3 +2391,29 @@ func TestParseError_ServerErrorWithoutJSON(t *testing.T) {
 		t.Error("418: unexpected *ServerError")
 	}
 }
+
+// TestParseError_Forbidden: a 403 means that bunny.net refuses the proxy's
+// key. It is recognisable with errors.Is and keeps bunny.net's own text.
+func TestParseError_Forbidden(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ body, wantKey, wantMessage string }{
+		"structured": {`{"ErrorKey":"scopedApiKey.forbidden","Message":"No permission."}`, "scopedApiKey.forbidden", "No permission."},
+		"key only":   {`{"ErrorKey":"scopedApiKey.forbidden"}`, "scopedApiKey.forbidden", ""},
+		"no JSON":    {`<html>Forbidden</html>`, "", ""},
+	} {
+		err := parseError(http.StatusForbidden, []byte(tc.body))
+		if !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s: %v is not ErrForbidden", name, err)
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("%s: got %T, want *APIError", name, err)
+		}
+		if apiErr.StatusCode != http.StatusForbidden || apiErr.ErrorKey != tc.wantKey || apiErr.Message != tc.wantMessage {
+			t.Errorf("%s: got %+v", name, apiErr)
+		}
+	}
+	if errors.Is(parseError(http.StatusBadRequest, []byte(`{"Message":"bad"}`)), ErrForbidden) {
+		t.Error("400 must not be ErrForbidden")
+	}
+}

@@ -4,6 +4,7 @@ package bunny
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // APIError represents a structured error from the bunny.net API.
@@ -22,6 +23,11 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("bunny: %s: %s", e.ErrorKey, e.Message)
 }
 
+// Is makes every 403 answer match ErrForbidden.
+func (e *APIError) Is(target error) bool {
+	return target == ErrForbidden && e.StatusCode == http.StatusForbidden
+}
+
 // ServerError is a 5xx answer from bunny.net without a structured error
 // body (for example an HTML page from a gateway). A 5xx with a structured
 // body is an *APIError with that StatusCode.
@@ -38,4 +44,8 @@ func (e *ServerError) Error() string {
 var (
 	ErrUnauthorized = errors.New("bunny: unauthorized (invalid API key)")
 	ErrNotFound     = errors.New("bunny: resource not found")
+	// ErrForbidden matches (errors.Is) every 403 from bunny.net: the API key is
+	// valid, but lacks a permission or zone, or may not be used from this IP
+	// address. The error itself is an *APIError with bunny.net's own text.
+	ErrForbidden = errors.New("bunny: forbidden (the API key is not allowed to do this)")
 )

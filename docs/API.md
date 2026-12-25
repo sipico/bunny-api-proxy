@@ -647,7 +647,8 @@ All endpoints that return JSON will include error information in the response bo
 ### Upstream API Errors
 
 When the proxy receives an error from the bunny.net API:
-- **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (indicates master key issue)
+- **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. bunny.net's error key and message are in the proxy's log. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
 - **5xx** (from bunny), or bunny.net unreachable → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.

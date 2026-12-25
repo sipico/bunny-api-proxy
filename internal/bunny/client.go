@@ -808,6 +808,15 @@ func parseError(statusCode int, body []byte) error {
 	switch statusCode {
 	case http.StatusUnauthorized:
 		return ErrUnauthorized
+	case http.StatusForbidden:
+		// Always an *APIError, which matches ErrForbidden. Without a
+		// structured body it has no error key and message.
+		var apiErr APIError
+		if err := json.Unmarshal(body, &apiErr); err != nil {
+			apiErr = APIError{}
+		}
+		apiErr.StatusCode = statusCode
+		return &apiErr
 	case http.StatusInternalServerError, http.StatusServiceUnavailable:
 		// Try to parse as structured error
 		var apiErr APIError
