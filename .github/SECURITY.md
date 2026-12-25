@@ -6,10 +6,10 @@ Only the [latest release](https://github.com/sipico/bunny-api-proxy/releases/lat
 
 ## Report a vulnerability
 
-Please do not open a public issue, pull request or discussion for a vulnerability.
+Please do not open a public issue or pull request for a vulnerability.
 
-1. Go to the [Security tab](https://github.com/sipico/bunny-api-proxy/security) of this repository.
-2. Choose **Advisories**, then **Report a vulnerability**. You need a GitHub account; only you and the maintainers can see the report.
+1. Go to the [Advisories page](https://github.com/sipico/bunny-api-proxy/security/advisories) of this repository (tab **Security and quality**, then **Advisories**).
+2. Choose **Report a vulnerability**. You need a GitHub account; only you and the maintainers can see the report.
 3. Include:
    - the version or image digest, and how the proxy is configured
    - the steps to reproduce the problem
@@ -24,7 +24,7 @@ Leave out real API keys and tokens. If one was exposed, replace it first.
 |---|---|
 | Confirmation that we received the report | within 24 hours |
 | First assessment | within 72 hours |
-| Fix, critical severity (for example: the bunny.net key leaks, code execution) | 1 to 2 days |
+| Fix (counted from the first assessment), critical severity (for example: the bunny.net key leaks, code execution) | 1 to 2 days |
 | Fix, high (authorization bypass, more rights than a token has) | 3 to 7 days |
 | Fix, medium (information disclosure) | 7 to 14 days |
 | Fix, low (denial of service, hardening) | 14 to 30 days |
