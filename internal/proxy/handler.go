@@ -194,8 +194,7 @@ func upstreamStatus(err error) int {
 // the middle of the answer.
 func isUpstreamUnreachable(err error) bool {
 	var urlErr *url.Error
-	var netErr net.Error
-	return errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &urlErr)
 }
 
 // authorizeExistingRecord checks, for a scoped token whose permission for

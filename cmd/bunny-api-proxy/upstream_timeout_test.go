@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/config"
 )
 
@@ -35,7 +36,19 @@ type timeoutProxy struct {
 // parallel tests: it replaces http.DefaultTransport.
 func newTimeoutProxy(t *testing.T, logLevel string, bunnyNet http.HandlerFunc) *timeoutProxy {
 	t.Helper()
+	return newTimeoutProxyHTTP(t, logLevel, false, bunnyNet)
+}
+
+// newTimeoutProxyHTTP is newTimeoutProxy with a choice between HTTP/1.1 and
+// HTTP/2 for the calls to bunny.net.
+func newTimeoutProxyHTTP(t *testing.T, logLevel string, http2 bool, bunnyNet http.HandlerFunc) *timeoutProxy {
+	t.Helper()
 	upstream := httptest.NewTestServer(t, bunnyNet)
+	upstream.EnableHTTP2 = http2
+	bunnyURL := "http://bunny.example"
+	if http2 {
+		bunnyURL = "https://bunny.example"
+	}
 	defaultTransport := http.DefaultTransport
 	http.DefaultTransport = upstream.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = defaultTransport })
@@ -44,7 +57,7 @@ func newTimeoutProxy(t *testing.T, logLevel string, bunnyNet http.HandlerFunc) *
 	cfg := &config.Config{
 		LogLevel:     logLevel,
 		DatabasePath: filepath.Join(t.TempDir(), "proxy.db"),
-		BunnyAPIURL:  "http://bunny.example",
+		BunnyAPIURL:  bunnyURL,
 		BunnyAPIKey:  masterKey,
 	}
 	c, err := initializeComponents(cfg)
@@ -101,11 +114,15 @@ func answerAfter(d time.Duration, status int, body string) http.HandlerFunc {
 }
 
 // TestTimeouts_Values: the answer to a request that hits its deadline can
-// only be written when the server's write timeout is longer.
+// only be written when the server's write timeout is longer, and a shutdown
+// can only wait for that answer when its own timeout is longer still.
 func TestTimeouts_Values(t *testing.T) {
 	server := createServer(&config.Config{}, nil)
 	if margin := server.WriteTimeout - requestDeadline; margin < 5*time.Second {
 		t.Errorf("WriteTimeout %v, request deadline %v: want at least 5s between them", server.WriteTimeout, requestDeadline)
+	}
+	if margin := serverShutdownTimeout - server.WriteTimeout; margin < 3*time.Second {
+		t.Errorf("shutdown timeout %v, WriteTimeout %v: want at least 3s between them", serverShutdownTimeout, server.WriteTimeout)
 	}
 }
 
@@ -209,24 +226,67 @@ func TestTimeouts_Permanent5xx(t *testing.T) {
 	}
 }
 
-// TestTimeouts_BrokenAnswer: the connection breaks in the middle of
-// bunny.net's answer to a write.
-func TestTimeouts_BrokenAnswer(t *testing.T) {
-	for _, level := range []string{"info", "debug"} {
-		t.Run(level, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Length", "100")
-					w.WriteHeader(http.StatusCreated)
-					_, _ = io.WriteString(w, `{"Id":`)
-				})
-				status, body, err := p.do(t, p.admin, http.MethodPut, "/dnszone/1/records", recordBody)
-				if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "may have been applied") {
-					t.Errorf("answer %d %s (error %v), want 502 with the hint", status, body, err)
-				}
-			})
-		})
+// TestTimeouts_IncompleteAnswer: bunny.net starts its answer to a write and
+// then breaks the connection (HTTP/1.1), resets the stream (HTTP/2, which the
+// real API speaks) or sends nothing more.
+func TestTimeouts_IncompleteAnswer(t *testing.T) {
+	partial := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"Id":`)
+		_ = http.NewResponseController(w).Flush()
 	}
+	broken := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+	silent := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for _, tc := range []struct {
+		name       string
+		then       http.HandlerFunc
+		wantStatus int
+	}{
+		{"broken", broken, http.StatusBadGateway},
+		{"silent", silent, http.StatusGatewayTimeout},
+	} {
+		for _, http2 := range []bool{false, true} {
+			for _, level := range []string{"info", "debug"} {
+				t.Run(fmt.Sprintf("%s, HTTP/2 %v, %s level", tc.name, http2, level), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						var proto atomic.Int32
+						p := newTimeoutProxyHTTP(t, level, http2, func(w http.ResponseWriter, r *http.Request) {
+							proto.Store(int32(r.ProtoMajor))
+							partial(w)
+							tc.then(w, r)
+						})
+						status, body, err := p.do(t, p.admin, http.MethodPut, "/dnszone/1/records", recordBody)
+						if err != nil || status != tc.wantStatus || !strings.Contains(body, "may have been applied") {
+							t.Errorf("answer %d %s (error %v), want %d with the hint", status, body, err, tc.wantStatus)
+						}
+						if (proto.Load() == 2) != http2 {
+							t.Errorf("bunny.net was called with HTTP/%d", proto.Load())
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestTimeouts_EveryRouter: requests to the admin API have the same deadline
+// as proxied ones. The probe routes are added to the production routers.
+func TestTimeouts_EveryRouter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newTimeoutProxy(t, "error", answerAfter(0, http.StatusOK, ""))
+		probe := func(w http.ResponseWriter, r *http.Request) {
+			deadline, ok := r.Context().Deadline()
+			_, _ = fmt.Fprint(w, ok, " ", time.Until(deadline))
+		}
+		p.adminRouter.(chi.Router).Get("/probe", probe)
+		p.proxyRouter.(chi.Router).Get("/dnszone/1/probe", probe)
+		for _, path := range []string{"/admin/probe", "/dnszone/1/probe"} {
+			status, body, err := p.do(t, p.admin, http.MethodGet, path, "")
+			if want := fmt.Sprint(true, " ", requestDeadline); err != nil || status != http.StatusOK || body != want {
+				t.Errorf("GET %s = %d %q (error %v), want %q", path, status, body, err, want)
+			}
+		}
+	})
 }
 
 // TestTimeouts_WithoutRequest: the key check at startup has no request and
