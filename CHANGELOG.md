@@ -18,6 +18,7 @@
 - **A very large `page` in `GET /dnszone/{id}/records` returns an empty list**, like any page past the end, instead of `500`.
 - **`GET /dnszone` shows a scoped token all of its zones.** The proxy filtered one page of bunny.net's list, so a zone on another page was missing. And with a bunny.net key limited to selected zones, which may not list zones, the answer was `502`. Now the proxy reads the token's zones by ID, five at a time, and applies `search`, `page` and `perPage` itself. A zone that is deleted at bunny.net, or that the proxy's key may not use, is left out (the second with a warning in the log); any other failure gives an error, never an incomplete list. So the bunny.net key can now be limited to the zones of your tokens, also for the certbot hook. Nothing changes for admin tokens.
 - Timeouts are not retried. The notes for 2026.11.1 said that reads and deletes were, but the 30 seconds always covered all attempts together. Only 5xx answers to reads and deletes are retried.
+- **certbot hook** (`examples/certbot/bunny-proxy-hook.sh`): other users on the machine can no longer see the token in the process list, and Python no longer loads modules from the current directory. Replace your copy of the hook. It now needs curl 7.55 or newer.
 
 ## Release 2026.11.1
 
