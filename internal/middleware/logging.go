@@ -111,7 +111,7 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 	maskedBody := maskBody(reqBody, allowlist)
 
 	// Extract query parameters
-	queryParams := r.URL.RawQuery
+	queryParams := logging.MaskQuery(r.URL.RawQuery)
 
 	// Log request
 	logging.FromContext(r.Context(), logger).Debug("HTTP Request",

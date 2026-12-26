@@ -13,6 +13,10 @@ func TestMaskHeader(t *testing.T) {
 		value    string
 		expected string
 	}{
+		// Any other name with token or key
+		{"auth token", "X-Auth-Token", "abc", "[REDACTED]"},
+		{"bunny key", "X-Bunny-Key", "abc", "[REDACTED]"},
+
 		// Password/secret headers (full redaction)
 		{"password header", "Password", "secret123", "[REDACTED]"},
 		{"authorization with password", "X-Password", "mypass", "[REDACTED]"},
@@ -401,6 +405,21 @@ func TestMaskEnvironmentVariables(t *testing.T) {
 	for _, body := range []string{"", "text", `{"Value":"hidden"}`, `{"EnviromentalVariables":[]}`, `{"EnviromentalVariables":null,"Value":"[x]"}`} {
 		if got := string(MaskEnvironmentVariables([]byte(body))); got != body {
 			t.Errorf("%s changed to %s", body, got)
+		}
+	}
+}
+
+func TestMaskQuery(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[string]string{
+		"":                             "",
+		"page=1&search=a%20b&flag":     "page=1&search=a%20b&flag",
+		"AccessKey=abc&page=1":         "AccessKey=[REDACTED]&page=1",
+		"api%5Ftok%65n=abc":            "api%5Ftok%65n=[REDACTED]",
+		"bad%zz=abc&password=a=b&x=y=": "bad%zz=[REDACTED]&password=[REDACTED]&x=y=",
+	} {
+		if got := MaskQuery(query); got != want {
+			t.Errorf("MaskQuery(%q) = %q, want %q", query, got, want)
 		}
 	}
 }

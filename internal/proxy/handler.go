@@ -156,11 +156,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	var unexpected *bunny.UnexpectedStatusError
 	var unreadable *bunny.UnreadableAnswerError
 	switch {
-	case errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled):
-		// Nobody gets this answer. The status is for the log and the metrics.
-		logger.Info("client disconnected before bunny.net answered", "method", r.Method,
-			"route", chi.RouteContext(r.Context()).RoutePattern())
-		w.WriteHeader(statusClientClosedRequest)
+	case middleware.ClientGone(w, r, slog.Default(), err):
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, bunny.ErrUnauthorized):
@@ -187,8 +183,9 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusGatewayTimeout,
 			"bunny.net did not answer in time. "+mayHaveBeenApplied)
 	case isUpstreamServerError(err):
-		// bunny.net's own 5xx text goes to the log only.
-		logger.Error("bunny.net server error", "error", err)
+		// bunny.net's own text can repeat the request. Only the debug log of
+		// bunny.LoggingTransport has it.
+		logger.Error("bunny.net server error", "status", upstreamStatus(err), "error", err)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("bunny.net returned an error (HTTP %d). %s", upstreamStatus(err), mayHaveBeenApplied))
 	case isUpstreamUnreachable(err):
@@ -241,10 +238,6 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
-
-// statusClientClosedRequest is what nginx logs for a client that disconnects
-// before the answer. HTTP has no status for it.
-const statusClientClosedRequest = 499
 
 // mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
 // may have applied a change although it did not confirm it.
@@ -589,7 +582,7 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log the request
-	h.log(r.Context()).Info("list zones", "page", opts.Page, "per_page", opts.PerPage, "search", opts.Search)
+	h.log(r.Context()).Info("list zones", "page", opts.Page, "per_page", opts.PerPage)
 
 	// Return successful response
 	writeJSON(w, r, http.StatusOK, result)

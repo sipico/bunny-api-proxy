@@ -2,11 +2,13 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -36,14 +38,19 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			var err error
 			canUseMasterKey, err = h.bootstrap.CanUseMasterKey(ctx)
 			if err != nil {
-				h.log(ctx).Error("failed to check bootstrap state", "error", err)
-				http.Error(w, "Internal error", http.StatusInternalServerError)
+				h.authError(w, r, "failed to check bootstrap state", err)
 				return
 			}
 		}
 
 		// Check against unified tokens (Issue 147)
 		unifiedToken, err := h.validateUnifiedToken(ctx, token)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			// Before anything depends on the master key: the answer must not
+			// tell it from an unknown key (see above).
+			h.authError(w, r, "failed to look up the token", err)
+			return
+		}
 
 		// Master key is allowed only during bootstrap (UNCONFIGURED state)
 		if isMasterKey && canUseMasterKey {
@@ -59,7 +66,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if err == nil && unifiedToken != nil && unifiedToken.IsExpired(time.Now()) {
+		if unifiedToken != nil && unifiedToken.IsExpired(time.Now()) {
 			// Optional expiry (issue #400)
 			ctx = auth.WithToken(ctx, unifiedToken) // so that the log names it
 			auth.LogRefusal(ctx, h.logger, r, auth.ReasonExpired, "expired token used", "expired_at", unifiedToken.ExpiresAt)
@@ -67,7 +74,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if err == nil && unifiedToken != nil {
+		if unifiedToken != nil {
 			// Add token and admin status to context
 			ctx = auth.WithToken(ctx, unifiedToken)
 			ctx = auth.WithAdmin(ctx, unifiedToken.IsAdmin)
@@ -80,6 +87,15 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 		auth.LogRefusal(ctx, h.logger, r, auth.ReasonInvalid, "invalid admin token attempt")
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
 	})
+}
+
+// authError logs a failure of the storage and answers 500.
+func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	if middleware.ClientGone(w, r, h.logger, err) {
+		return
+	}
+	h.log(r.Context()).Error(msg, "error", err)
+	http.Error(w, "Internal error", http.StatusInternalServerError)
 }
 
 // refuseMasterKey answers a request with the locked master key. The hint goes

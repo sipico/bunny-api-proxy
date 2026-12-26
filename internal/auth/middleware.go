@@ -63,8 +63,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		// First, check if this is the master key (only during UNCONFIGURED state)
 		isMasterKeyValid, err := m.bootstrap.ValidateMasterKey(ctx, apiKey)
 		if err != nil {
-			logging.FromContext(ctx, slog.Default()).Error("failed to check bootstrap state", "error", err)
-			writeJSONError(w, http.StatusInternalServerError, "internal error")
+			internalError(w, r.WithContext(ctx), "failed to check bootstrap state", err)
 			return
 		}
 
@@ -88,8 +87,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 				writeJSONError(w, http.StatusUnauthorized, "invalid API key")
 				return
 			}
-			logging.FromContext(ctx, slog.Default()).Error("failed to look up the token", "error", err)
-			writeJSONError(w, http.StatusInternalServerError, "internal error")
+			internalError(w, r.WithContext(ctx), "failed to look up the token", err)
 			return
 		}
 
@@ -111,8 +109,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		if !token.IsAdmin {
 			perms, err := m.tokens.GetPermissionsForToken(ctx, token.ID)
 			if err != nil {
-				logging.FromContext(ctx, slog.Default()).Error("failed to get permissions", "error", err)
-				writeJSONError(w, http.StatusInternalServerError, "internal error")
+				internalError(w, r.WithContext(ctx), "failed to get permissions", err)
 				return
 			}
 			ctx = WithPermissions(ctx, perms)
@@ -230,6 +227,15 @@ func GetKeyInfo(ctx context.Context) *KeyInfo {
 }
 
 // --- Helper functions ---
+
+// internalError logs a failure of the storage and answers 500.
+func internalError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	if middleware.ClientGone(w, r, slog.Default(), err) {
+		return
+	}
+	logging.FromContext(r.Context(), slog.Default()).Error(msg, "error", err)
+	writeJSONError(w, http.StatusInternalServerError, "internal error")
+}
 
 // extractAccessKey gets API key from "AccessKey" header.
 func extractAccessKey(r *http.Request) string {

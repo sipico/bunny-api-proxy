@@ -103,11 +103,12 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 }
 
 // urlForLog returns the URL of req without the query, for the log and for
-// errors that end up there: a search text can be the value of a record.
+// errors that end up there: a search text can be the value of a record. A
+// password in BUNNY_API_URL is masked.
 func urlForLog(req *http.Request) string {
 	u := *req.URL
 	u.RawQuery = ""
-	return u.String()
+	return u.Redacted()
 }
 
 // decodeAnswer reads the JSON body of an answer into the value v points to. It
@@ -183,6 +184,9 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 	}
 	req, err := http.NewRequestWithContext(ctx, r.method, endpoint, body)
 	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			urlErr.URL = r.path // without BUNNY_API_URL, which can have a password
+		}
 		return nil, failed("create request", err)
 	}
 	req.Header.Set("AccessKey", c.apiKey)

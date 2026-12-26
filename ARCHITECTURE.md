@@ -231,7 +231,8 @@ All secrets are stored as one-way hashes. The master API key is hashed in memory
 - **Default level**: Info
 - **Dynamic adjustment**: Via Admin API without restart
 - **Who did it**: the attributes of a request (`request_id`, then `token_id` and `token_name` after the authentication) are kept in its context. `logging.FromContext` adds them to every line about the request
-- **Never logged**: Tokens and keys, not even in part. Values of records only at debug level
+- **Not logged**: Tokens and keys, not even in part. Values of records, and bunny.net's error texts, which can repeat a request, only at debug level. `logging.NewHandler` hides the proxy's bunny.net key in every line
+- **Client disconnects**: `middleware.ClientGone` tells them from failures, for both APIs
 - **Input from outside**: `logging.NewHandler` cuts off long texts, and JSON escapes line breaks. Requests without a valid token never have their headers, query or body logged
 
 ### Log Levels

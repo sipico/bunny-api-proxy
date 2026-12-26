@@ -92,7 +92,7 @@ func handleRefusedKey(w http.ResponseWriter, r *http.Request, err error) {
 		msg = "bunny.net refused the proxy's API key"
 		attrs = append(attrs, "needs_any_of", strings.Join(needs, ", "))
 	}
-	logging.FromContext(r.Context(), slog.Default()).Error(msg, append(attrs, "error_key", apiErr.ErrorKey, "error_message", apiErr.Message)...)
+	logging.FromContext(r.Context(), slog.Default()).Error(msg, append(attrs, "error_key", apiErr.ErrorKey)...)
 
 	if !auth.IsAdminFromContext(r.Context()) {
 		writeError(w, http.StatusBadGateway,

@@ -509,6 +509,16 @@ func TestAuthMiddleware_PermissionsLoadError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", rec.Code)
 	}
+
+	// No failure if the client disconnected in the meantime
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tokenStore.getPermsErr = context.Canceled
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req.WithContext(ctx))
+	if rec.Code != 499 {
+		t.Errorf("status after a disconnect = %d, want 499", rec.Code)
+	}
 }
 
 func TestExtractAccessKey_ValidKey(t *testing.T) {

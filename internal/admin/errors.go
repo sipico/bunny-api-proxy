@@ -75,3 +75,12 @@ func WriteErrorWithHint(w http.ResponseWriter, status int, code, message, hint s
 		_ = encErr
 	}
 }
+
+// internalError logs a failure, with attrs, and answers 500 with message.
+func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err error, logMsg, message string, attrs ...any) {
+	if middleware.ClientGone(w, r, h.logger, err) {
+		return
+	}
+	h.log(r.Context()).Error(logMsg, append([]any{"error", err}, attrs...)...)
+	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, message)
+}
