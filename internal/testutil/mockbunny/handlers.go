@@ -289,6 +289,7 @@ func (req *AddRecordRequest) applyTo(rec *Record) {
 		rec.LatencyZone = req.LatencyZone
 	}
 	set(&rec.SmartRoutingType, req.SmartRoutingType)
+	rec.setGeolocationInfo()
 	set(&rec.Disabled, req.Disabled)
 	set(&rec.EnviromentalVariables, req.EnviromentalVariables)
 	rec.Comment = req.Comment

@@ -115,6 +115,65 @@ func TestRecordFields_AddAndUpdate(t *testing.T) {
 	}
 }
 
+// GeolocationInfo is there for geolocation routing only. Measured (CI runs
+// 51879940128 and 51881562339): the first two adds, and the first record after
+// an update with other fields only. The rest is assumed.
+func TestRecordFields_GeolocationInfo(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	info := func(body string) string {
+		t.Helper()
+		var rec struct{ GeolocationInfo json.RawMessage }
+		if err := json.Unmarshal([]byte(body), &rec); err != nil {
+			t.Fatalf("%v: %s", err, body)
+		}
+		return string(rec.GeolocationInfo)
+	}
+	const (
+		coordinates = `"GeolocationLatitude":52.5,"GeolocationLongitude":13.25`
+		place       = `{"Country":"DE","City":"Grunewald","Latitude":52.5,"Longitude":13.25}`
+		add         = `{"Type":0,"Name":"a","Value":"192.0.2.1",`
+	)
+	zone := s.AddZone("example.com")
+	records := fmt.Sprintf("/dnszone/%d/records", zone)
+	stored := func() string {
+		t.Helper()
+		rec, err := json.Marshal(s.GetZone(zone).Records[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info(string(rec))
+	}
+	for _, tt := range []struct{ body, want string }{
+		{add + `"SmartRoutingType":2,` + coordinates + `}`, place},
+		{add + `"SmartRoutingType":1,"LatencyZone":"DE"}`, "null"},
+		{add + `"SmartRoutingType":0,` + coordinates + `}`, "null"},
+		{add + `"SmartRoutingType":1,` + coordinates + `}`, "null"},
+	} {
+		if status, _, body := call(t, s, "PUT", records, tt.body); status != http.StatusCreated || info(body) != tt.want {
+			t.Errorf("add %s: got %d %s, want GeolocationInfo %s", tt.body, status, body, tt.want)
+		}
+	}
+	// The first record, which stays the first one of the list.
+	for _, tt := range []struct{ body, want string }{
+		{`{"Type":0,"Name":"a","Value":"192.0.2.1","Ttl":120}`, place},
+		{`{"GeolocationLatitude":-1.5}`, `{"Country":"DE","City":"Grunewald","Latitude":-1.5,"Longitude":13.25}`},
+		{`{"SmartRoutingType":1}`, "null"},
+		{`{"SmartRoutingType":2,` + coordinates + `}`, place},
+		{`{"SmartRoutingType":0}`, "null"},
+	} {
+		if status, _, body := call(t, s, "POST", records+"/1", tt.body); status != http.StatusNoContent || stored() != tt.want {
+			t.Errorf("update %s: got %d %s, GeolocationInfo %s, want %s", tt.body, status, body, stored(), tt.want)
+		}
+	}
+
+	zone = s.AddZoneWithRecords("seeded.example", []Record{{Name: "a", SmartRoutingType: 2, GeolocationLatitude: 52.5, GeolocationLongitude: 13.25}})
+	if got := stored(); got != place {
+		t.Errorf("AddZoneWithRecords: got %s, want %s", got, place)
+	}
+}
+
 // Assumed, not measured.
 func TestRecordFields_AddChecks(t *testing.T) {
 	t.Parallel()

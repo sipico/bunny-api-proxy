@@ -165,6 +165,7 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		}
 		// AutoSslIssuance always defaults to true in real API
 		records[i].AutoSslIssuance = true
+		records[i].setGeolocationInfo()
 	}
 	zone.insertRecords(records...)
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}

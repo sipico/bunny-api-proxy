@@ -465,6 +465,11 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		return answer
 	}
 
+	// What bunny.net adds to a record with geolocation routing, by name. The
+	// other records have null.
+	geolocationInfo := map[string]any{
+		"geolocation": map[string]any{"Country": "DE", "City": "Grunewald", "Latitude": 52.5, "Longitude": 13.25},
+	}
 	leftOut := make(map[any]map[string]any) // by record ID
 	for _, sample := range []struct {
 		typ         int
@@ -481,7 +486,9 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		add := maps.Clone(update)
 		add["Ttl"] = 300
 		maps.Copy(add, sample.fields)
-		id := send("PUT", records, add)["Id"]
+		created := send("PUT", records, add)
+		require.Equal(t, geolocationInfo[sample.name], created["GeolocationInfo"], "answer to the add of %s", sample.name)
+		id := created["Id"]
 		send("POST", fmt.Sprintf("%s/%.0f", records, id), update)
 		leftOut[id] = sample.fields
 	}
@@ -492,6 +499,7 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		order = append(order, after["Name"])
 		require.Contains(t, leftOut, after["Id"])
 		require.EqualValues(t, 120, after["Ttl"], "the update of %v", after["Name"])
+		require.Equal(t, geolocationInfo[after["Name"].(string)], after["GeolocationInfo"], "%v in the list", after["Name"])
 		for field, sent := range leftOut[after["Id"]] {
 			require.EqualValues(t, sent, after[field], "%s of %v", field, after["Name"])
 		}

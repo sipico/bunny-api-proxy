@@ -323,6 +323,48 @@ func TestRecordFields_Answers(t *testing.T) {
 	})
 }
 
+// TestRecordFields_GeolocationInfo: the place that bunny.net adds to a record
+// with geolocation routing reaches admin and scoped tokens unchanged, in every
+// answer with the record.
+func TestRecordFields_GeolocationInfo(t *testing.T) {
+	const want = `{"Country":"DE","City":"Grunewald","Latitude":52.5,"Longitude":13.25}` // measured
+	e := newMatrixEnv(t)
+	e.tokens["scoped to A"] = e.createToken(t, e.tokens[roleAdmin], fmt.Sprintf(
+		`{"name":"a","is_admin":false,"zones":[%d],"actions":["list_records","add_record"],"record_types":["A"]}`, e.allowedZone)).Token
+	zone := fmt.Sprintf("/dnszone/%d", e.allowedZone)
+	for _, role := range []string{roleAdmin, "scoped to A"} {
+		body := fmt.Sprintf(`{"Type":0,"Name":"geo %s","Value":"192.0.2.1","SmartRoutingType":2,"GeolocationLatitude":52.5,"GeolocationLongitude":13.25}`, role)
+		for _, rq := range []struct{ method, path, body string }{
+			{http.MethodPut, zone + "/records", body},
+			{http.MethodGet, zone + "/records", ""},
+			{http.MethodGet, zone, ""},
+			{http.MethodGet, "/dnszone", ""},
+		} {
+			status, answer := e.do(role, rq.method, rq.path, rq.body)
+			found := false
+			for _, raw := range recordsIn(t, string(answer)) {
+				var rec struct {
+					Name            string
+					GeolocationInfo json.RawMessage
+				}
+				if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+					t.Fatal(err)
+				}
+				if rec.Name != "geo "+role {
+					continue
+				}
+				found = true
+				if !sameJSON(t, string(rec.GeolocationInfo), want) {
+					t.Errorf("%s: %s %s: GeolocationInfo = %s, want %s", role, rq.method, rq.path, rec.GeolocationInfo, want)
+				}
+			}
+			if !found {
+				t.Errorf("%s: %s %s: %d, record not found: %s", role, rq.method, rq.path, status, answer)
+			}
+		}
+	}
+}
+
 // TestRecordFields_AcmeSh: acme.sh (dnsapi/dns_bunny.sh) finds the record to
 // remove with a text pattern on the zone, so the order of the fields matters.
 // If it finds nothing, it reports no error and the record stays.
