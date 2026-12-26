@@ -62,6 +62,16 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
 - **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
 - **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
+- **The permissions of a token have the documented names in all answers.** `GET /admin/api/whoami` and `GET /admin/api/tokens/{id}` used other names than the documentation and `POST /admin/api/tokens/{id}/permissions`. **If a script reads the old names, change them:**
+
+  | Before | Now |
+  |--------|-----|
+  | `ID` | `id` |
+  | `ZoneID` | `zone_id` |
+  | `AllowedActions` | `allowed_actions` |
+  | `RecordTypes` | `record_types` |
+  | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
+  | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
 
 ## Release 2026.12.1
 
