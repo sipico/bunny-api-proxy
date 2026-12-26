@@ -39,7 +39,8 @@ func newLogEnv(t *testing.T) *logEnv {
 
 // send sends one request with its own request ID. It returns the status and
 // the lines that the request added to the log, by message. It checks what is
-// true for every line: valid JSON, with the request ID, without a secret.
+// true for every line: valid JSON, with the request ID, without a secret. And
+// the metrics count a refused request once, for the reason in the log.
 func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map[string]map[string]any) {
 	t.Helper()
 	e.sent++
@@ -51,11 +52,13 @@ func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map
 	if key := e.tokens[role]; key != "" {
 		req.Header.Set("AccessKey", key)
 	}
+	failures := metricSeries(t, authFailuresName, "reason")
 	w := httptest.NewRecorder()
 	e.handler.ServeHTTP(w, req)
 
 	added := e.logs()[before:]
 	entries := parseLog(t, added)
+	checkFailuresCounted(t, failures, entries)
 	lines := map[string]map[string]any{}
 	for _, entry := range entries {
 		if entry["request_id"] != id {
@@ -74,6 +77,21 @@ func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map
 		}
 	}
 	return w.Code, lines
+}
+
+// checkFailuresCounted compares the auth failures since before with the lines
+// that have a reason. A failure of the database or a client that left has none.
+func checkFailuresCounted(t *testing.T, before map[string]float64, entries []map[string]any) {
+	t.Helper()
+	logged := map[string]float64{}
+	for _, entry := range entries {
+		if reason, ok := entry["reason"].(string); ok {
+			logged[reason]++
+		}
+	}
+	if counted := increased(before, metricSeries(t, authFailuresName, "reason")); !maps.Equal(counted, logged) || len(logged) > 1 {
+		t.Errorf("the metrics count %v, the log has %v", counted, logged)
+	}
 }
 
 // parseLog reads the lines of a log. Each one must be a JSON object that names
@@ -121,8 +139,7 @@ func wantLine(t *testing.T, lines map[string]map[string]any, msg string, want ma
 
 // TestRequestLog_EveryRoute sends every request of the authorization matrix
 // as every role. send checks each line. Each request gets one summary line.
-// A refused one also gets one WARN line that says why, and who it was, and
-// the metrics count it for the same reason.
+// A refused one also gets one WARN line that says why, and who it was.
 func TestRequestLog_EveryRoute(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newLogEnv(t)
@@ -133,9 +150,7 @@ func TestRequestLog_EveryRoute(t *testing.T) {
 		}
 		for _, role := range []string{roleNoKey, roleInvalid, roleExpired, roleMaster, roleScoped, roleAdmin} {
 			method, path, body := c.req(e.matrixEnv)
-			failures := metricSeries(t, authFailuresName, "reason")
 			status, lines := e.send(t, role, method, path, body)
-			counted := increased(failures, metricSeries(t, authFailuresName, "reason"))
 			summary := map[string]any{"level": "INFO", "method": method, "path": strings.SplitN(path, "?", 2)[0],
 				"status": status, "remote_addr": "192.0.2.1:1234", "token_name": nil}
 			if !c.public {
@@ -146,15 +161,6 @@ func TestRequestLog_EveryRoute(t *testing.T) {
 			reason := reasons[role]
 			if role == roleScoped && status == http.StatusForbidden {
 				reason = "permission_denied"
-			}
-			logged := map[string]float64{}
-			for _, line := range lines {
-				if line["reason"] != nil {
-					logged[fmt.Sprint(line["reason"])]++
-				}
-			}
-			if !maps.Equal(counted, logged) {
-				t.Errorf("%s as %s: the metrics count %v, the log has %v", c.route, role, counted, logged)
 			}
 			if c.public || reason == "" {
 				continue
@@ -525,8 +531,12 @@ func TestRequestLog_ClientLeftEarly(t *testing.T) {
 			before := len(e.logs())
 			req := httptest.NewRequestWithContext(gone, http.MethodGet, path, nil)
 			req.Header.Set("AccessKey", e.tokens[role])
+			failures := metricSeries(t, authFailuresName, "reason")
 			w := httptest.NewRecorder()
 			e.handler.ServeHTTP(w, req)
+			if counted := increased(failures, metricSeries(t, authFailuresName, "reason")); len(counted) != 0 {
+				t.Errorf("%s as %s: auth failures %v, want none", path, role, counted)
+			}
 			if w.Code != 499 || w.Body.Len() != 0 {
 				t.Errorf("%s as %s: answer %d %s, want 499 without a body", path, role, w.Code, w.Body)
 			}
@@ -538,6 +548,26 @@ func TestRequestLog_ClientLeftEarly(t *testing.T) {
 				if entry["level"] != "INFO" {
 					t.Errorf("%s as %s: %v, want INFO", path, role, entry)
 				}
+			}
+		}
+	}
+}
+
+// TestRequestLog_DatabaseFails: that is not a wrong key, in the log or in the
+// metrics.
+func TestRequestLog_DatabaseFails(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newLogEnv(t)
+	_ = e.store.Close()
+	for _, path := range []string{"/dnszone", "/admin/api/tokens"} {
+		for _, role := range []string{roleInvalid, roleScoped, roleAdmin} {
+			failures := metricSeries(t, authFailuresName, "reason")
+			status, lines := e.send(t, role, http.MethodGet, path, "")
+			if status != http.StatusInternalServerError {
+				t.Errorf("%s as %s: status %d, want 500", path, role, status)
+			}
+			if counted := increased(failures, metricSeries(t, authFailuresName, "reason")); len(counted) != 0 {
+				t.Errorf("%s as %s: auth failures %v, want none: %v", path, role, counted, lines)
 			}
 		}
 	}
