@@ -568,7 +568,7 @@ For running on Linux servers without containers, including a Raspberry Pi with a
 
 **Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
 ```bash
-VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 case "$(uname -m)" in
   x86_64)  ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;   # Raspberry Pi 3/4/5 with a 64-bit OS

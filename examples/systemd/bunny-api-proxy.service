@@ -21,7 +21,7 @@
 #    so that only a reverse proxy with TLS on this machine can reach it)
 #
 # 4. Download the binary and check it (amd64; use arm64 for a Raspberry Pi):
-#    VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+#    VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 #    BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
 #    # Installs only if the checksum is right (OK)
 #    curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-amd64" &&
