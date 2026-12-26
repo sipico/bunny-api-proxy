@@ -19,7 +19,7 @@ func TestNewHandler_LongTexts(t *testing.T) {
 	marked := short + "[cut off after 500 bytes]"
 	var nilError *json.SyntaxError // its Error method panics
 	var logs bytes.Buffer
-	slog.New(NewHandler(&logs, slog.LevelInfo)).With("caller", long).Info("message",
+	slog.New(NewHandler(&logs, slog.LevelInfo, "")).With("caller", long).Info("message",
 		"text", long, "limit", short, "error", errors.New(long), "nil_error", nilError,
 		"number", 7, "body", long, "query_params", long, "stack", long)
 
@@ -55,5 +55,18 @@ func TestWith(t *testing.T) {
 		if got := log(tc.ctx); got != tc.want {
 			t.Errorf("attributes %q, want %q", got, tc.want)
 		}
+	}
+}
+
+// TestNewHandler_HidesKey: also in headers and bodies, and no part of a key
+// is left where a text is cut off.
+func TestNewHandler_HidesKey(t *testing.T) {
+	t.Parallel()
+	const key = "0123456789-the-key"
+	var logs bytes.Buffer
+	slog.New(NewHandler(&logs, slog.LevelInfo, key)).Info("m", "body", "a "+key, "headers", map[string]string{"X": key},
+		"cut", strings.Repeat("x", maxValue-5)+key)
+	if got := logs.String(); strings.Contains(got, "01234") || strings.Count(got, redacted) != 2 || !json.Valid(logs.Bytes()) {
+		t.Errorf("log: %s", got)
 	}
 }

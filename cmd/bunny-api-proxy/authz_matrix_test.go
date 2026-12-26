@@ -407,13 +407,19 @@ func matrixCases() []matrixCase {
 		cases = append(cases, recordCase(http.MethodPost, "admin only field "+field,
 			func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, body, http.StatusBadRequest))
 	}
-	return cases
+	// The same fields with the values that the record has anyway.
+	return append(cases,
+		addCase(http.MethodPut, "Terraform", func(e *matrixEnv) int64 { return e.allowedZone }, terraformAdd, http.StatusCreated),
+		recordCase(http.MethodPost, "Terraform", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, terraformUpdate, http.StatusNoContent),
+		hiddenRecordCase(http.MethodPost, "Terraform, A record", terraformUpdate, http.StatusNotFound),
+		recordCase(http.MethodPost, "Terraform, record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, terraformUpdate, http.StatusForbidden))
 }
 
-// adminOnlyRecordFields are the fields of a record that reach beyond it.
+// adminOnlyRecordFields are the fields of a record that reach beyond it, with
+// values that neither a new record nor the TXT record of the matrix has.
 var adminOnlyRecordFields = []string{
 	`"PullZoneId":42`, `"ScriptId":43`, `"Accelerated":true`, `"EnviromentalVariables":[{"Name":"K","Value":"V"}]`,
-	`"AutoSslIssuance":true`, `"MonitorType":1`,
+	`"AutoSslIssuance":false`, `"MonitorType":1`,
 }
 
 // seesOnlyAllowedZone checks that a zone list has the allowed zone and

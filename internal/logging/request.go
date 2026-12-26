@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 )
 
 // maxValue is how many bytes of a text are logged at most. Much of what is
@@ -17,11 +18,39 @@ const maxValue = 500
 // break or forge a line. Long texts are cut off, see maxValue. The exceptions
 // are bodies and query parameters, which are only logged at debug level and
 // with a valid token, and the stack of a panic.
-func NewHandler(w io.Writer, level slog.Leveler) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: cutOff})
+//
+// key is the proxy's bunny.net key. It is replaced wherever it appears in a
+// line, for example if bunny.net repeats a request in its answer.
+func NewHandler(w io.Writer, level slog.Leveler, key string) slog.Handler {
+	hide := strings.NewReplacer()
+	if len(key) >= minKey {
+		hide = strings.NewReplacer(key, redacted)
+	}
+	return slog.NewJSONHandler(redactingWriter{w, hide}, &slog.HandlerOptions{Level: level,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr { return cutOff(a, hide) }})
 }
 
-func cutOff(_ []string, a slog.Attr) slog.Attr {
+// minKey is the length from which a key is replaced in the log. bunny.net's
+// are longer; replacing a short one from a test would damage the lines.
+const minKey = 16
+
+// redactingWriter hides the key in complete lines, also in headers.
+type redactingWriter struct {
+	io.Writer
+	hide *strings.Replacer
+}
+
+// Write implements io.Writer.
+func (w redactingWriter) Write(line []byte) (int, error) {
+	if _, err := w.hide.WriteString(w.Writer, string(line)); err != nil {
+		return 0, err
+	}
+	return len(line), nil
+}
+
+// cutOff shortens a long text. It hides the key first, or a part of it could
+// be left at the end.
+func cutOff(a slog.Attr, hide *strings.Replacer) slog.Attr {
 	switch a.Key {
 	case "body", "query_params", "stack":
 		return a
@@ -31,7 +60,10 @@ func cutOff(_ []string, a slog.Attr) slog.Attr {
 	}
 	if a.Value.Kind() == slog.KindString {
 		if s := a.Value.String(); len(s) > maxValue {
-			a.Value = slog.StringValue(s[:maxValue] + fmt.Sprintf("[cut off after %d bytes]", maxValue))
+			if s = hide.Replace(s); len(s) > maxValue {
+				s = s[:maxValue] + fmt.Sprintf("[cut off after %d bytes]", maxValue)
+			}
+			a.Value = slog.StringValue(s)
 		}
 	}
 	return a

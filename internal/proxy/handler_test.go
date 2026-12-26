@@ -380,7 +380,7 @@ func TestHandleBunnyError_Forbidden(t *testing.T) { // not parallel: replaces th
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 		t.Fatalf("want one log line, got %s", logs.String())
 	}
-	if line["level"] != "ERROR" || line["error_key"] != "scopedApiKey.forbidden" || line["error_message"] != "No permission." {
+	if line["level"] != "ERROR" || line["error_key"] != "scopedApiKey.forbidden" || strings.Contains(logs.String(), "No permission.") {
 		t.Errorf("log line %v", line)
 	}
 }
@@ -2811,5 +2811,31 @@ func TestHandleListZones_FiltersRecordsForScopedTokens(t *testing.T) {
 	}
 	if len(admin.Items) != 2 || len(admin.Items[0].Records) != 2 {
 		t.Errorf("admin sees %+v, want both zones with all records", admin.Items)
+	}
+}
+
+// brokenWriter is the connection to a client that has disconnected.
+type brokenWriter struct{ http.ResponseWriter }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+// TestWriteJSON_Failure: a failed write is logged as an error, unless the
+// request has ended.
+func TestWriteJSON_Failure(t *testing.T) { // not parallel: replaces the default logger
+	old := slog.Default()
+	defer slog.SetDefault(old)
+	for _, ended := range []bool{false, true} {
+		var logs bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		ctx, cancel := context.WithCancel(t.Context())
+		if ended {
+			cancel()
+		}
+		r := newTestRequest(http.MethodGet, "/", nil, nil).WithContext(ctx)
+		writeJSON(brokenWriter{httptest.NewRecorder()}, r, http.StatusOK, "data")
+		cancel()
+		if logged := strings.Contains(logs.String(), "failed to encode JSON response"); logged == ended {
+			t.Errorf("request ended %v: log %q", ended, logs.String())
+		}
 	}
 }

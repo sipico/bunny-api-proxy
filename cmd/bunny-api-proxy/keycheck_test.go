@@ -325,17 +325,17 @@ func TestCheckBunnyKey_ZoneFails(t *testing.T) {
 // The text cannot add a line or a field to the log.
 func TestCheckBunnyKey_RefusalText(t *testing.T) {
 	const byKey = `{"ErrorKey":"scopedApiKey.forbidden","Message":"No permission."}`
-	const other = `{"ErrorKey":"gateway","Message":"x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"}`
-	const otherMessage = "x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"
+	const other = `{"ErrorKey":"x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]","Message":"Text."}`
+	const otherKey = "x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"
 	for _, tc := range []struct {
 		name, list, zone1, zone2 string
-		wantKey, wantMessage     string
+		wantKey                  string
 	}{
-		{"all name the key", byKey, byKey, byKey, "scopedApiKey.forbidden", "No permission."},
-		{"only the list does not", other, byKey, byKey, "gateway", otherMessage},
-		{"only the first zone does not", byKey, other, byKey, "gateway", otherMessage},
-		{"only the second zone does not", byKey, byKey, other, "gateway", otherMessage},
-		{"no structured answer", byKey, "<html>", other, "", ""},
+		{"all name the key", byKey, byKey, byKey, "scopedApiKey.forbidden"},
+		{"only the list does not", other, byKey, byKey, otherKey},
+		{"only the first zone does not", byKey, other, byKey, otherKey},
+		{"only the second zone does not", byKey, byKey, other, otherKey},
+		{"no structured answer", byKey, "<html>", other, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -344,8 +344,8 @@ func TestCheckBunnyKey_RefusalText(t *testing.T) {
 			}))
 			defer srv.Close()
 			line := runKeyCheckWithStore(t, srv.URL, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2}))
-			if line["error_key"] != tc.wantKey || line["error_message"] != tc.wantMessage {
-				t.Errorf("error key %q and message %q, want %q and %q", line["error_key"], line["error_message"], tc.wantKey, tc.wantMessage)
+			if line["error_key"] != tc.wantKey || line["error_message"] != nil {
+				t.Errorf("error key %q and message %q, want %q and no message", line["error_key"], line["error_message"], tc.wantKey)
 			}
 			msg, _ := line["msg"].(string)
 			if !reflect.DeepEqual(line["zones_refused"], any([]any{1., 2.})) || !reflect.DeepEqual(line["zones_ok"], any([]any{})) ||

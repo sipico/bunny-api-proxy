@@ -121,10 +121,11 @@ For each request:
   3. Check if key has permission for this zone
   4. Check if action is in allowed_actions for that zone
   5. For add_record and update_record: check if record type is in allowed_record_types
-  6. For add_record and update_record: check that the body has no admin-only field
-     (such as PullZoneId or ScriptId, see API.md)
-  7. For update_record and delete_record: check the type of the existing record too
+  6. For update_record and delete_record: check the type of the existing record too
      (if it is not allowed: the same 404 as for a record that does not exist)
+  7. For add_record and update_record: check that the body sets or changes no
+     admin-only field (such as PullZoneId, see API.md). In an update, ScriptId and
+     EnviromentalVariables are always refused, already before step 6
   8. Deny if any check fails
 ```
 
@@ -347,7 +348,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list or create zones or check the availability of a domain, so admin tokens get `502` for that (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log. **A zone that you make later is not covered** by such a key: create a new key that includes it.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
    - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
-   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key` and `error_message`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
+   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
    - When you create a token or add a permission, the answer has a warning for a zone that the key cannot reach or that does not exist.
    - A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used. The log line `bunny.net refused the proxy's API key` has the zone and the permissions of which the key needs one (`needs_any_of`). An admin token gets the same information in the answer. A scoped token does not: it only learns that the proxy's key is the problem.
 
@@ -389,8 +390,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - ✅ Denied requests, with the token and, in the DNS API, the action, zone and record type
    - ✅ Every change of a zone, record, token or permission, with the token that made it
    - ✅ Errors of the proxy and of bunny.net
-   - ❌ Tokens and keys, not even in part
-   - ❌ Values of records, headers, queries and bodies (only at level `debug`, and only of requests with a valid token)
+   - ❌ Tokens and keys, not even in part (but do not put one into the path of a URL: paths are logged)
+   - ❌ Values of records, headers, queries, bodies and bunny.net's error texts (only at level `debug`, and only of requests with a valid token)
 
    The remote address is the one of the connection. Behind a reverse proxy, that is always the reverse proxy: look up the client in its log.
 
@@ -507,7 +508,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Threat**: API keys accidentally logged or committed to version control
 
 **Mitigation**:
-- Keys and tokens are never logged by the proxy, not even in part (only the ID and name of a token)
+- The proxy does not log the keys and tokens that it gets as keys, not even in part (only the ID and name of a token). A key that a client pastes into the path of a URL is logged with the path
 - Only shown once to user during creation
 - Cannot be recovered from database (SHA-256 hashed)
 - If exposed, revoke immediately via the Admin API (`DELETE /admin/api/tokens/{id}`)

@@ -1135,13 +1135,14 @@ The log goes to standard output. Every line is one JSON object:
 
 - `request_id` is in all lines of a request, and in the `X-Request-ID` header of the answer. A client can choose it with the same header, so it is no proof of who sent a request.
 - `token_id` and `token_name` say which token made the request. Requests with the bunny.net key, which only the first setup accepts, have `master_key` instead. Lines about managing tokens also name the token that was changed, as `id` or `target_token_id`.
-- `Request completed` comes once per request, also for health checks and for requests without a token. It has the path without the query.
+- `Request completed` comes once per request, also for health checks and for requests without a token. It has the path without the query. **Do not put a key into a URL**: a key that a client pastes into the path ends up in the log. `aborted` is `true` if the proxy closed the connection instead of completing the answer, for example after a crash in the middle of it; `status` is then the one already sent, or `0`.
 - `remote_addr` is the address of the connection. **Behind a reverse proxy, that is the reverse proxy**: use its own log for the addresses of your clients.
 - Status `499` means that the client disconnected before the answer. That is not a failure of the proxy or of bunny.net.
 - A text of more than 500 bytes is cut off, except bodies and query parameters at level `debug`, and the stack of a panic. Line breaks and control characters are escaped, so nobody can forge a line. Read the lines with a JSON parser, and do not rely on the order of the attributes.
-- Tokens, keys and the values of records are never logged at level `info` and above. The names of records and zones are. Level `debug` also logs the values, but no tokens and keys: see [API.md](API.md#log-level-management).
+- At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
+- Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
 
-**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added`, `permission deleted` and `log level changed`. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. After a timeout or a broken connection a change may have been applied without such a line: look for `Request completed` with a `status` of `499` or above.
+**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. After a timeout or a broken connection a change may have been applied without such a line: look for `Request completed` with a `status` of `499` or above.
 
 ```bash
 # Everything the token acme-client changed
@@ -1168,7 +1169,7 @@ docker logs bunny-api-proxy | jq -c 'select(.reason)'
 ```
 
 - **Alert on each `permission_denied` and `expired`.** They need a token that exists: it is configured wrongly, or someone else has it.
-- **Alert on the rate of `missing` and `invalid`, not on each line.** Anyone who can reach the proxy can cause them, for example a scanner. Such a request writes two short lines at level `info`. Limit the number of requests [in the reverse proxy](#allow-list-and-rate-limiting), and the size of the log [in Docker](https://docs.docker.com/engine/logging/configure/).
+- **Alert on the rate of `missing` and `invalid`, not on each line.** Anyone who can reach the proxy can cause them, for example a scanner. Such a request writes at most two short lines at level `info`. Limit the number of requests [in the reverse proxy](#allow-list-and-rate-limiting), and the size of the log [in Docker](https://docs.docker.com/engine/logging/configure/).
 - **Alert on level `ERROR`**: bunny.net or the proxy has a problem, for example `upstream authentication failed` (the bunny.net key is invalid).
 
 ## Troubleshooting

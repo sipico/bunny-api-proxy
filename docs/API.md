@@ -308,7 +308,7 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, and tokens and keys in the headers completely (tokens and keys are never logged), but DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, so a new token is not logged. The values of headers and query parameters are masked completely if their name contains `authorization`, `cookie`, `key`, `password`, `secret` or `token`. The proxy's own bunny.net key is masked everywhere. DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script; if bunny.net repeats them inside an error text, they are not masked.
 
 - **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
 - **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are not cut off.
@@ -529,7 +529,7 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 
 **Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
 
-**Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them, whatever its value, gets `400` and nothing is changed:
+**Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them with a value that would change something gets `400`, and nothing is changed:
 
 ```json
 {
@@ -537,6 +537,17 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
   "message": "Only an admin token may set these fields: PullZoneId. Leave them out."
 }
 ```
+
+A scoped token may send these fields with the value that the record has anyway, because bunny.net's Terraform provider and CLI do that. The proxy then accepts the request, but does not send the field to bunny.net:
+
+| Field | New record | Update |
+|-------|------------|--------|
+| `Accelerated`, `MonitorType` | `false`, `0` | the value of the record |
+| `AutoSslIssuance` | `true` (the default) | the value of the record |
+| `PullZoneId` | `0` | for a record with `Accelerated: true`, its `AcceleratedPullZoneId`; otherwise refused |
+| `ScriptId`, `EnviromentalVariables` | `0`, `[]` | always refused, because a scoped token cannot see what the record has |
+
+If an admin changes one of these values in a record that Terraform manages with a scoped token, set the same value in the Terraform configuration (for example `monitor_type = "Ping"`). Otherwise Terraform tries to change it back and gets this `400`.
 
 **In answers**, a scoped token always gets `null` for `LinkName` and `EnviromentalVariables`, because they can show names and settings of other resources in the account. `AcceleratedPullZoneId` is shown on purpose: it is only a number that says how this record is served.
 
@@ -566,7 +577,7 @@ Update an existing DNS record, like bunny.net's endpoint of the same path.
 **Authentication:** AccessKey required
 **Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type of a record
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Type`, `Name` and `Value`, so a disabled record stays disabled. This was measured (`Type` only with the body `{}`), but bunny.net does not document it. The fields for admin tokens are not measured. The proxy adds no fields. A scoped token cannot send the six fields for admin tokens; if a record has special values in them, update it with an admin token.
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Type`, `Name` and `Value`, so a disabled record stays disabled. This was measured (`Type` only with the body `{}`), but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
 
 **Example Request (rotate an ACME challenge value):**
 ```bash
@@ -709,11 +720,11 @@ The URL and headers of a request are together limited to about 32 KB. The answer
 
 When the proxy receives an error from the bunny.net API:
 - **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
-- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **429 Too Many Requests** (from bunny) → Returns `429 Too Many Requests` with `bunny.net limits the number of requests. Wait before you try again.` The request was not carried out (a delete that the proxy repeated after a 5xx may have been, the first time). The answer has a `Retry-After` header if bunny.net sent a valid one of at most one day: a number of seconds or an HTTP date.
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message. Without a message: `400`, `409`, `413`, `415` and `422` stay, with `bunny.net refused the request (HTTP 400).` and so on; the others become `502 Bad Gateway`
-- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. A status below 400 that the endpoint should not have also becomes `502`.
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only in the log at level `debug`. A status below 400 that the endpoint should not have also becomes `502`.
 - **3xx** (from bunny) → Returns `502 Bad Gateway`. bunny.net's API does not redirect, and the proxy never follows a redirect, because its bunny.net key would go along. If you see this, check `BUNNY_API_URL`.
 - **A single answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. The limit is for each answer from bunny.net, not for the whole request to the proxy, which can need several (such as all pages of a record list). If a list of zones is too large, ask for fewer zones at a time with `perPage`.
 - **A success status, but an answer that is not readable** (from bunny, for example no JSON) → Returns `502 Bad Gateway`. A change was probably applied.

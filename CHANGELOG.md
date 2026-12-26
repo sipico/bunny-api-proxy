@@ -8,6 +8,7 @@
 - **Every line is JSON.** One line per request was coloured plain text and ignored the log level. Errors that end the proxy were plain text too.
 - **A client that disconnects no longer looks like a failure of bunny.net.** It was logged as `bunny.net unreachable` at level `ERROR` and counted as status `502`.
 - **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
+- **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. The other levels have the status and `error_key`.
 - Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
@@ -15,20 +16,27 @@
 | Before | Now |
 |--------|-----|
 | Plain text line per request (`"GET http://... HTTP/1.1" from ... - 200 ...`) | `Request completed` with `method`, `path` (without the query), `status`, `duration_ms`, `size`, `remote_addr` |
-| `bunny.net unreachable` for a client that disconnects | `client disconnected before bunny.net answered` (`INFO`). `Request completed` has status `499` |
-| `Bunny API call failed` for a call that was cancelled | `Bunny API call cancelled` (`INFO`) |
+| `bunny.net unreachable` for a client that disconnects | `client disconnected before the answer` (`INFO`). `Request completed` has status `499` |
+| `Bunny API call failed` for a call that was cancelled | `Bunny API call cancelled` (`INFO`), and no `HTTP request failed after retries` |
 | `Server failed: <error>`, plain text on standard error | `Server failed` (`ERROR`) with `error`, on standard output |
 | Order of the attributes | `request_id`, `token_id` and `token_name` come directly after `msg` |
 | `Server starting`: `logLevel`, `listenAddr` | `log_level`, `listen_addr` |
 | `list zones`: `perPage` | `per_page` |
 | `create zone`: `zoneID` | `zone_id` |
 | `add record`, `update record`: `type` (a number) | `record_type` (a name such as `TXT`, as in permissions). `add record` also has `record_id` |
+| `add record`, `update record`: `name` is `null` if the request has none | `""` |
+| `list zones`: `search` | Not logged |
 | `trigger DNS scan`: `zone_id` and `domain`, one of them `null` | Only the one that was given |
 | `permission added`, `permission deleted` and errors about the permissions of a token: `token_id` was the token that is changed | `target_token_id`. `token_id` is now always the token that made the request |
 | `url` of `HTTP request failed` and the URL in error texts, with the query | Without the query: a search text can be the value of a record |
-| `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]` |
+| `HTTP request failed, retrying`: `reason` (`server error: 502 502 Bad Gateway`) | `status` (`502`). Only refused requests have a `reason` |
+| `error_message` in `bunny.net refused the proxy's API key`, `bunny.net refused a request, ...` and `bunny.net key is limited: ...` | Not logged, see above |
+| `error` with bunny.net's text (`bunny: key: text`) | Without the text, with the status (`bunny: key (status 500)`) |
+| `log level changed` (`INFO`), not logged if the new level hides it | `WARN`, always logged |
+| `invalid admin token attempt` when the database fails, with answer `401` | `failed to look up the token` (`ERROR`), with answer `500` |
+| `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]`, also for other names with `key` or `token`. The same for `query_params` |
 
-New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`. `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
+New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 
@@ -52,6 +60,7 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
 - **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
 - **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
+- **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
 
 ## Release 2026.12.1
 

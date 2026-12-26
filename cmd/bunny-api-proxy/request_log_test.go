@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -93,6 +94,10 @@ func parseLog(t *testing.T, logs string) []map[string]any {
 			if name != "body" && strings.Count(line, `,"`+name+`":`) > 1 {
 				t.Errorf("attribute %q is in the line more than once: %s", name, line)
 			}
+		}
+		// The documentation counts refused requests by this attribute.
+		if reason, ok := entry["reason"]; ok && !slices.Contains([]any{"missing", "invalid", "expired", "permission_denied"}, reason) {
+			t.Errorf("reason is not one of the documented ones: %s", line)
 		}
 		entries = append(entries, entry)
 	}
@@ -192,6 +197,8 @@ func TestRequestLog_Denied(t *testing.T) {
 			map[string]any{"action": "delete_zone", "zone_id": e.allowedZone}},
 		{"admin field", http.MethodPut, allowed + "/records", `{"Type":3,"ScriptId":7,` + value, 400, "permission denied",
 			map[string]any{"action": "add_record", "zone_id": e.allowedZone, "record_type": "TXT", "fields": "ScriptId"}},
+		{"changed admin field", http.MethodPost, fmt.Sprintf("%s/records/%d", allowed, e.txtRecord), `{"AutoSslIssuance":false,` + value, 400, "permission denied",
+			map[string]any{"action": "update_record", "zone_id": e.allowedZone, "record_id": e.txtRecord, "record_type": "TXT", "fields": "AutoSslIssuance"}},
 		{"type of the existing record, update", http.MethodPost, fmt.Sprintf("%s/records/%d", allowed, e.aRecord), `{"Ttl":60}`, 404,
 			"record type not permitted for this token",
 			map[string]any{"action": "update_record", "zone_id": e.allowedZone, "record_id": e.aRecord, "record_type": "A"}},
@@ -296,10 +303,10 @@ func TestRequestLog_Tokens(t *testing.T) {
 	_, lines = e.send(t, roleAdmin, http.MethodDelete, path, "")
 	wantLine(t, lines, "token deleted", map[string]any{"token_name": "matrix-admin", "id": made})
 
-	// Also when the new level would hide the line, or the old one did.
-	for _, level := range []string{"error", "info"} {
+	// Whatever the old and the new level hide.
+	for _, level := range []string{"warn", "error", "error", "info"} {
 		_, lines = e.send(t, roleAdmin, http.MethodPost, "/admin/api/loglevel", `{"level":"`+level+`"}`)
-		wantLine(t, lines, "log level changed", map[string]any{"token_name": "matrix-admin", "new_level": level})
+		wantLine(t, lines, "log level changed", map[string]any{"token_name": "matrix-admin", "new_level": level, "level": "WARN"})
 	}
 }
 
@@ -395,8 +402,8 @@ func TestRequestLog_ClientDisconnects(t *testing.T) {
 					lines[fmt.Sprint(entry["msg"])] = entry
 				}
 				wantLine(t, lines, "Bunny API call cancelled", map[string]any{"token_name": "timeout-scoped"})
-				wantLine(t, lines, "client disconnected before bunny.net answered",
-					map[string]any{"method": http.MethodGet, "route": strings.Replace(path, "1", "{zoneID}", 1), "token_name": "timeout-scoped"})
+				wantLine(t, lines, "client disconnected before the answer",
+					map[string]any{"method": http.MethodGet, "path": path, "token_name": "timeout-scoped"})
 				wantLine(t, lines, "Request completed", map[string]any{"status": 499})
 			})
 		})
@@ -440,7 +447,7 @@ func TestRequestLog_UpstreamValues(t *testing.T) {
 	logs := captureStdout(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, `{"ErrorKey":"a\"}\n{\"msg\":\"forged\"}","Message":"\u001b[31m`+strings.Repeat("m", 100_000)+`"}`)
+		_, _ = io.WriteString(w, `{"ErrorKey":"a\"}\n{\"msg\":\"forged\"}\u001b[31m`+strings.Repeat("m", 100_000)+`"}`)
 	}))
 	t.Cleanup(upstream.Close)
 	c, err := initializeComponents(&config.Config{LogLevel: "info", DatabasePath: ":memory:",
@@ -456,10 +463,10 @@ func TestRequestLog_UpstreamValues(t *testing.T) {
 	}
 	found := false
 	for _, entry := range parseLog(t, logs()) {
-		if message, ok := entry["error_message"].(string); ok {
+		if message, ok := entry["error_key"].(string); ok {
 			found = true
 			if len(message) > 600 || !strings.HasSuffix(message, "[cut off after 500 bytes]") {
-				t.Errorf("error_message has %d bytes: %.700s", len(message), message)
+				t.Errorf("error_key has %d bytes: %.700s", len(message), message)
 			}
 		}
 		if entry["msg"] == "forged" {
@@ -467,7 +474,7 @@ func TestRequestLog_UpstreamValues(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("no line with bunny.net's message")
+		t.Error("no line with bunny.net's error key")
 	}
 }
 
@@ -478,8 +485,11 @@ func TestDebugLogging_NoPartOfAKey(t *testing.T) {
 	e := newLogEnv(t)
 	e.setLogLevel(t, "debug")
 	before := len(e.logs())
-	if status, _ := e.do(roleScoped, http.MethodGet, "/dnszone", ""); status != http.StatusOK {
+	if status, _ := e.do(roleScoped, http.MethodGet, "/dnszone?search=visible&AccessKey=key-in-query&Api%5FTo%6ben=key-in-query", ""); status != http.StatusOK {
 		t.Fatalf("status %d", status)
+	}
+	if logs := e.logs()[before:]; strings.Contains(logs, "key-in-query") || !strings.Contains(logs, "search=visible") {
+		t.Errorf("want the query without the values of keys: %s", logs)
 	}
 	for _, msg := range []string{"HTTP Request", "Bunny API request"} {
 		found := false
@@ -499,6 +509,132 @@ func TestDebugLogging_NoPartOfAKey(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no %q with the header AccessKey", msg)
+		}
+	}
+}
+
+// TestRequestLog_ClientLeftEarly: anyone can send requests and disconnect at
+// once. That is not a failure of the proxy, whatever it was doing.
+func TestRequestLog_ClientLeftEarly(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newLogEnv(t)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, path := range []string{"/dnszone", "/admin/api/whoami", "/admin/api/tokens"} {
+		for _, role := range []string{roleInvalid, roleMaster, roleScoped, roleAdmin} {
+			before := len(e.logs())
+			req := httptest.NewRequestWithContext(gone, http.MethodGet, path, nil)
+			req.Header.Set("AccessKey", e.tokens[role])
+			w := httptest.NewRecorder()
+			e.handler.ServeHTTP(w, req)
+			if w.Code != 499 || w.Body.Len() != 0 {
+				t.Errorf("%s as %s: answer %d %s, want 499 without a body", path, role, w.Code, w.Body)
+			}
+			entries := parseLog(t, e.logs()[before:])
+			if len(entries) != 2 {
+				t.Errorf("%s as %s: %d lines, want 2: %v", path, role, len(entries), entries)
+			}
+			for _, entry := range entries {
+				if entry["level"] != "INFO" {
+					t.Errorf("%s as %s: %v, want INFO", path, role, entry)
+				}
+			}
+		}
+	}
+}
+
+// TestRequestLog_Retry: the lines about a retry have the status, no search
+// text and no reason, which only refused requests have (see parseLog).
+func TestRequestLog_Retry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureStdout(t)
+		p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+		if status, _, err := p.do(t, p.admin, http.MethodGet, "/dnszone/1/records?search=secret-query", ""); err != nil || status != http.StatusBadGateway {
+			t.Fatalf("answer %d %v, want 502", status, err)
+		}
+		if strings.Contains(logs(), "secret-query") {
+			t.Errorf("the search text is in the log: %s", logs())
+		}
+		lines := map[string]map[string]any{}
+		for _, entry := range parseLog(t, logs()) {
+			lines[fmt.Sprint(entry["msg"])] = entry
+		}
+		for _, msg := range []string{"HTTP request failed, retrying", "HTTP request failed, no more retries"} {
+			wantLine(t, lines, msg, map[string]any{"status": 502, "url": "http://bunny.example/dnszone/1/records", "token_name": "admin", "reason": nil})
+		}
+	})
+}
+
+// TestRequestLog_ErrorsThatRepeatTheRequest: bunny.net, or a gateway, can
+// repeat the request in its error text. Only the debug log has that text, and
+// it never has the proxy's bunny.net key.
+func TestRequestLog_ErrorsThatRepeatTheRequest(t *testing.T) {
+	const key = "bunny-net-key-0123456789"
+	for _, level := range []string{"info", "debug"} {
+		for _, status := range []int{400, 403, 422, 500, 503, 600} {
+			t.Run(fmt.Sprintf("%d at %s", status, level), func(t *testing.T) {
+				logs := captureStdout(t)
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					message, _ := json.Marshal("error-text " + r.Header.Get("AccessKey") + string(body))
+					w.Header().Set("X-Repeated", r.Header.Get("AccessKey"))
+					w.WriteHeader(status)
+					_, _ = fmt.Fprintf(w, `{"ErrorKey":"the-error-key","Field":"the-field","Message":%s}`, message)
+				}))
+				t.Cleanup(upstream.Close)
+				c, err := initializeComponents(&config.Config{LogLevel: level, DatabasePath: ":memory:",
+					BunnyAPIURL: upstream.URL, BunnyAPIKey: key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = c.store.Close() })
+				e := &matrixEnv{handler: c.mainRouter}
+				e.tokens = map[string]string{roleAdmin: e.createToken(t, key, `{"name":"admin","is_admin":true}`).Token}
+				e.do(roleAdmin, http.MethodPut, "/dnszone/1/records", `{"Type":3,"Name":"x","Value":"secret-value"}`)
+
+				parseLog(t, logs())
+				if strings.Contains(logs(), key) {
+					t.Errorf("bunny.net's key is in the log: %s", logs())
+				}
+				for _, text := range []string{"error-text", "secret-value"} {
+					if strings.Contains(logs(), text) != (level == "debug") {
+						t.Errorf("%q in the log: %v: %s", text, level != "debug", logs())
+					}
+				}
+				if status >= 500 && (!strings.Contains(logs(), "the-error-key") || !strings.Contains(logs(), "the-field") || !strings.Contains(logs(), fmt.Sprint(status))) {
+					t.Errorf("the log has no status, error key and field: %s", logs())
+				}
+			})
+		}
+	}
+}
+
+// TestRequestLog_PasswordInBunnyURL: BUNNY_API_URL can have a password for
+// something in between.
+func TestRequestLog_PasswordInBunnyURL(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	working := strings.Replace(upstream.URL, "http://", "http://user:url-password@", 1)
+	t.Cleanup(upstream.Close)
+	stopped := httptest.NewServer(nil)
+	stopped.Close()
+	for name, url := range map[string]string{
+		"working": working,
+		"stopped": strings.Replace(stopped.URL, "http://", "http://user:url-password@", 1),
+		"invalid": "http://user:url-password@bunny.example:port",
+	} {
+		logs := captureStdout(t)
+		c, err := initializeComponents(&config.Config{LogLevel: "debug", DatabasePath: ":memory:", BunnyAPIURL: url, BunnyAPIKey: matrixMasterKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.store.Close() })
+		e := &matrixEnv{handler: c.mainRouter}
+		e.tokens = map[string]string{roleAdmin: e.createToken(t, matrixMasterKey, `{"name":"admin","is_admin":true}`).Token}
+		if status, _ := e.do(roleAdmin, http.MethodPut, "/dnszone/1/records", `{"Type":3}`); status < 500 {
+			t.Errorf("%s: status %d", name, status)
+		}
+		if strings.Contains(logs(), "url-password") {
+			t.Errorf("%s: the password is in the log: %s", name, logs())
 		}
 	}
 }

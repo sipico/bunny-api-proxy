@@ -48,6 +48,70 @@ func TestE2E_RecordFields_Answer(t *testing.T) {
 	}
 }
 
+// TestE2E_RecordFields_UnchangedAdminOnly: a scoped token may send the
+// admin-only fields with the values that the record has, as bunny.net's
+// Terraform provider does. The proxy leaves them out of the update, so
+// bunny.net must keep them. An admin first gives AutoSslIssuance another value
+// than a new record has. The test uses the values that the record then has,
+// whatever bunny.net made of that. The other two fields keep their first value
+// here, because other values start something outside the record.
+func TestE2E_RecordFields_UnchangedAdminOnly(t *testing.T) {
+	env := testenv.Setup(t)
+	zone := env.CreateTestZones(t, 1)[0]
+	key := createScopedKey(t, env.AdminToken, zone.ID)
+	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
+
+	type adminFields struct {
+		Accelerated     bool
+		AutoSslIssuance bool
+		MonitorType     int
+	}
+	type record struct {
+		ID    int64 `json:"Id"`
+		Value string
+		adminFields
+	}
+	send := func(method, path, key, body string) []byte {
+		t.Helper()
+		resp := proxyRequest(t, method, path, key, []byte(body))
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Less(t, resp.StatusCode, 300, "%s %s: %s", method, body, answer)
+		return answer
+	}
+
+	var added record
+	require.NoError(t, json.Unmarshal(send("PUT", records, key,
+		`{"Type":3,"Name":"unchanged","Value":"one","Ttl":300,"Accelerated":false,"MonitorType":0}`), &added))
+	read := func() record {
+		t.Helper()
+		var all []record
+		resp := proxyRequest(t, "GET", records, key, nil)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NoError(t, decodeRecordList(resp.Body, &all))
+		for _, rec := range all {
+			if rec.ID == added.ID {
+				return rec
+			}
+		}
+		require.Fail(t, "the record is not in the list")
+		return record{}
+	}
+
+	path := fmt.Sprintf("%s/%d", records, added.ID)
+	send("POST", path, env.AdminToken, `{"Type":3,"Name":"unchanged","Value":"one","Ttl":300,"AutoSslIssuance":false}`)
+	before := read()
+	t.Logf("before the update of the scoped token: %+v", before)
+	require.False(t, before.AutoSslIssuance, "with the default value, this test would prove nothing")
+	send("POST", path, key, fmt.Sprintf(`{"Type":3,"Name":"unchanged","Value":"two","Ttl":300,"Accelerated":%t,"MonitorType":%d,"AutoSslIssuance":%t}`,
+		before.Accelerated, before.MonitorType, before.AutoSslIssuance))
+	after := read()
+	assert.Equal(t, "two", after.Value)
+	assert.Equal(t, before.adminFields, after.adminFields, "bunny.net must keep the fields that the proxy left out")
+}
+
 // TestE2E_RecordFields_AdminOnly: a scoped token cannot link a record to a
 // pull zone of the account.
 func TestE2E_RecordFields_AdminOnly(t *testing.T) {

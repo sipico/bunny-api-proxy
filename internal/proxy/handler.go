@@ -156,11 +156,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	var unexpected *bunny.UnexpectedStatusError
 	var unreadable *bunny.UnreadableAnswerError
 	switch {
-	case errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled):
-		// Nobody gets this answer. The status is for the log and the metrics.
-		logger.Info("client disconnected before bunny.net answered", "method", r.Method,
-			"route", chi.RouteContext(r.Context()).RoutePattern())
-		w.WriteHeader(statusClientClosedRequest)
+	case middleware.ClientGone(w, r, slog.Default(), err):
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, bunny.ErrUnauthorized):
@@ -187,8 +183,9 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusGatewayTimeout,
 			"bunny.net did not answer in time. "+mayHaveBeenApplied)
 	case isUpstreamServerError(err):
-		// bunny.net's own 5xx text goes to the log only.
-		logger.Error("bunny.net server error", "error", err)
+		// bunny.net's own text can repeat the request. Only the debug log of
+		// bunny.LoggingTransport has it.
+		logger.Error("bunny.net server error", "status", upstreamStatus(err), "error", err)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("bunny.net returned an error (HTTP %d). %s", upstreamStatus(err), mayHaveBeenApplied))
 	case isUpstreamUnreachable(err):
@@ -241,10 +238,6 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
-
-// statusClientClosedRequest is what nginx logs for a client that disconnects
-// before the answer. HTTP has no status for it.
-const statusClientClosedRequest = 499
 
 // mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
 // may have applied a change although it did not confirm it.
@@ -305,9 +298,12 @@ func isUpstreamUnreachable(err error) bool {
 // up in the zone. A record of another type gets the same 404 as one that is
 // not in the zone, and as bunny.net's own 404 in handleBunnyError, so that the
 // token cannot find out which IDs exist; only the log has the reason. Admins
-// need no lookup. On refusal it writes the response and returns false. It also
-// returns the type of the record, or "" for an admin.
-func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, action auth.Action, zoneID, recordID int64) (recordType string, ok bool) {
+// need no lookup. For an update, update is the request: its admin-only fields
+// must have the values of that same record, and are removed from it, see
+// auth.RemoveAdminOnlyFields. For a delete it is nil. On refusal it writes the
+// response and returns false. It also returns the type of the record, or ""
+// for an admin.
+func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64, update *bunny.AddRecordRequest) (recordType string, ok bool) {
 	permitted, unrestricted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
 	if unrestricted {
 		return "", true
@@ -317,16 +313,32 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 		handleBunnyError(w, r, err)
 		return "", false
 	}
+	refused := func(msg, recType string, attrs ...any) {
+		action := auth.ActionUpdateRecord
+		if update == nil {
+			action = auth.ActionDeleteRecord
+		}
+		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs,
+			"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType)...)
+	}
 	for _, rec := range zone.Records {
 		if rec.ID != recordID {
 			continue
 		}
 		recType := auth.MapRecordTypeToString(rec.Type)
 		if slices.Contains(permitted, recType) {
+			if update == nil {
+				return recType, true
+			}
+			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
+				refused("permission denied", recType, "fields", strings.Join(changed, ", "))
+				auth.WriteAdminOnlyFields(w, changed)
+				return "", false
+			}
+			auth.RemoveAdminOnlyFields(update)
 			return recType, true
 		}
-		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, "record type not permitted for this token",
-			"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType)
+		refused("record type not permitted for this token", recType)
 		break
 	}
 	writeError(w, http.StatusNotFound, "resource not found")
@@ -570,7 +582,7 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log the request
-	h.log(r.Context()).Info("list zones", "page", opts.Page, "per_page", opts.PerPage, "search", opts.Search)
+	h.log(r.Context()).Info("list zones", "page", opts.Page, "per_page", opts.PerPage)
 
 	// Return successful response
 	writeJSON(w, r, http.StatusOK, result)
@@ -1034,6 +1046,11 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The middleware checked that these fields change nothing.
+	if auth.GetKeyInfo(r.Context()) != nil {
+		auth.RemoveAdminOnlyFields(req)
+	}
+
 	// Call client to add record
 	record, err := h.client.AddRecord(r.Context(), zoneID, req)
 	if err != nil {
@@ -1067,8 +1084,9 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The middleware checked the record type in the body, if there is one; the
-	// record being changed must be of a permitted type too.
-	recordType, ok := h.authorizeExistingRecord(w, r, auth.ActionUpdateRecord, zoneID, recordID)
+	// record being changed must be of a permitted type too, and keep the
+	// values that only an admin may set.
+	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, req)
 	if !ok {
 		return
 	}
@@ -1110,7 +1128,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A delete request names no record type: check the existing record's.
-	recordType, ok := h.authorizeExistingRecord(w, r, auth.ActionDeleteRecord, zoneID, recordID)
+	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, nil)
 	if !ok {
 		return
 	}

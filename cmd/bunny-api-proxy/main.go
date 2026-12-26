@@ -78,7 +78,7 @@ func main() {
 	}
 
 	// The same format for errors before the configuration has been read
-	slog.SetDefault(slog.New(logging.NewHandler(os.Stdout, slog.LevelInfo))) // coverage-ignore: main is not called in tests
+	slog.SetDefault(slog.New(logging.NewHandler(os.Stdout, slog.LevelInfo, ""))) // coverage-ignore: main is not called in tests
 
 	if err := run(net.Listen); err != nil { // coverage-ignore: run() errors only occur in production failures
 		slog.Error("Server failed", "error", err) // coverage-ignore: run() errors only occur in production failures
@@ -169,7 +169,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		return nil, fmt.Errorf("invalid log level %q: %w", cfg.LogLevel, err)
 	}
 
-	logger := slog.New(logging.NewHandler(os.Stdout, logLevel))
+	logger := slog.New(logging.NewHandler(os.Stdout, logLevel, cfg.BunnyAPIKey))
 	slog.SetDefault(logger)
 
 	info, _ := debug.ReadBuildInfo() // nil if there is none

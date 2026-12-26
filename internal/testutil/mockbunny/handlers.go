@@ -267,7 +267,8 @@ type AddRecordRequest struct {
 //
 // An update without a Comment erases it, and one without Name, Value, Ttl,
 // Weight, Priority, Flags, Tag, Port, Disabled or the routing fields keeps
-// them (measured, CI runs 51874372360 and 51879940128). Assumed, not measured:
+// them (measured, CI runs 51874372360 and 51879940128), and so does one without
+// AutoSslIssuance (CI run 51918530983, TXT record). Assumed, not measured:
 // the rest is kept too, and null is the same as not in the request.
 // cmd/apiprobe has steps to find out.
 func (req *AddRecordRequest) applyTo(rec *Record) {

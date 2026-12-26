@@ -52,7 +52,7 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		logger.Debug("Bunny API request",
 			"prefix", t.Prefix,
 			"method", req.Method,
-			"url", req.URL.String(),
+			"url", req.URL.Redacted(),
 			"headers", reqHeaders,
 			"body", string(logging.MaskEnvironmentVariables(reqBodyBytes)),
 		)
@@ -121,8 +121,10 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	// DEBUG: Log full response details
 	if isDebug {
 		respHeaders := resp.Header.Clone()
-		if respHeaders.Get("Set-Cookie") != "" {
-			respHeaders.Set("Set-Cookie", "[REDACTED]")
+		for name, values := range respHeaders {
+			if masked := logging.MaskHeader(name, values[0]); masked != values[0] {
+				respHeaders[name] = []string{masked}
+			}
 		}
 		logger.Debug("Bunny API response",
 			"prefix", t.Prefix,
@@ -213,7 +215,7 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			"method", req.Method,
 			"url", urlForLog(req),
 			"attempt", attempt,
-			"reason", fmt.Sprintf("server error: %d %s", resp.StatusCode, resp.Status),
+			"status", resp.StatusCode,
 			"backoff_ms", backoff.Milliseconds(),
 		)
 
