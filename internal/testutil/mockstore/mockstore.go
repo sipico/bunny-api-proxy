@@ -17,18 +17,15 @@ import (
 // If a function field is nil, the method returns a sensible default value.
 type MockStorage struct {
 	// Token operations
-	CreateTokenFunc func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error)
-	// CreateTokenWithExpiryFunc overrides CreateTokenWithExpiry. If nil,
-	// CreateTokenWithExpiry falls back to CreateToken and sets ExpiresAt.
-	CreateTokenWithExpiryFunc func(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error)
-	GetTokenByHashFunc        func(ctx context.Context, keyHash string) (*storage.Token, error)
-	GetTokenByIDFunc          func(ctx context.Context, id int64) (*storage.Token, error)
-	ListTokensFunc            func(ctx context.Context) ([]*storage.Token, error)
-	DeleteTokenFunc           func(ctx context.Context, id int64) error
-	HasAnyAdminTokenFunc      func(ctx context.Context) (bool, error)
+	CreateTokenWithPermissionsFunc func(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*storage.Permission) (*storage.Token, error)
+	CreateFirstAdminTokenFunc      func(ctx context.Context, name, keyHash string) (*storage.Token, error)
+	GetTokenByHashFunc             func(ctx context.Context, keyHash string) (*storage.Token, error)
+	GetTokenByIDFunc               func(ctx context.Context, id int64) (*storage.Token, error)
+	ListTokensFunc                 func(ctx context.Context) ([]*storage.Token, error)
+	DeleteTokenFunc                func(ctx context.Context, id int64) error
+	HasAnyAdminTokenFunc           func(ctx context.Context) (bool, error)
 
 	// Unified token operations
-	CountAdminTokensFunc         func(ctx context.Context) (int, error)
 	AddPermissionForTokenFunc    func(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error)
 	RemovePermissionForTokenFunc func(ctx context.Context, tokenID, permID int64) error
 	GetPermissionsForTokenFunc   func(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
@@ -38,25 +35,20 @@ type MockStorage struct {
 	CloseFunc func() error
 }
 
-// CreateToken creates a new token (admin or scoped).
-func (m *MockStorage) CreateToken(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-	if m.CreateTokenFunc != nil {
-		return m.CreateTokenFunc(ctx, name, isAdmin, keyHash)
+// CreateTokenWithPermissions creates a new token with an optional expiry and its permissions.
+func (m *MockStorage) CreateTokenWithPermissions(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*storage.Permission) (*storage.Token, error) {
+	if m.CreateTokenWithPermissionsFunc != nil {
+		return m.CreateTokenWithPermissionsFunc(ctx, name, isAdmin, keyHash, expiresAt, perms)
 	}
-	return &storage.Token{ID: 1, Name: name, IsAdmin: isAdmin, KeyHash: keyHash}, nil
+	return &storage.Token{ID: 1, Name: name, IsAdmin: isAdmin, KeyHash: keyHash, ExpiresAt: expiresAt}, nil
 }
 
-// CreateTokenWithExpiry creates a new token with an optional expiry.
-func (m *MockStorage) CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error) {
-	if m.CreateTokenWithExpiryFunc != nil {
-		return m.CreateTokenWithExpiryFunc(ctx, name, isAdmin, keyHash, expiresAt)
+// CreateFirstAdminToken creates an admin token if there is none yet.
+func (m *MockStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*storage.Token, error) {
+	if m.CreateFirstAdminTokenFunc != nil {
+		return m.CreateFirstAdminTokenFunc(ctx, name, keyHash)
 	}
-	token, err := m.CreateToken(ctx, name, isAdmin, keyHash)
-	if err != nil {
-		return nil, err
-	}
-	token.ExpiresAt = expiresAt
-	return token, nil
+	return &storage.Token{ID: 1, Name: name, IsAdmin: true, KeyHash: keyHash}, nil
 }
 
 // GetTokenByHash retrieves a token by its hash.
@@ -97,14 +89,6 @@ func (m *MockStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 		return m.HasAnyAdminTokenFunc(ctx)
 	}
 	return false, nil
-}
-
-// CountAdminTokens returns the count of admin tokens.
-func (m *MockStorage) CountAdminTokens(ctx context.Context) (int, error) {
-	if m.CountAdminTokensFunc != nil {
-		return m.CountAdminTokensFunc(ctx)
-	}
-	return 0, nil
 }
 
 // AddPermissionForToken adds a permission for a token.

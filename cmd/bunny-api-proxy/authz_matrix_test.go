@@ -164,16 +164,12 @@ func createExpiredToken(t *testing.T, store *storage.SQLiteStorage, zone int64) 
 	t.Helper()
 	const token = "matrix-expired-token"
 	past := time.Now().Add(-time.Hour)
-	tok, err := store.CreateTokenWithExpiry(context.Background(), "matrix-expired", false, auth.HashToken(token), &past)
-	if err != nil {
-		t.Fatalf("create expired token: %v", err)
-	}
-	if _, err := store.AddPermissionForToken(context.Background(), tok.ID, &storage.Permission{
+	if _, err := store.CreateTokenWithPermissions(context.Background(), "matrix-expired", false, auth.HashToken(token), &past, []*storage.Permission{{
 		ZoneID:         zone,
 		AllowedActions: []string{"list_records", "add_record", "update_record", "delete_record"},
 		RecordTypes:    []string{"TXT"},
-	}); err != nil {
-		t.Fatalf("expired token permission: %v", err)
+	}}); err != nil {
+		t.Fatalf("create expired token: %v", err)
 	}
 	return token
 }

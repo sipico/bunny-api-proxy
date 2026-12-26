@@ -34,12 +34,12 @@ type Storage interface {
 	Ping(ctx context.Context) error
 
 	// Unified token operations
-	CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error)
+	CreateTokenWithPermissions(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*storage.Permission) (*storage.Token, error)
+	CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*storage.Token, error)
 	GetTokenByID(ctx context.Context, id int64) (*storage.Token, error)
 	GetTokenByHash(ctx context.Context, keyHash string) (*storage.Token, error)
 	ListTokens(ctx context.Context) ([]*storage.Token, error)
 	DeleteToken(ctx context.Context, id int64) error
-	CountAdminTokens(ctx context.Context) (int, error)
 
 	// Unified permission operations
 	AddPermissionForToken(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error)

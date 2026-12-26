@@ -12,59 +12,83 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// CreateToken creates a new token (admin or scoped) that never expires.
-// keyHash is the SHA-256 hash of the token.
+// CreateToken creates a new token (admin or scoped) that never expires and has
+// no permissions. keyHash is the SHA-256 hash of the token.
 // Returns ErrDuplicate if a token with this hash already exists.
 func (s *SQLiteStorage) CreateToken(ctx context.Context, name string, isAdmin bool, keyHash string) (*Token, error) {
-	return s.CreateTokenWithExpiry(ctx, name, isAdmin, keyHash, nil)
+	return s.CreateTokenWithPermissions(ctx, name, isAdmin, keyHash, nil, nil)
 }
 
-// CreateTokenWithExpiry creates a new token with an optional expiry time
-// (nil means never expires) in a single insert (issue #400).
-// Returns ErrDuplicate if a token with this hash already exists.
-func (s *SQLiteStorage) CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*Token, error) {
-	var expires sql.NullTime
+// CreateTokenWithPermissions creates a new token with an optional expiry time
+// (nil means never expires, issue #400) and all its permissions in one
+// transaction: if it fails or ctx is cancelled, nothing is stored.
+// Returns ErrDuplicate if a token with this hash already exists, or if two
+// permissions are for the same zone.
+func (s *SQLiteStorage) CreateTokenWithPermissions(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*Permission) (*Token, error) {
+	token := &Token{KeyHash: keyHash, Name: name, IsAdmin: isAdmin}
 	if expiresAt != nil {
-		expires = sql.NullTime{Time: expiresAt.UTC(), Valid: true}
+		token.ExpiresAt = new(expiresAt.UTC())
 	}
 
-	// Insert into tokens table
-	result, err := s.db.ExecContext(ctx,
-		"INSERT INTO tokens (key_hash, name, is_admin, expires_at) VALUES (?, ?, ?, ?)",
-		keyHash, name, isAdmin, expires)
-
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		// Check if this is a UNIQUE constraint violation
-		// The extended error code for UNIQUE constraint is 2067
-		if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok {
-			// Check for UNIQUE constraint (extended error code 2067)
-			// or base constraint error code 19
-			if sqliteErr.Code() == 2067 || (sqliteErr.Code()&0xFF) == sqlite3.SQLITE_CONSTRAINT {
-				return nil, ErrDuplicate
-			}
-		}
 		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
+	defer tx.Rollback() //nolint:errcheck // no effect after a commit
 
-	// Return the inserted ID
-	id, err := result.LastInsertId()
+	result, err := tx.ExecContext(ctx,
+		"INSERT INTO tokens (key_hash, name, is_admin, expires_at) VALUES (?, ?, ?, ?)",
+		keyHash, name, isAdmin, token.ExpiresAt)
 	if err != nil {
+		return nil, createTokenError(err)
+	}
+	if token.ID, err = result.LastInsertId(); err != nil { // coverage-ignore: the SQLite driver never fails here
 		return nil, fmt.Errorf("failed to get insert ID: %w", err)
 	}
-
-	// Return the created token
-	var exp *time.Time
-	if expires.Valid {
-		t := expires.Time
-		exp = &t
+	for _, perm := range perms {
+		if _, err := insertPermission(ctx, tx, token.ID, perm); err != nil {
+			return nil, err
+		}
 	}
-	return &Token{
-		ID:        id,
-		KeyHash:   keyHash,
-		Name:      name,
-		IsAdmin:   isAdmin,
-		ExpiresAt: exp,
-	}, nil
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
+	}
+	return token, nil
+}
+
+// CreateFirstAdminToken creates an admin token if there is none yet, for the
+// bootstrap. It is one statement, so that of several requests at the same
+// time only one succeeds.
+// Returns ErrAdminExists if there is an admin token.
+func (s *SQLiteStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*Token, error) {
+	result, err := s.db.ExecContext(ctx,
+		`INSERT INTO tokens (key_hash, name, is_admin)
+		SELECT ?, ?, TRUE WHERE NOT EXISTS (SELECT 1 FROM tokens WHERE is_admin = TRUE)`,
+		keyHash, name)
+	if err != nil {
+		return nil, createTokenError(err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil { // coverage-ignore: the SQLite driver never fails here
+		return nil, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if inserted == 0 {
+		return nil, ErrAdminExists
+	}
+	id, err := result.LastInsertId()
+	if err != nil { // coverage-ignore: the SQLite driver never fails here
+		return nil, fmt.Errorf("failed to get insert ID: %w", err)
+	}
+	return &Token{ID: id, KeyHash: keyHash, Name: name, IsAdmin: true}, nil
+}
+
+// createTokenError returns ErrDuplicate if the insert of a token broke a
+// constraint: the hash is the only value that can.
+func createTokenError(err error) error {
+	if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok && sqliteErr.Code()&0xFF == sqlite3.SQLITE_CONSTRAINT {
+		return ErrDuplicate
+	}
+	return fmt.Errorf("failed to create token: %w", err)
 }
 
 // GetTokenByHash retrieves a token by its hash.
@@ -148,7 +172,10 @@ func (s *SQLiteStorage) ListTokens(ctx context.Context) ([]*Token, error) {
 }
 
 // DeleteToken deletes a token and its permissions in one transaction.
-// Returns ErrNotFound if the token doesn't exist.
+// Returns ErrNotFound if the token doesn't exist, and ErrLastAdmin if it is the
+// only admin token: without one, the proxy would be back in its bootstrap
+// state. The check is part of the delete, so that two admin tokens cannot
+// delete each other at the same time.
 //
 // The permissions are deleted explicitly, not only by the foreign key's
 // ON DELETE CASCADE: SQLite ignores that when a connection has foreign keys
@@ -163,7 +190,9 @@ func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE token_id = ?", id); err != nil {
 		return fmt.Errorf("failed to delete permissions of token: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, "DELETE FROM tokens WHERE id = ?", id)
+	result, err := tx.ExecContext(ctx,
+		`DELETE FROM tokens WHERE id = ?
+		AND (is_admin = FALSE OR (SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE) > 1)`, id)
 	if err != nil {
 		return fmt.Errorf("failed to delete token: %w", err)
 	}
@@ -175,6 +204,13 @@ func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
 	}
 
 	if rowsAffected == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM tokens WHERE id = ?)", id).Scan(&exists); err != nil {
+			return fmt.Errorf("failed to delete token: %w", err)
+		}
+		if exists {
+			return ErrLastAdmin
+		}
 		return ErrNotFound
 	}
 
@@ -200,26 +236,21 @@ func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 	return count > 0, nil
 }
 
-// CountAdminTokens returns the number of admin tokens.
-func (s *SQLiteStorage) CountAdminTokens(ctx context.Context) (int, error) {
-	var count int
-
-	err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE").
-		Scan(&count)
-
-	if err != nil {
-		return 0, fmt.Errorf("failed to count admin tokens: %w", err)
-	}
-
-	return count, nil
-}
-
 // AddPermissionForToken creates a new permission for a token.
 // The perm.AllowedActions and perm.RecordTypes are JSON-encoded for storage.
 // Returns the new permission, or ErrDuplicate if the token already has a
-// permission for the zone.
+// permission for the zone, or ErrNotFound if the token doesn't exist.
 func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64, perm *Permission) (*Permission, error) {
+	return insertPermission(ctx, s.db, tokenID, perm)
+}
+
+// execer is a *sql.DB or a *sql.Tx.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertPermission is AddPermissionForToken, also inside a transaction.
+func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permission) (*Permission, error) {
 	// Validate input
 	if perm.ZoneID <= 0 {
 		return nil, fmt.Errorf("invalid zone ID: must be greater than 0")
@@ -245,10 +276,13 @@ func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64
 	// One statement, so that two requests at the same time cannot both find
 	// that there is no permission yet. A unique index would be refused by
 	// databases of older versions, which can have several.
-	result, err := s.db.ExecContext(ctx,
+	result, err := db.ExecContext(ctx,
 		`INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types)
 		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE token_id = ? AND zone_id = ?)`,
 		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON), tokenID, perm.ZoneID)
+	if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
+		return nil, ErrNotFound // no such token
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert permission: %w", err)
 	}

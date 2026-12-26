@@ -55,6 +55,7 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 				{ID: 2, Name: "scoped-token", IsAdmin: false, KeyHash: scopedTokenHash},
 			}, nil
 		},
+		DeleteTokenFunc: func(context.Context, int64) error { return storage.ErrNotFound },
 	}
 
 	// Create handler and router

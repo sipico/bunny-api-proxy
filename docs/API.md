@@ -262,11 +262,11 @@ Older versions stored more than one permission for a zone. Those stay as they ar
 
 #### DELETE /admin/api/tokens/{id}
 
-Delete an admin token.
+Delete an admin or scoped token, with its permissions.
 
 **Authentication:** AccessKey required
 **Path Parameters:** `id` - The token ID
-**Response:** 204 No Content
+**Response:** 204 No Content, or 409 `cannot_delete_last_admin` for the only admin token: create another one first
 
 **Example Request:**
 ```bash

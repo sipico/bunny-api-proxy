@@ -27,17 +27,12 @@ func (m *mockStorage) Close() error {
 }
 
 // Unified token operations (Issue 147)
-func (m *mockStorage) CreateToken(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-	return &storage.Token{ID: 1, Name: name, IsAdmin: isAdmin, KeyHash: keyHash}, nil
+func (m *mockStorage) CreateTokenWithPermissions(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*storage.Permission) (*storage.Token, error) {
+	return &storage.Token{ID: 1, Name: name, IsAdmin: isAdmin, KeyHash: keyHash, ExpiresAt: expiresAt}, nil
 }
 
-func (m *mockStorage) CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error) {
-	token, err := m.CreateToken(ctx, name, isAdmin, keyHash)
-	if err != nil {
-		return nil, err
-	}
-	token.ExpiresAt = expiresAt
-	return token, nil
+func (m *mockStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*storage.Token, error) {
+	return &storage.Token{ID: 1, Name: name, IsAdmin: true, KeyHash: keyHash}, nil
 }
 
 func (m *mockStorage) GetTokenByID(ctx context.Context, id int64) (*storage.Token, error) {
@@ -50,10 +45,6 @@ func (m *mockStorage) ListTokens(ctx context.Context) ([]*storage.Token, error) 
 
 func (m *mockStorage) DeleteToken(ctx context.Context, id int64) error {
 	return nil
-}
-
-func (m *mockStorage) CountAdminTokens(ctx context.Context) (int, error) {
-	return 1, nil
 }
 
 func (m *mockStorage) AddPermissionForToken(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error) {

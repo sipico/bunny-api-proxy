@@ -19,9 +19,9 @@ func TestTokenExpiry_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	expires := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
-	withExpiry, err := s.CreateTokenWithExpiry(ctx, "expiring", false, hashToken("expiring"), &expires)
+	withExpiry, err := s.CreateTokenWithPermissions(ctx, "expiring", false, hashToken("expiring"), &expires, nil)
 	if err != nil {
-		t.Fatalf("CreateTokenWithExpiry: %v", err)
+		t.Fatalf("CreateTokenWithPermissions: %v", err)
 	}
 	if withExpiry.ExpiresAt == nil || !withExpiry.ExpiresAt.Equal(expires) {
 		t.Errorf("created token ExpiresAt = %v, want %v", withExpiry.ExpiresAt, expires)

@@ -420,7 +420,6 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 		body          any
 		mockToken     *storage.Token
 		mockCreateErr error
-		mockPermErr   error
 		wantStatus    int
 		wantBody      string
 	}{
@@ -549,40 +548,19 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 			wantStatus:    http.StatusConflict,
 			wantBody:      "duplicate_token",
 		},
-		{
-			name: "permission error on scoped token",
-			body: CreateUnifiedTokenRequest{
-				Name:        "scoped-token",
-				IsAdmin:     false,
-				Zones:       []int64{123},
-				Actions:     []string{"list_records"},
-				RecordTypes: []string{"TXT"},
-			},
-			mockToken:   &storage.Token{ID: 2, Name: "scoped-token", IsAdmin: false},
-			mockPermErr: errDatabase,
-			wantStatus:  http.StatusInternalServerError,
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := newMockUnifiedStorage()
-			mock.CreateTokenFunc = func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
+			mock.CreateTokenWithPermissionsFunc = func(_ context.Context, _ string, isAdmin bool, _ string, _ *time.Time, perms []*storage.Permission) (*storage.Token, error) {
 				if tt.mockCreateErr != nil {
 					return nil, tt.mockCreateErr
 				}
-				return tt.mockToken, nil
-			}
-			mock.AddPermissionForTokenFunc = func(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error) {
-				if tt.mockPermErr != nil {
-					return nil, tt.mockPermErr
+				if isAdmin != (len(perms) == 0) {
+					t.Errorf("token (admin: %v) with %d permissions", isAdmin, len(perms))
 				}
-				perm.ID = 1
-				perm.TokenID = tokenID
-				return perm, nil
-			}
-			mock.DeleteTokenFunc = func(ctx context.Context, id int64) error {
-				return nil // Cleanup always succeeds
+				return tt.mockToken, nil
 			}
 
 			h := NewHandler(mock, new(slog.LevelVar), slog.Default())
@@ -716,33 +694,19 @@ func TestHandleDeleteUnifiedToken(t *testing.T) {
 	tests := []struct {
 		name       string
 		tokenID    string
-		mockToken  *storage.Token
-		mockGetErr error
 		mockDelErr error
-		adminCount int
-		countErr   error
 		wantStatus int
 		wantBody   string
 	}{
 		{
-			name:       "delete scoped token",
+			name:       "delete token",
 			tokenID:    "2",
-			mockToken:  &storage.Token{ID: 2, Name: "scoped", IsAdmin: false},
-			adminCount: 1,
-			wantStatus: http.StatusNoContent,
-		},
-		{
-			name:       "delete admin token with multiple admins",
-			tokenID:    "1",
-			mockToken:  &storage.Token{ID: 1, Name: "admin", IsAdmin: true},
-			adminCount: 2,
 			wantStatus: http.StatusNoContent,
 		},
 		{
 			name:       "cannot delete last admin",
 			tokenID:    "1",
-			mockToken:  &storage.Token{ID: 1, Name: "admin", IsAdmin: true},
-			adminCount: 1,
+			mockDelErr: storage.ErrLastAdmin,
 			wantStatus: http.StatusConflict,
 			wantBody:   "cannot_delete_last_admin",
 		},
@@ -752,36 +716,15 @@ func TestHandleDeleteUnifiedToken(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 		},
 		{
-			name:       "token not found on get",
-			tokenID:    "999",
-			mockGetErr: storage.ErrNotFound,
-			wantStatus: http.StatusNotFound,
-		},
-		{
-			name:       "token not found on delete",
+			name:       "token not found",
 			tokenID:    "1",
-			mockToken:  &storage.Token{ID: 1, Name: "scoped", IsAdmin: false},
 			mockDelErr: storage.ErrNotFound,
 			wantStatus: http.StatusNotFound,
 		},
 		{
-			name:       "storage error on get",
+			name:       "storage error",
 			tokenID:    "1",
-			mockGetErr: errDatabase,
-			wantStatus: http.StatusInternalServerError,
-		},
-		{
-			name:       "storage error on delete",
-			tokenID:    "1",
-			mockToken:  &storage.Token{ID: 1, Name: "scoped", IsAdmin: false},
 			mockDelErr: errDatabase,
-			wantStatus: http.StatusInternalServerError,
-		},
-		{
-			name:       "count error",
-			tokenID:    "1",
-			mockToken:  &storage.Token{ID: 1, Name: "admin", IsAdmin: true},
-			countErr:   errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -789,20 +732,8 @@ func TestHandleDeleteUnifiedToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := newMockUnifiedStorage()
-			mock.GetTokenByIDFunc = func(ctx context.Context, id int64) (*storage.Token, error) {
-				if tt.mockGetErr != nil {
-					return nil, tt.mockGetErr
-				}
-				return tt.mockToken, nil
-			}
 			mock.DeleteTokenFunc = func(ctx context.Context, id int64) error {
 				return tt.mockDelErr
-			}
-			mock.CountAdminTokensFunc = func(ctx context.Context) (int, error) {
-				if tt.countErr != nil {
-					return 0, tt.countErr
-				}
-				return tt.adminCount, nil
 			}
 
 			h := NewHandler(mock, new(slog.LevelVar), slog.Default())
@@ -933,6 +864,19 @@ func TestHandleAddTokenPermission(t *testing.T) {
 			},
 			wantStatus: http.StatusBadRequest,
 			wantBody:   "invalid_request",
+		},
+		{
+			name:      "token deleted in the meantime",
+			tokenID:   "2",
+			mockToken: &storage.Token{ID: 2, Name: "scoped", IsAdmin: false},
+			body: AddPermissionRequest{
+				ZoneID:         123,
+				AllowedActions: []string{"list_records"},
+				RecordTypes:    []string{"TXT"},
+			},
+			mockAddErr: storage.ErrNotFound,
+			wantStatus: http.StatusNotFound,
+			wantBody:   "Token not found",
 		},
 		{
 			name:      "storage error on add",
@@ -1259,9 +1203,6 @@ func TestAdminRouter_DebugLogsDoNotContainPlaintextToken(t *testing.T) {
 
 	mock := &mockstore.MockStorage{
 		HasAnyAdminTokenFunc: func(ctx context.Context) (bool, error) { return false, nil }, // bootstrap
-		CreateTokenFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-			return &storage.Token{ID: 1, Name: name, IsAdmin: isAdmin, CreatedAt: time.Now()}, nil
-		},
 	}
 	h := NewHandler(mock, new(slog.LevelVar), logger)
 	h.SetBootstrapService(auth.NewBootstrapService(mock, "master-key-for-test"))
@@ -1324,7 +1265,7 @@ func TestHandleCreateUnifiedToken_ExpiresAt(t *testing.T) {
 			var stored *time.Time
 			created := false
 			mock := &mockstore.MockStorage{
-				CreateTokenWithExpiryFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error) {
+				CreateTokenWithPermissionsFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, _ []*storage.Permission) (*storage.Token, error) {
 					created = true
 					stored = expiresAt
 					return &storage.Token{ID: 7, Name: name, IsAdmin: isAdmin, ExpiresAt: expiresAt}, nil

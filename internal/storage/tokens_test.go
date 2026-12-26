@@ -392,60 +392,6 @@ func TestHasAnyAdminToken(t *testing.T) {
 	}
 }
 
-// TestCountAdminTokens verifies counting admin tokens.
-func TestCountAdminTokens(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-	ctx := context.Background()
-
-	// Test 1: No admin tokens initially
-	count, err := s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
-
-	if count != 0 {
-		t.Errorf("expected 0 admin tokens, got %d", count)
-	}
-
-	// Test 2: Create multiple non-admin tokens
-	hash1 := hashToken("key1")
-	s.CreateToken(ctx, "token-1", false, hash1)
-
-	hash2 := hashToken("key2")
-	s.CreateToken(ctx, "token-2", false, hash2)
-
-	count, err = s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
-
-	if count != 0 {
-		t.Errorf("expected 0 admin tokens, got %d", count)
-	}
-
-	// Test 3: Create admin tokens
-	hash3 := hashToken("key3")
-	s.CreateToken(ctx, "admin-1", true, hash3)
-
-	hash4 := hashToken("key4")
-	s.CreateToken(ctx, "admin-2", true, hash4)
-
-	count, err = s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
-
-	if count != 2 {
-		t.Errorf("expected 2 admin tokens, got %d", count)
-	}
-}
-
 // TestAddPermissionForToken verifies adding permissions to tokens.
 func TestAddPermissionForToken(t *testing.T) {
 	t.Parallel()
@@ -489,7 +435,7 @@ func TestAddPermissionForToken(t *testing.T) {
 	}
 }
 
-// TestAddPermissionInvalidToken verifies that adding permission to non-existent token fails due to FK constraint.
+// TestAddPermissionInvalidToken verifies ErrNotFound for a permission of a token that does not exist.
 func TestAddPermissionInvalidToken(t *testing.T) {
 	t.Parallel()
 
@@ -507,19 +453,16 @@ func TestAddPermissionInvalidToken(t *testing.T) {
 		RecordTypes:    []string{"TXT"},
 	}
 
-	// This should fail due to FK constraint on token_id
 	addedPerm, err := s.AddPermissionForToken(ctx, 999, perm)
-	if err == nil {
-		t.Errorf("expected FK constraint error, got nil")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected ErrNotFound, got %v", err)
 	}
 
 	if addedPerm != nil {
 		t.Errorf("expected permission to be nil, got %+v", addedPerm)
 	}
-
-	// Verify error is related to FK constraint
-	if !strings.Contains(err.Error(), "FOREIGN KEY") && !strings.Contains(err.Error(), "constraint") {
-		t.Errorf("expected FK constraint error, got: %v", err)
+	if n := countPermissions(t, s); n != 0 {
+		t.Errorf("expected no permission to be stored, got %d", n)
 	}
 }
 
@@ -629,8 +572,7 @@ func TestTokenWorkflow(t *testing.T) {
 	}
 
 	// 3. Verify admin count
-	adminCount, _ := s.CountAdminTokens(ctx)
-	if adminCount != 1 {
+	if adminCount := countAdminTokens(t, s); adminCount != 1 {
 		t.Errorf("expected 1 admin token, got %d", adminCount)
 	}
 
@@ -668,13 +610,18 @@ func TestTokenWorkflow(t *testing.T) {
 		t.Errorf("expected 2 admin permissions, got %d", len(adminPerms))
 	}
 
-	// 7. Delete ACME token (should cascade delete permissions)
-	_ = s.DeleteToken(ctx, token1.ID)
+	// 7. Delete ACME token with its permission
+	if err := s.DeleteToken(ctx, token1.ID); err != nil {
+		t.Fatalf("failed to delete token: %v", err)
+	}
+	if n := countPermissions(t, s); n != 2 {
+		t.Errorf("expected the 2 permissions of the admin token after delete, got %d", n)
+	}
 
 	// 8. Verify only admin token remains
-	remainingTokens, _ := s.ListTokens(ctx)
-	if len(remainingTokens) != 1 {
-		t.Errorf("expected 1 token after delete, got %d", len(remainingTokens))
+	remainingTokens, err := s.ListTokens(ctx)
+	if err != nil || len(remainingTokens) != 1 {
+		t.Fatalf("expected 1 token after delete, got %d (%v)", len(remainingTokens), err)
 	}
 
 	if remainingTokens[0].ID != token2.ID {
@@ -682,7 +629,8 @@ func TestTokenWorkflow(t *testing.T) {
 	}
 }
 
-// TestTokenCascadeDelete verifies that deleting a token cascades to permissions.
+// TestTokenCascadeDelete verifies that deleting a token deletes all its
+// permissions, and only those.
 func TestTokenCascadeDelete(t *testing.T) {
 	t.Parallel()
 
@@ -708,22 +656,29 @@ func TestTokenCascadeDelete(t *testing.T) {
 		RecordTypes:    []string{"A"},
 	}
 
-	s.AddPermissionForToken(ctx, token.ID, perm1)
-	s.AddPermissionForToken(ctx, token.ID, perm2)
+	for _, perm := range []*Permission{perm1, perm2} {
+		if _, err := s.AddPermissionForToken(ctx, token.ID, perm); err != nil {
+			t.Fatalf("failed to add permission: %v", err)
+		}
+	}
+	other := addScopedToken(t, s, "other")
 
-	// Verify 2 permissions exist
-	perms, _ := s.GetPermissionsForToken(ctx, token.ID)
-	if len(perms) != 2 {
-		t.Fatalf("expected 2 permissions, got %d", len(perms))
+	// Verify the permissions exist
+	if n := countPermissions(t, s); n != 3 {
+		t.Fatalf("expected 3 permissions, got %d", n)
 	}
 
 	// Delete the token
-	_ = s.DeleteToken(ctx, token.ID)
+	if err := s.DeleteToken(ctx, token.ID); err != nil {
+		t.Fatalf("failed to delete token: %v", err)
+	}
 
-	// Verify permissions are cascade-deleted
-	perms, _ = s.GetPermissionsForToken(ctx, token.ID)
-	if len(perms) != 0 {
-		t.Errorf("expected 0 permissions after token delete, got %d", len(perms))
+	// Verify only the permission of the other token is left
+	if n := countPermissions(t, s); n != 1 {
+		t.Errorf("expected 1 permission after token delete, got %d", n)
+	}
+	if perms, err := s.GetPermissionsForToken(ctx, other); err != nil || len(perms) != 1 {
+		t.Errorf("expected 1 permission of the other token, got %d (%v)", len(perms), err)
 	}
 }
 
@@ -837,25 +792,6 @@ func TestHasAnyAdminTokenWithCancelledContext(t *testing.T) {
 	cancel()
 
 	_, err = s.HasAnyAdminToken(ctx)
-	if err == nil {
-		t.Errorf("expected error with cancelled context, got nil")
-	}
-}
-
-// TestCountAdminTokensWithCancelledContext tests CountAdminTokens with cancelled context.
-func TestCountAdminTokensWithCancelledContext(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err = s.CountAdminTokens(ctx)
 	if err == nil {
 		t.Errorf("expected error with cancelled context, got nil")
 	}
