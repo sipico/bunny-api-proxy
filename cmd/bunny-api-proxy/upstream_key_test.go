@@ -137,6 +137,20 @@ func TestUpstreamKey_RightPermission(t *testing.T) {
 	}
 }
 
+// TestUpstreamKey_OneZone: with a bunny.net key limited to the scoped
+// token's zone, that token gets the same answers as with the account key,
+// the zone list included.
+func TestUpstreamKey_OneZone(t *testing.T) {
+	zones := []int64{newMatrixEnvWithKey(t, upstreamKey()).allowedZone} // the same ID in every new environment
+	for _, c := range proxiedCases() {
+		t.Run(fmt.Sprintf("%s/%s", c.route, c.name), func(t *testing.T) {
+			key := upstreamKey(allDNSPermissions...)
+			key.ZoneIDs = zones
+			checkCase(t, newMatrixEnvWithKey(t, key), c, roleScoped)
+		})
+	}
+}
+
 // replaceEnv is a proxy whose database survives a restart, against a
 // mockbunny with two zones and an account key (matrixMasterKey).
 type replaceEnv struct {
@@ -288,10 +302,11 @@ func TestReplaceKey_Narrower(t *testing.T) {
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodPost, "/dnszone", `{"Domain":"new2.example"}`)
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodDelete, otherZone, "")
 
-	// Fewer zones: listing zones fails for every token, also the scoped one.
+	// Fewer zones: bunny.net does not let the key list zones, so the admin's
+	// list fails. The scoped token gets its own zone.
 	e.start(t, oneZone)
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, "/dnszone", "")
-	e.want(t, http.StatusBadGateway, roleScoped, http.MethodGet, "/dnszone", "")
+	seesOnlyAllowedZone(t, e.matrixEnv, e.want(t, http.StatusOK, roleScoped, http.MethodGet, "/dnszone", ""))
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, otherZone, "")
 	e.want(t, http.StatusOK, roleAdmin, http.MethodGet, allowedZone, "")
 	e.want(t, http.StatusCreated, roleScoped, http.MethodPut, allowedZone+"/records", txtBody("_acme-challenge"))

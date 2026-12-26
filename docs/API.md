@@ -359,8 +359,12 @@ List all accessible DNS zones with optional filtering and pagination.
 
 **Query Parameters:**
 - `page` - Page number (default: 1)
-- `perPage` - Items per page (default: 10)
-- `search` - Filter by zone name
+- `perPage` - Items per page (default and maximum: 1000)
+- `search` - Only zones whose name contains this text, in upper or lower case
+
+**Admin tokens** get bunny.net's own list. If the proxy's bunny.net key is limited to selected zones, bunny.net refuses the list and the answer is `502`.
+
+**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that leaves no zone at all, the answer is `502`. Each list costs one request to bunny.net per zone of the token. A `perPage` below 5, bunny.net's minimum, is accepted.
 
 **Example Request:**
 ```bash
