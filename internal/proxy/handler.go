@@ -1127,16 +1127,17 @@ func scopedListOptions(wanted bunny.ListRecordsOptions, keyInfo *auth.KeyInfo, z
 // searchZone is ListRecords for a scoped token with a search text. By trying
 // texts and measuring how long bunny.net's search takes, the token could find
 // out the names and values of hidden records. So bunny.net gets no search text:
-// the proxy reads the whole zone, always in the same way, and searches itself.
-// The answer has all matching records of the zone, whatever their type.
+// the proxy reads the whole zone, always in the same way, and searches itself,
+// only in the records that the token may see. The answer has all of those that
+// match, whatever their type.
 func (h *Handler) searchZone(ctx context.Context, zoneID int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
-	zone, err := h.client.GetZone(ctx, zoneID)
+	zone, err := h.getZone(ctx, zoneID)
 	if err != nil {
 		return nil, err
 	}
 	resp := &bunny.ListRecordsResponse{}
 	search := strings.ToLower(opts.Search)
-	for _, record := range zone.Records {
+	for _, record := range filterRecordsByPermission(zone.Records, auth.GetKeyInfo(ctx), zoneID) {
 		if foundBy(search, record, zone.Domain) {
 			resp.Items = append(resp.Items, record)
 		}

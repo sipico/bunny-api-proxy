@@ -36,12 +36,17 @@ type fakeUpstream struct {
 	calls   []bunny.ListRecordsOptions
 	zones   int // how often the whole zone was read
 	err     error
+
+	wrongZone bool // answers with another zone than the requested one
 }
 
 func (f *fakeUpstream) zone(_ context.Context, id int64) (*bunny.Zone, error) {
 	f.zones++
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.wrongZone {
+		id++
 	}
 	return &bunny.Zone{ID: id, Domain: "Example.com", Records: f.records}, nil
 }
@@ -271,6 +276,10 @@ func TestHandleListRecords_ScopedSearch(t *testing.T) {
 	up.err = &bunny.APIError{StatusCode: http.StatusNotFound}
 	if code, _, _ := listRecords(t, up, "search=x", key); code != http.StatusNotFound {
 		t.Errorf("zone that does not exist: status %d, want 404", code)
+	}
+	up = &fakeUpstream{records: records, wrongZone: true}
+	if code, resp, _ := listRecords(t, up, "search=www", key); code != http.StatusBadGateway || len(resp.Items) != 0 {
+		t.Errorf("bunny.net answers with another zone: status %d, %d records; want 502 and none", code, len(resp.Items))
 	}
 }
 

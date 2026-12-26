@@ -141,7 +141,7 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 }
 
 // TestE2E_ListRecords_Search: for a scoped token the proxy searches itself, for
-// an admin bunny.net does. Both must find the same. With mockbunny this
+// an admin bunny.net does. Both must find the same, in the same order. With mockbunny this
 // compares the proxy with the mock, and with the real API it is a measurement:
 // the log has what bunny.net found.
 func TestE2E_ListRecords_Search(t *testing.T) {
