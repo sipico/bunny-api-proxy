@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,14 +123,15 @@ func permissionWarnings(perms []*storage.Permission) []string {
 	return out
 }
 
-// LogDeprecatedPermissions writes a warning to the log for every stored
+// LogPermissionProblems writes a warning to the log for every stored
 // permission that contains a record type which no longer exists in
-// bunny.net's API. It is called once at startup so the admin notices after
+// bunny.net's API, and for every zone for which a token has more than one
+// permission. It is called once at startup so the admin notices after
 // an upgrade. Errors are logged, never fatal: the proxy must still start.
-func (h *Handler) LogDeprecatedPermissions(ctx context.Context) {
+func (h *Handler) LogPermissionProblems(ctx context.Context) {
 	tokens, err := h.storage.ListTokens(ctx)
 	if err != nil {
-		h.logger.Error("failed to check permissions for deprecated record types", "error", err)
+		h.logger.Error("failed to check the stored permissions", "error", err)
 		return
 	}
 	for _, t := range tokens {
@@ -138,7 +140,7 @@ func (h *Handler) LogDeprecatedPermissions(ctx context.Context) {
 		}
 		perms, err := h.storage.GetPermissionsForToken(ctx, t.ID)
 		if err != nil {
-			h.logger.Error("failed to check permissions for deprecated record types", "error", err, "token_id", t.ID)
+			h.logger.Error("failed to check the stored permissions", "error", err, "token_id", t.ID)
 			continue
 		}
 		for _, p := range perms {
@@ -147,6 +149,23 @@ func (h *Handler) LogDeprecatedPermissions(ctx context.Context) {
 					"token_id", t.ID, "token_name", t.Name, "permission_id", p.ID, "zone_id", p.ZoneID,
 					"detail", why)
 			}
+		}
+		h.logDuplicatePermissions(t.ID, perms)
+	}
+}
+
+// logDuplicatePermissions warns once for each zone with more than one
+// permission of a token. Older versions stored them; only the first counts.
+func (h *Handler) logDuplicatePermissions(tokenID int64, perms []*storage.Permission) {
+	ids := make(map[int64][]int64) // zone ID to permission IDs
+	for _, p := range perms {
+		ids[p.ZoneID] = append(ids[p.ZoneID], p.ID)
+	}
+	for _, p := range perms { // not over the map, so that the order is always the same
+		if permIDs := ids[p.ZoneID]; len(permIDs) > 1 && permIDs[0] == p.ID {
+			h.logger.Warn("token has more than one permission for a zone: only the first one counts. "+
+				"Delete the ones that are ignored; if you delete the first one, the next one counts",
+				"token_id", tokenID, "zone_id", p.ZoneID, "permission_id", p.ID, "ignored_permission_ids", permIDs[1:])
 		}
 	}
 }
@@ -362,6 +381,15 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		}
 		if !validatePermissionValues(w, req.Actions, req.RecordTypes) {
 			return
+		}
+		seen := make(map[int64]bool, len(req.Zones))
+		for _, id := range req.Zones {
+			if seen[id] {
+				WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+					fmt.Sprintf("Zone %d is in the list more than once", id), "List each zone once.")
+				return
+			}
+			seen[id] = true
 		}
 	}
 
@@ -621,6 +649,19 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Before the check at bunny.net, which can take seconds. The storage checks
+	// again when it adds the permission.
+	perms, err := h.storage.GetPermissionsForToken(ctx, tokenID)
+	if err != nil {
+		h.logger.Error("failed to get permissions", "error", err, "token_id", tokenID)
+		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get permissions")
+		return
+	}
+	if slices.ContainsFunc(perms, func(p *storage.Permission) bool { return p.ZoneID == req.ZoneID }) {
+		writeDuplicatePermission(w, req.ZoneID)
+		return
+	}
+
 	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID})
 
 	perm := &storage.Permission{
@@ -630,6 +671,10 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	}
 
 	createdPerm, err := h.storage.AddPermissionForToken(ctx, tokenID, perm)
+	if errors.Is(err, storage.ErrDuplicate) { // added by another request in the meantime
+		writeDuplicatePermission(w, req.ZoneID)
+		return
+	}
 	if err != nil {
 		h.logger.Error("failed to add permission", "error", err, "token_id", tokenID)
 		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to add permission")
@@ -650,6 +695,14 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	if encErr != nil {
 		_ = encErr
 	}
+}
+
+// writeDuplicatePermission refuses a second permission for a zone, which
+// would have no effect.
+func writeDuplicatePermission(w http.ResponseWriter, zoneID int64) {
+	WriteErrorWithHint(w, http.StatusConflict, ErrCodeDuplicatePermission,
+		fmt.Sprintf("The token already has a permission for zone %d", zoneID),
+		"Delete the permission first, then add the new one. The token has no access to the zone in between.")
 }
 
 // HandleDeleteTokenPermission removes a permission from a token.

@@ -308,7 +308,7 @@ curl -X DELETE -H "AccessKey: YOUR_ADMIN_TOKEN" http://localhost:8080/admin/api/
 Returns `204 No Content` on success. You cannot delete the last admin token.
 
 #### POST /admin/api/tokens/{id}/permissions
-Add a permission to a scoped token (admin only).
+Add a permission for another zone to a scoped token (admin only).
 
 ```bash
 curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
@@ -328,6 +328,8 @@ curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
   "record_types": ["A", "AAAA"]
 }
 ```
+
+A token has at most one permission for a zone; a second one gets `409 Conflict`. To change a permission, delete it first, then add the new one. The token has no access to the zone in between.
 
 #### DELETE /admin/api/tokens/{id}/permissions/{pid}
 Remove a permission from a token (admin only).
@@ -443,6 +445,7 @@ Common error codes:
 - `admin_required` - Endpoint requires an admin token
 - `admin_only_field` - The record has a field that only an admin token may set
 - `not_found` - Resource not found
+- `duplicate_permission` - The token already has a permission for this zone
 - `cannot_delete_last_admin` - Cannot delete the only admin token
 - `no_admin_token_exists` - Must create admin token first during bootstrap
 - `internal_error` - Server error

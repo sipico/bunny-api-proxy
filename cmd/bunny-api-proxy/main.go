@@ -216,8 +216,8 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	adminHandler := admin.NewHandler(store, logLevel, logger)
 	adminHandler.SetBootstrapService(bootstrapService)
 	adminHandler.SetZoneGetter(bunnyClient)
-	// Warn about permissions with record types bunny.net no longer has (e.g. "SPF")
-	adminHandler.LogDeprecatedPermissions(context.Background())
+	// Warn about stored permissions that have no effect (e.g. for record type "SPF")
+	adminHandler.LogPermissionProblems(context.Background())
 	adminRouter := adminHandler.NewRouter()
 
 	// 8. Assemble main router

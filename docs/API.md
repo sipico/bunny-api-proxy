@@ -236,6 +236,28 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 `POST /admin/api/tokens/{id}/permissions` does the same for its zone. If bunny.net does not answer within 5 seconds, the zones that are not checked by then get no warning (the proxy's log says so). A missing warning is no proof that changes work: the proxy only reads.
 
+**One permission per zone:** a token has at most one permission for a zone.
+- `POST /admin/api/tokens` with the same zone twice in `zones` gets `400 invalid_request`, and no token is created.
+- `POST /admin/api/tokens/{id}/permissions` for a zone that the token already has gets `409 duplicate_permission`, and nothing changes.
+
+To change a permission, for example to allow another record type, delete it first and then add the new one with everything the token needs. **The token has no access to the zone in between.** The permission's ID is in `GET /admin/api/tokens/{id}`.
+
+```bash
+curl -X DELETE http://localhost:8080/admin/api/tokens/2/permissions/1 \
+  -H "AccessKey: <admin-token>"
+
+curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
+  -H "AccessKey: <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "zone_id": 123456,
+    "allowed_actions": ["list_records", "add_record", "delete_record"],
+    "record_types": ["TXT", "A"]
+  }'
+```
+
+Older versions stored more than one permission for a zone. Those stay as they are: only the one with the lowest ID counts, and the proxy logs a warning at startup with the token ID, the zone ID and the permission IDs. Delete the ones you do not need. If you delete the one with the lowest ID, the next one counts from then on.
+
 ---
 
 #### DELETE /admin/api/tokens/{id}

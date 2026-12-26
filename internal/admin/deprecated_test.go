@@ -102,7 +102,7 @@ func TestHandleWhoami_WarnsAboutSPF(t *testing.T) {
 	}
 }
 
-func TestLogDeprecatedPermissions(t *testing.T) {
+func TestLogPermissionProblems(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
@@ -126,7 +126,7 @@ func TestLogDeprecatedPermissions(t *testing.T) {
 		}
 		return []*storage.Permission{{ID: 9, ZoneID: 1, RecordTypes: []string{"TXT"}}}, nil
 	}
-	NewHandler(mock, new(slog.LevelVar), logger).LogDeprecatedPermissions(context.Background())
+	NewHandler(mock, new(slog.LevelVar), logger).LogPermissionProblems(context.Background())
 
 	out := buf.String()
 	if strings.Count(out, "record type that no longer exists") != 1 {
@@ -139,14 +139,14 @@ func TestLogDeprecatedPermissions(t *testing.T) {
 	}
 }
 
-func TestLogDeprecatedPermissions_ListError(t *testing.T) {
+func TestLogPermissionProblems_ListError(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	mock := newMockUnifiedStorage()
 	mock.ListTokensFunc = func(ctx context.Context) ([]*storage.Token, error) {
 		return nil, errors.New("db locked")
 	}
-	NewHandler(mock, new(slog.LevelVar), slog.New(slog.NewTextHandler(&buf, nil))).LogDeprecatedPermissions(context.Background())
+	NewHandler(mock, new(slog.LevelVar), slog.New(slog.NewTextHandler(&buf, nil))).LogPermissionProblems(context.Background())
 	if !strings.Contains(buf.String(), "db locked") {
 		t.Errorf("list error not logged: %s", buf.String())
 	}
