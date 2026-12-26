@@ -240,6 +240,8 @@ curl https://api-proxy.example.com/health
 
 Check also that `/admin` gives `403` from another network. Traefik renews the certificate itself and keeps it in `examples/traefik/certs/acme.json`. Let's Encrypt sends no emails before a certificate expires, so watch that yourself.
 
+With this example, use your own host name with `https://` instead of `http://localhost:8080` in the commands of this guide. Never use `http://` with it: your key would go over the network unencrypted. After `docker compose`, always add `--env-file .env -f examples/docker-compose.traefik.yml`.
+
 For nginx, see [Pattern 3](#pattern-3-nginx-reverse-proxy).
 
 ## Initial Setup
@@ -377,7 +379,7 @@ LOG_LEVEL=debug
 3. **Network Security**
    - **Never expose port 8080 directly to the internet**
    - Always run behind a reverse proxy with TLS termination
-   - Restrict admin UI access to trusted networks only
+   - Restrict admin API access to trusted networks only
    - Use firewall rules to limit proxy API access to authorized clients
 
 4. **TLS/HTTPS**
@@ -413,7 +415,7 @@ LOG_LEVEL=debug
    - Run `govulncheck` regularly for vulnerability scanning
 
 9. **Access Control**
-   - Limit admin UI access to specific IP addresses if possible
+   - Limit admin API access to specific IP addresses if possible
    - Use a VPN or bastion host for administrative access
    - Consider implementing two-factor authentication at reverse proxy level
    - Audit admin action logs
@@ -534,6 +536,8 @@ Ingress NGINX, which this guide used before, is [retired](https://kubernetes.io/
 
 For running on Linux servers without containers, including a Raspberry Pi with a 64-bit OS.
 
+If you installed it with an older version of this guide, keep your user (`bunny`), your settings file (`/etc/bunny-api-proxy/env`) and your service file, and use your names in the commands of this guide. The old service file also sets `LISTEN_ADDR` and `DATABASE_PATH`. With the service file below and your old settings, the proxy does not start, or other machines can reach it.
+
 **1. Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
 ```bash
 VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
@@ -566,7 +570,7 @@ sudo useradd --system --home /var/lib/bunny-api-proxy \
   --shell /usr/sbin/nologin bunny-proxy
 
 sudo mkdir -p /var/lib/bunny-api-proxy /etc/bunny-api-proxy
-sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy
+sudo chown -R bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy
 sudo chmod 700 /var/lib/bunny-api-proxy
 sudo chown root:bunny-proxy /etc/bunny-api-proxy
 sudo chmod 750 /etc/bunny-api-proxy
@@ -639,8 +643,6 @@ sudo journalctl -u bunny-api-proxy -f
 ```
 
 After a change of the settings file: `sudo systemctl restart bunny-api-proxy`.
-
-If you installed it with an older version of this guide, your user is `bunny` and your settings file `/etc/bunny-api-proxy/env`. That is fine: keep them, and use your names in the commands of this guide.
 
 ### Pattern 3: nginx Reverse Proxy
 
@@ -781,6 +783,7 @@ The distroless image has no shell or `rm`, so the file also stays in the volume.
 
 **systemd:** as the user of the service, to a directory where that user may write:
 ```bash
+sudo install -d -o bunny-proxy -m 700 /backups
 sudo -u bunny-proxy DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db \
   /usr/local/bin/bunny-api-proxy backup /backups/proxy-$(date +%Y%m%d-%H%M%S).db
 ```
@@ -788,12 +791,14 @@ sudo -u bunny-proxy DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db \
 **Stopped proxy:** if the proxy is stopped cleanly, SQLite has folded the WAL into `proxy.db`, and a plain copy is consistent:
 ```bash
 docker stop bunny-api-proxy
-docker run --rm -v bunny-proxy-data:/data -v "$(pwd)":/backup alpine \
+docker run --rm --volumes-from bunny-api-proxy -v "$(pwd)":/backup alpine \
   cp /data/proxy.db /backup/proxy-$(date +%Y%m%d-%H%M%S).db
 docker start bunny-api-proxy
 ```
 
-**Kubernetes:** `kubectl cp` needs `tar` in the container, which the image does not have. So copy the backup with a second pod. Save this as `backup-copy.yaml`:
+**Kubernetes:** if you use the manifest from an older version of this guide, change the claim `bunny-api-proxy-pvc` to `bunny-api-proxy-data` in both manifests below.
+
+`kubectl cp` needs `tar` in the container, which the image does not have. So copy the backup with a second pod. Save this as `backup-copy.yaml`:
 ```yaml
 apiVersion: v1
 kind: Pod
@@ -825,7 +830,9 @@ BACKUP=proxy-$(date +%Y%m%d-%H%M%S).db
 kubectl exec deployment/bunny-api-proxy -- /app/bunny-api-proxy backup "/data/$BACKUP"
 kubectl apply -f backup-copy.yaml
 kubectl wait --for=condition=Ready --timeout=2m pod/bunny-api-proxy-backup-copy
-kubectl cp "bunny-api-proxy-backup-copy:/data/$BACKUP" "./$BACKUP"
+# Copy it, and then remove it from the volume
+kubectl cp "bunny-api-proxy-backup-copy:/data/$BACKUP" "./$BACKUP" &&
+  kubectl exec bunny-api-proxy-backup-copy -- rm "/data/$BACKUP"
 kubectl delete pod bunny-api-proxy-backup-copy --now
 ```
 
@@ -840,6 +847,9 @@ spec:
   source:
     persistentVolumeClaimName: bunny-api-proxy-pvc
 EOF
+
+# It is only a backup when READYTOUSE is true
+kubectl get volumesnapshot
 ```
 
 Copy your backups to another machine too, for example with `rsync`.
@@ -848,13 +858,13 @@ The proxy also writes an automatic backup before every schema migration (see [Da
 
 ### Recovery Procedure
 
-Stop the proxy first. Remove `proxy.db-wal` and `proxy.db-shm` next to the database too, or SQLite applies them to the restored file. The restored file must belong to the user that runs the proxy.
+Stop the proxy first. The restored file must belong to the user that runs the proxy. `proxy.db-wal` and `proxy.db-shm` next to the database must go, or SQLite applies them to the restored file. The commands remove them only after the backup is copied, because they can hold your newest tokens.
 
-**Docker (also with Docker Compose),** with the backup in the current directory. Your volume can have another name, for example with Docker Compose; see `docker volume ls`.
+**Docker (also with Docker Compose),** with the backup in the current directory. Stop the container, but do not remove it (no `docker compose down`): the second command finds the volume through it.
 ```bash
 docker stop bunny-api-proxy
-docker run --rm -v bunny-proxy-data:/data -v "$(pwd)":/backup alpine sh -c \
-  'rm -f /data/proxy.db-wal /data/proxy.db-shm && cp /backup/proxy-YYYYMMDD-HHMMSS.db /data/proxy.db && chown 65532:65532 /data/proxy.db'
+docker run --rm --volumes-from bunny-api-proxy -v "$(pwd)":/backup alpine sh -c \
+  'cp /backup/proxy-YYYYMMDD-HHMMSS.db /data/restore.db && chown 65532:65532 /data/restore.db && rm -f /data/proxy.db-wal /data/proxy.db-shm && mv /data/restore.db /data/proxy.db'
 docker start bunny-api-proxy
 ```
 
@@ -863,11 +873,31 @@ An earlier version of this guide made a `.tar.gz` file. Unpack it first: `tar xz
 **systemd:**
 ```bash
 sudo systemctl stop bunny-api-proxy
-sudo rm -f /var/lib/bunny-api-proxy/proxy.db-wal /var/lib/bunny-api-proxy/proxy.db-shm
-sudo cp /backups/proxy-YYYYMMDD-HHMMSS.db /var/lib/bunny-api-proxy/proxy.db
-sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy/proxy.db
+sudo cp /backups/proxy-YYYYMMDD-HHMMSS.db /var/lib/bunny-api-proxy/restore.db &&
+  sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy/restore.db &&
+  sudo rm -f /var/lib/bunny-api-proxy/proxy.db-wal /var/lib/bunny-api-proxy/proxy.db-shm &&
+  sudo mv /var/lib/bunny-api-proxy/restore.db /var/lib/bunny-api-proxy/proxy.db
 sudo systemctl start bunny-api-proxy
 ```
+
+**Kubernetes, from a backup file:** this uses the pod in `backup-copy.yaml` from the [backup](#backup-procedure). Start it before you stop the proxy, because it must run on the same node:
+```bash
+kubectl apply -f backup-copy.yaml
+kubectl wait --for=condition=Ready --timeout=2m pod/bunny-api-proxy-backup-copy
+kubectl scale deployment bunny-api-proxy --replicas=0
+kubectl wait --for=delete --timeout=2m pod -l app=bunny-api-proxy
+
+kubectl cp ./proxy-YYYYMMDD-HHMMSS.db bunny-api-proxy-backup-copy:/data/restore.db
+# 1000 is the user in deployment.yaml. With the manifest from an older version
+# of this guide, it is 65532
+kubectl exec bunny-api-proxy-backup-copy -- sh -c \
+  'chown 1000:1000 /data/restore.db && rm -f /data/proxy.db-wal /data/proxy.db-shm && mv /data/restore.db /data/proxy.db'
+
+kubectl scale deployment bunny-api-proxy --replicas=1
+kubectl delete pod bunny-api-proxy-backup-copy --now
+```
+
+If the backup is still in the volume, such as the one that the proxy makes before a migration, use this instead of `kubectl cp`: `kubectl exec bunny-api-proxy-backup-copy -- cp /data/<backup> /data/restore.db`
 
 **Kubernetes, from a volume snapshot:** make a new claim from it, and let the proxy use that one:
 ```bash
@@ -891,6 +921,8 @@ EOF
 kubectl patch deployment bunny-api-proxy -p \
   '{"spec":{"template":{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"bunny-api-proxy-pvc-restored"}}]}}}}'
 ```
+
+Also change `claimName` in `deployment.yaml` to the new claim. Otherwise the next `kubectl apply` goes back to the old one.
 
 **Then** check that it works: `curl http://localhost:8080/ready`
 
@@ -946,7 +978,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
-**Rolling back an upgrade:** stop the proxy, replace `proxy.db` with the backup file (and delete `proxy.db-wal` and `proxy.db-shm` if present), then start the previous image. Tokens created after the upgrade are not in the backup.
+**Rolling back an upgrade:** if the log says that the database was migrated, the older release needs the database from before: the automatic backup or your own. Stop the proxy, replace `proxy.db` with the backup file (and delete `proxy.db-wal` and `proxy.db-shm` if present), then start the previous image. Tokens created after the upgrade are not in the backup.
 
 ### Docker Upgrade
 
@@ -969,6 +1001,8 @@ curl http://localhost:8080/ready
 
 ### Docker Compose Upgrade
 
+With the Traefik example, add its [options and address](#production-docker-compose-with-reverse-proxy).
+
 ```bash
 # Pull the latest image
 docker compose pull
@@ -989,7 +1023,31 @@ kubectl set image deployment/bunny-api-proxy \
 kubectl rollout status deployment/bunny-api-proxy
 ```
 
-Go back with `kubectl rollout undo deployment/bunny-api-proxy`, but only if the upgrade did not migrate the database: older releases must not run on a newer schema. See [Rolling back an upgrade](#database-migrations).
+To go back, run `kubectl rollout undo deployment/bunny-api-proxy`. If the upgrade [migrated the database](#database-migrations), the older release does not start yet: then also [restore the backup](#recovery-procedure).
+
+### systemd Upgrade
+
+First [make a backup](#backup-procedure) and keep the old binary:
+```bash
+sudo cp /usr/local/bin/bunny-api-proxy /usr/local/bin/bunny-api-proxy.old
+```
+
+Install the new binary with [step 1 of the installation](#pattern-2-systemd-service-bare-metal) and the new `VERSION`. Then:
+```bash
+sudo systemctl restart bunny-api-proxy
+
+# Verify
+sudo journalctl -u bunny-api-proxy -n 50
+curl http://localhost:8080/ready
+```
+
+To go back, stop the proxy and put the old binary back:
+```bash
+sudo systemctl stop bunny-api-proxy
+sudo mv /usr/local/bin/bunny-api-proxy.old /usr/local/bin/bunny-api-proxy
+```
+
+If the upgrade [migrated the database](#database-migrations), now [restore the backup](#recovery-procedure). The automatic one is `/var/lib/bunny-api-proxy/proxy.db.v<old version>-backup-<time>`. Otherwise only start the proxy: `sudo systemctl start bunny-api-proxy`.
 
 ### Upgrade Checklist
 

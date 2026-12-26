@@ -14,7 +14,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 
-# User and group (created by installation steps above)
+# User and group (created by the installation steps in docs/DEPLOYMENT.md)
 User=bunny-proxy
 Group=bunny-proxy
 
