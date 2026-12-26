@@ -868,6 +868,8 @@ docker run --rm --volumes-from bunny-api-proxy -v "$(pwd)":/backup alpine sh -c 
 docker start bunny-api-proxy
 ```
 
+If the backup is still in the volume, such as the one that the proxy makes before a migration, write `/data/<backup>` instead of `/backup/proxy-YYYYMMDD-HHMMSS.db`.
+
 An earlier version of this guide made a `.tar.gz` file. Unpack it first: `tar xzf proxy-backup-YYYYMMDD-HHMMSS.tar.gz`. It contains `proxy.db`.
 
 **systemd:**
@@ -887,17 +889,17 @@ kubectl wait --for=condition=Ready --timeout=2m pod/bunny-api-proxy-backup-copy
 kubectl scale deployment bunny-api-proxy --replicas=0
 kubectl wait --for=delete --timeout=2m pod -l app=bunny-api-proxy
 
-kubectl cp ./proxy-YYYYMMDD-HHMMSS.db bunny-api-proxy-backup-copy:/data/restore.db
 # 1000 is the user in deployment.yaml. With the manifest from an older version
 # of this guide, it is 65532
-kubectl exec bunny-api-proxy-backup-copy -- sh -c \
+kubectl cp ./proxy-YYYYMMDD-HHMMSS.db bunny-api-proxy-backup-copy:/data/restore.db &&
+  kubectl exec bunny-api-proxy-backup-copy -- sh -c \
   'chown 1000:1000 /data/restore.db && rm -f /data/proxy.db-wal /data/proxy.db-shm && mv /data/restore.db /data/proxy.db'
 
 kubectl scale deployment bunny-api-proxy --replicas=1
 kubectl delete pod bunny-api-proxy-backup-copy --now
 ```
 
-If the backup is still in the volume, such as the one that the proxy makes before a migration, use this instead of `kubectl cp`: `kubectl exec bunny-api-proxy-backup-copy -- cp /data/<backup> /data/restore.db`
+If the backup is still in the volume, such as the one that the proxy makes before a migration, use this instead of the `kubectl cp` command: `kubectl exec bunny-api-proxy-backup-copy -- cp /data/<backup> /data/restore.db`
 
 **Kubernetes, from a volume snapshot:** make a new claim from it, and let the proxy use that one:
 ```bash
@@ -980,7 +982,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
-**Rolling back an upgrade:** if the log says that the database was migrated, the older release needs the database from before: the automatic backup or your own. Stop the proxy, replace `proxy.db` with the backup file (and delete `proxy.db-wal` and `proxy.db-shm` if present), then start the previous image. Tokens created after the upgrade are not in the backup.
+**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Tokens created after the upgrade are not in the backup.
 
 ### Docker Upgrade
 
@@ -1000,6 +1002,8 @@ docker rm bunny-api-proxy
 docker logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
+
+To go back, use the same steps with the older version instead of `latest`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) between `docker stop` and `docker rm`, and do not start the container again in between.
 
 ### Docker Compose Upgrade
 
@@ -1025,7 +1029,7 @@ kubectl set image deployment/bunny-api-proxy \
 kubectl rollout status deployment/bunny-api-proxy
 ```
 
-To go back, run `kubectl rollout undo deployment/bunny-api-proxy`. If the upgrade [migrated the database](#database-migrations), the older release does not start yet: then also [restore the backup](#recovery-procedure).
+To go back, run `kubectl rollout undo deployment/bunny-api-proxy`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) and run this command in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`.
 
 ### systemd Upgrade
 
