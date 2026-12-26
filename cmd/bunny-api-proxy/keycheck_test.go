@@ -33,7 +33,7 @@ const (
 
 // storeWithTokens is a database with one scoped token per list of zones, and
 // an admin token.
-func storeWithTokens(t *testing.T, tokens ...[]int64) storage.Storage {
+func storeWithTokens(t *testing.T, tokens ...[]int64) *storage.SQLiteStorage {
 	t.Helper()
 	store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
 	if err != nil {
@@ -66,7 +66,7 @@ func runKeyCheck(t *testing.T, baseURL, key string, httpClient *http.Client) map
 
 // runKeyCheckWithStore runs the check and returns its only log line. The key
 // must not be in the log.
-func runKeyCheckWithStore(t *testing.T, baseURL, key string, httpClient *http.Client, store storage.Storage) map[string]any {
+func runKeyCheckWithStore(t *testing.T, baseURL, key string, httpClient *http.Client, store tokenLister) map[string]any {
 	t.Helper()
 	var logs bytes.Buffer
 	client := bunny.NewClient(key, bunny.WithBaseURL(baseURL), bunny.WithHTTPClient(httpClient))

@@ -1443,57 +1443,6 @@ func TestHandleListZones_FiltersToPermittedZones(t *testing.T) {
 	}
 }
 
-// TestHandleListZones_AllZonesPermission tests that all zones permission returns all zones.
-func TestHandleListZones_AllZonesPermission(t *testing.T) {
-	t.Parallel()
-	zones := &bunny.ListZonesResponse{
-		Items: []bunny.Zone{
-			{ID: 1, Domain: "example.com"},
-			{ID: 2, Domain: "test.com"},
-			{ID: 3, Domain: "other.com"},
-		},
-		TotalItems: 3,
-	}
-
-	client := &mockBunnyClient{
-		listZonesFunc: func(ctx context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			return zones, nil
-		},
-	}
-
-	// Key with all zones permission (ZoneID = 0)
-	keyInfo := &auth.KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{ID: 1, TokenID: 1, ZoneID: 0}, // All zones
-		},
-	}
-
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w := httptest.NewRecorder()
-	r := newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo)
-
-	handler.HandleListZones(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, w.Code)
-	}
-
-	var result bunny.ListZonesResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-
-	if len(result.Items) != 3 {
-		t.Errorf("expected 3 zones (all zones), got %d", len(result.Items))
-	}
-
-	if result.TotalItems != 3 {
-		t.Errorf("expected TotalItems=3, got %d", result.TotalItems)
-	}
-}
-
 // TestHandleListZones_EmptyAfterFilter tests that filtering can result in empty zones.
 func TestHandleListZones_EmptyAfterFilter(t *testing.T) {
 	t.Parallel()
@@ -1600,8 +1549,8 @@ func TestHandleGetZone_FiltersRecordTypes(t *testing.T) {
 	}
 }
 
-// TestHandleGetZone_AllRecordTypes tests that empty RecordTypes allows all types.
-func TestHandleGetZone_AllRecordTypes(t *testing.T) {
+// TestHandleGetZone_NoRecordTypes tests that empty RecordTypes allows no type.
+func TestHandleGetZone_NoRecordTypes(t *testing.T) {
 	t.Parallel()
 	zone := &bunny.Zone{
 		ID:     123,
@@ -1618,7 +1567,7 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 		},
 	}
 
-	// Key with all record types allowed (empty RecordTypes)
+	// Key without a record type
 	keyInfo := &auth.KeyInfo{
 		KeyID:   1,
 		KeyName: "test-key",
@@ -1627,7 +1576,7 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 				ID:          1,
 				TokenID:     1,
 				ZoneID:      123,
-				RecordTypes: []string{}, // All types
+				RecordTypes: []string{},
 			},
 		},
 	}
@@ -1647,8 +1596,8 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
 
-	if len(result.Records) != 2 {
-		t.Errorf("expected 2 records (all types allowed), got %d", len(result.Records))
+	if len(result.Records) != 0 {
+		t.Errorf("expected 0 records (no type allowed), got %d", len(result.Records))
 	}
 }
 

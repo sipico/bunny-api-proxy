@@ -1083,37 +1083,6 @@ func TestCreateServerTimeouts(t *testing.T) {
 	}
 }
 
-// TestStartServerAndWaitForShutdownWithServerError tests server shutdown when ListenAndServe returns error
-func TestStartServerAndWaitForShutdownWithServerError(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	mockServer := &http.Server{
-		Addr: ":9999",
-	}
-
-	// Override ListenAndServe to return an error
-	originalListenAndServe := mockServer.ListenAndServe
-
-	// Create a channel to simulate server error
-	serverErr := http.ErrServerClosed
-
-	// Create custom server for testing
-	server := &http.Server{
-		Addr:    ":0", // Use random port
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-
-	// Note: We can't easily test server startup errors without modifying the server
-	// So this test verifies the structure is set up correctly
-	if server.Addr == "" {
-		t.Error("server address should be set")
-	}
-
-	_ = originalListenAndServe
-	_ = serverErr
-}
-
 // TestStorageCloseError tests that storage close errors are logged
 func TestStorageCloseError(t *testing.T) {
 
@@ -1534,8 +1503,8 @@ func TestRunInitializeComponentsInvalidLogLevel(t *testing.T) {
 	}
 }
 
-// TestStartServerAndWaitForShutdownServerStartupError tests server startup error handling
-func TestStartServerAndWaitForShutdownServerStartupError(t *testing.T) {
+// TestStartServersAndWaitForShutdownServerStartupError tests server startup error handling
+func TestStartServersAndWaitForShutdownServerStartupError(t *testing.T) {
 	// Create a test logger
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 
@@ -1545,12 +1514,12 @@ func TestStartServerAndWaitForShutdownServerStartupError(t *testing.T) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 	}
 
-	// Call startServerAndWaitForShutdown - it should return an error
-	err := startServerAndWaitForShutdown(logger, server)
+	// Call startServersAndWaitForShutdown - it should return an error
+	err := startServersAndWaitForShutdown(logger, server, &http.Server{}, nil)
 
 	// Verify error is returned
 	if err == nil {
-		t.Fatal("expected error from startServerAndWaitForShutdown, got nil")
+		t.Fatal("expected error from startServersAndWaitForShutdown, got nil")
 	}
 
 	// Verify error is not http.ErrServerClosed
@@ -1564,8 +1533,8 @@ func TestStartServerAndWaitForShutdownServerStartupError(t *testing.T) {
 	}
 }
 
-// TestStartServerAndWaitForShutdownGracefulSignalShutdown tests graceful shutdown when receiving SIGTERM signal
-func TestStartServerAndWaitForShutdownGracefulSignalShutdown(t *testing.T) {
+// TestStartServersAndWaitForShutdownGracefulSignalShutdown tests graceful shutdown when receiving SIGTERM signal
+func TestStartServersAndWaitForShutdownGracefulSignalShutdown(t *testing.T) {
 	// Create a test logger with a buffer to capture logs
 	var logBuffer bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -1583,7 +1552,7 @@ func TestStartServerAndWaitForShutdownGracefulSignalShutdown(t *testing.T) {
 	// Start server in a goroutine and capture result
 	done := make(chan error, 1)
 	go func() {
-		done <- startServerAndWaitForShutdown(logger, server)
+		done <- startServersAndWaitForShutdown(logger, server, &http.Server{}, nil)
 	}()
 
 	// Wait briefly for server to start and listen

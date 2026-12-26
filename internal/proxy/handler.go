@@ -229,18 +229,17 @@ func isUpstreamUnreachable(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
-// authorizeExistingRecord checks, for a scoped token whose permission for
-// the zone is limited to record types, that the record it wants to change or
-// delete has one of those types. Without this a TXT-only token could delete
-// or rewrite A or MX records (the request itself names no type, or only the
-// new one). It looks the record up in the zone. A record of another type gets
-// the same 404 as one that is not in the zone, and as bunny.net's own 404 in
-// handleBunnyError, so that the token cannot find out which IDs exist; only the
-// log has the reason. Admins and permissions without a type limit need no
-// lookup. On refusal it writes the response and returns false.
+// authorizeExistingRecord checks, for a scoped token, that the record it wants
+// to change or delete has one of the record types of its permission for the
+// zone. Without this a TXT-only token could delete or rewrite A or MX records
+// (the request itself names no type, or only the new one). It looks the record
+// up in the zone. A record of another type gets the same 404 as one that is
+// not in the zone, and as bunny.net's own 404 in handleBunnyError, so that the
+// token cannot find out which IDs exist; only the log has the reason. Admins
+// need no lookup. On refusal it writes the response and returns false.
 func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64) bool {
-	permitted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
-	if permitted == nil {
+	permitted, unrestricted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
+	if unrestricted {
 		return true
 	}
 	zone, err := h.client.GetZone(r.Context(), zoneID)
@@ -270,13 +269,13 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 // admin (keyInfo nil) all of them, for a scoped token those of its record
 // types, see scopedRecord.
 func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zoneID int64) []bunny.Record {
-	if keyInfo == nil || records == nil {
+	permitted, unrestricted := auth.GetPermittedRecordTypes(keyInfo, zoneID)
+	if unrestricted || records == nil {
 		return records
 	}
-	permitted := auth.GetPermittedRecordTypes(keyInfo, zoneID)
 	filtered := make([]bunny.Record, 0, len(records))
 	for _, record := range records {
-		if permitted == nil || slices.Contains(permitted, auth.MapRecordTypeToString(record.Type)) {
+		if slices.Contains(permitted, auth.MapRecordTypeToString(record.Type)) {
 			filtered = append(filtered, scopedRecord(record))
 		}
 	}
@@ -334,8 +333,8 @@ const (
 	zonesAtOnce = 5
 )
 
-// listNamedZones answers GET /dnszone for a token limited to named zones. It
-// reads those zones by ID, because bunny.net's list has pages, and a
+// listNamedZones answers GET /dnszone for a scoped token. It reads the zones
+// of its permissions by ID, because bunny.net's list has pages, and a
 // bunny.net key limited to selected zones may not list at all. Search, order
 // and paging work like at bunny.net, but only over the zones and record types
 // the token may see.
@@ -444,7 +443,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 }
 
 // HandleListZones lists the DNS zones the token may see, with optional
-// filtering. Admins and tokens for all zones get bunny.net's own list.
+// filtering. Admins get bunny.net's own list.
 func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	opts := &bunny.ListZonesOptions{}
 
@@ -474,7 +473,7 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	keyInfo := auth.GetKeyInfo(r.Context())
 	var result *bunny.ListZonesResponse
 	var err error
-	if keyInfo != nil && !auth.HasAllZonesPermission(keyInfo) {
+	if keyInfo != nil {
 		result, err = h.listNamedZones(r.Context(), keyInfo, opts)
 	} else {
 		result, err = h.client.ListZones(r.Context(), opts)
@@ -482,15 +481,6 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
-	}
-
-	// Zones in the list carry their records: show a token for all zones only
-	// the record types it may see, as GET /dnszone/{id} and the record list
-	// do. (listNamedZones has already done this for its zones.)
-	if auth.HasAllZonesPermission(keyInfo) {
-		for i := range result.Items {
-			result.Items[i].Records = filterRecordsByPermission(result.Items[i].Records, keyInfo, result.Items[i].ID)
-		}
 	}
 
 	// Log the request

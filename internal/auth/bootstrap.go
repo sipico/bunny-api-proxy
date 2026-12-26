@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-
-	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 // BootstrapState represents the system configuration state
@@ -22,27 +20,20 @@ const (
 	StateConfigured
 )
 
-// String returns the string representation of the bootstrap state
-func (s BootstrapState) String() string {
-	switch s {
-	case StateUnconfigured:
-		return "UNCONFIGURED"
-	case StateConfigured:
-		return "CONFIGURED"
-	default:
-		return "UNKNOWN"
-	}
+// AdminTokenChecker is what BootstrapService asks the storage.
+type AdminTokenChecker interface {
+	HasAnyAdminToken(ctx context.Context) (bool, error)
 }
 
 // BootstrapService manages the bootstrap state machine
 type BootstrapService struct {
-	tokens        storage.TokenStore
+	tokens        AdminTokenChecker
 	masterKeyHash string // SHA-256 hash of BUNNY_API_KEY
 }
 
 // NewBootstrapService creates a new bootstrap service
 // masterKey is the raw BUNNY_API_KEY value
-func NewBootstrapService(tokens storage.TokenStore, masterKey string) *BootstrapService {
+func NewBootstrapService(tokens AdminTokenChecker, masterKey string) *BootstrapService {
 	hash := sha256.Sum256([]byte(masterKey))
 	return &BootstrapService{
 		tokens:        tokens,

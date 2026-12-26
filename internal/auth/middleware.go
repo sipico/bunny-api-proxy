@@ -13,15 +13,22 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
+// TokenStore is what Authenticator reads from the storage.
+type TokenStore interface {
+	// GetTokenByHash returns storage.ErrNotFound if no token has this hash.
+	GetTokenByHash(ctx context.Context, keyHash string) (*storage.Token, error)
+	GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
+}
+
 // Authenticator handles authentication for API requests.
 // It supports both master key authentication (during bootstrap) and token authentication.
 type Authenticator struct {
-	tokens    storage.TokenStore
+	tokens    TokenStore
 	bootstrap *BootstrapService
 }
 
 // NewAuthenticator creates a new authentication middleware.
-func NewAuthenticator(tokens storage.TokenStore, bootstrap *BootstrapService) *Authenticator {
+func NewAuthenticator(tokens TokenStore, bootstrap *BootstrapService) *Authenticator {
 	return &Authenticator{
 		tokens:    tokens,
 		bootstrap: bootstrap,
@@ -92,7 +99,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 
 		// Load permissions for scoped tokens
 		if !token.IsAdmin {
-			perms, err := m.loadPermissions(ctx, token.ID)
+			perms, err := m.tokens.GetPermissionsForToken(ctx, token.ID)
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "internal error")
 				return
@@ -101,35 +108,6 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-// loadPermissions loads permissions for a token.
-// Uses the PermissionStore interface if available on the tokens store.
-func (m *Authenticator) loadPermissions(ctx context.Context, tokenID int64) ([]*storage.Permission, error) {
-	// Check if the token store also implements GetPermissionsForToken
-	type permissionLoader interface {
-		GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
-	}
-
-	if loader, ok := m.tokens.(permissionLoader); ok {
-		return loader.GetPermissionsForToken(ctx, tokenID)
-	}
-
-	// No permission loading available - return empty slice
-	return []*storage.Permission{}, nil
-}
-
-// RequireAdmin is middleware that requires admin privileges.
-// It must be used after Authenticate middleware.
-// Returns 403 Forbidden if the request is not from an admin.
-func (m *Authenticator) RequireAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !IsAdminFromContext(r.Context()) {
-			writeJSONErrorWithCode(w, http.StatusForbidden, "admin_required", "This endpoint requires an admin token.")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
 }
 

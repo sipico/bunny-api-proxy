@@ -38,7 +38,7 @@ func clientWithZones(t *testing.T, zones ...bunny.Zone) *mockBunnyClient {
 }
 
 // listZonesAs runs HandleListZones for a token with permissions for the
-// given zones (0 = all zones), all without a limit of record types.
+// given zones.
 func listZonesAs(client BunnyClient, log io.Writer, zoneIDs ...int64) *httptest.ResponseRecorder {
 	keyInfo := &auth.KeyInfo{KeyID: 1}
 	for _, id := range zoneIDs {
@@ -48,38 +48,6 @@ func listZonesAs(client BunnyClient, log io.Writer, zoneIDs ...int64) *httptest.
 	NewHandler(client, slog.New(slog.NewTextHandler(log, nil))).
 		HandleListZones(w, newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo))
 	return w
-}
-
-// TestHandleListZones_AllZonesAndNamedZone: a permission for all zones makes
-// the list bunny.net's own, also next to a permission for a named zone. In
-// that zone the record types of the named permission count, in the others
-// those of the permission for all zones, whatever their order.
-func TestHandleListZones_AllZonesAndNamedZone(t *testing.T) {
-	t.Parallel()
-	all := &storage.Permission{ZoneID: 0, RecordTypes: []string{"A"}}
-	named := &storage.Permission{ZoneID: 1, RecordTypes: []string{"TXT"}}
-	for _, perms := range [][]*storage.Permission{{all, named}, {named, all}} {
-		client := &mockBunnyClient{listZonesFunc: func(_ context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			if *opts != (bunny.ListZonesOptions{Page: 2, PerPage: 5, Search: "x"}) {
-				t.Errorf("bunny.net was asked for %+v", *opts)
-			}
-			second := zoneWithTXTAndA()
-			second.ID = 2
-			return &bunny.ListZonesResponse{CurrentPage: 2, TotalItems: 99, HasMoreItems: true, Items: []bunny.Zone{*zoneWithTXTAndA(), *second}}, nil
-		}}
-		w := httptest.NewRecorder()
-		NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).HandleListZones(w,
-			newTestRequestWithKeyInfo("/dnszone?page=2&perPage=5&search=x", map[string]string{}, &auth.KeyInfo{KeyID: 1, Permissions: perms}))
-		var got bunny.ListZonesResponse
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 2 || got.TotalItems != 99 || got.CurrentPage != 2 || !got.HasMoreItems {
-			t.Fatalf("want bunny.net's page 2 of 99 zones, got %s (%v)", w.Body, err)
-		}
-		for i, want := range []int{3, 0} {
-			if recs := got.Items[i].Records; len(recs) != 1 || recs[0].Type != want {
-				t.Errorf("zone %d shows %+v, want one record of type %d", got.Items[i].ID, recs, want)
-			}
-		}
-	}
 }
 
 // TestHandleListZones_RefusedZone: zones that the proxy's bunny.net key may

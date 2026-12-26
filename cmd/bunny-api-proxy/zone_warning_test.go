@@ -84,7 +84,7 @@ func TestZoneWarnings(t *testing.T) {
 
 			if len(tc.zones) == 1 {
 				// Its only permission, so that it can get one for any zone.
-				if err := e.store.RemovePermission(t.Context(), e.scopedPermID); err != nil {
+				if err := e.store.RemovePermissionForToken(t.Context(), e.scopedTokenID, e.scopedPermID); err != nil {
 					t.Fatal(err)
 				}
 				status, body = e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID), newPermissionBody(tc.zones[0]))

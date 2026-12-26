@@ -27,7 +27,7 @@ func testLogger() *slog.Logger {
 }
 
 // newMemoryStorage creates a new in-memory SQLite database for testing.
-func newMemoryStorage(t *testing.T) storage.Storage {
+func newMemoryStorage(t *testing.T) *storage.SQLiteStorage {
 	db, err := storage.New(":memory:")
 	if err != nil {
 		t.Fatalf("failed to create memory storage: %v", err)

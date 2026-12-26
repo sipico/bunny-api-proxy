@@ -128,7 +128,7 @@ func doHealthCheck(url string) int {
 type serverComponents struct {
 	logger           *slog.Logger
 	logLevel         *slog.LevelVar
-	store            storage.Storage
+	store            *storage.SQLiteStorage
 	bunnyClient      *bunny.Client
 	bootstrapService *auth.BootstrapService
 	proxyRouter      http.Handler
@@ -272,44 +272,6 @@ func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server 
 	}
 }
 
-// startServerAndWaitForShutdown starts the server and waits for shutdown signal or error
-func startServerAndWaitForShutdown(logger *slog.Logger, server *http.Server) error {
-	logger.Info("Server listening", "address", server.Addr)
-
-	// Channel to signal server shutdown
-	serverErrors := make(chan error, 1)
-
-	// Start server in a goroutine
-	go func() {
-		serverErrors <- server.ListenAndServe()
-	}()
-
-	// Wait for shutdown signal or server error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err)
-		}
-	case sig := <-sigChan:
-		logger.Info("Received signal, shutting down", "signal", sig.String())
-
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("server shutdown failed: %w", err)
-		}
-
-		logger.Info("Server shut down gracefully")
-	}
-
-	return nil
-}
-
 // startServersAndWaitForShutdown starts the main and metrics servers, handles graceful shutdown for both
 func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, metricsServer *http.Server, metricsErrors chan error) error {
 	logger.Info("Server listening", "address", mainServer.Addr)
@@ -414,7 +376,7 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyHandler returns OK if the service is ready to serve requests (DB connected)
-func readyHandler(store storage.Storage) http.HandlerFunc {
+func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Check database connectivity with a lightweight ping
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

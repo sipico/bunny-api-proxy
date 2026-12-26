@@ -523,64 +523,6 @@ func TestAddPermissionInvalidToken(t *testing.T) {
 	}
 }
 
-// TestRemovePermission verifies deleting permissions.
-func TestRemovePermission(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-	ctx := context.Background()
-
-	// Create token and permission
-	hash := hashToken("test-key")
-	token, _ := s.CreateToken(ctx, "test-token", false, hash)
-
-	perm := &Permission{
-		ZoneID:         12345,
-		AllowedActions: []string{"list_records"},
-		RecordTypes:    []string{"TXT"},
-	}
-
-	addedPerm, _ := s.AddPermissionForToken(ctx, token.ID, perm)
-
-	// Remove the permission
-	err = s.RemovePermission(ctx, addedPerm.ID)
-	if err != nil {
-		t.Fatalf("failed to remove permission: %v", err)
-	}
-
-	// Verify permission is deleted
-	perms, err := s.GetPermissionsForToken(ctx, token.ID)
-	if err != nil {
-		t.Fatalf("failed to get permissions: %v", err)
-	}
-
-	if len(perms) != 0 {
-		t.Errorf("expected 0 permissions after removal, got %d", len(perms))
-	}
-}
-
-// TestRemovePermissionNotFound verifies ErrNotFound for non-existent permission.
-func TestRemovePermissionNotFound(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-	ctx := context.Background()
-
-	// Try to remove non-existent permission
-	err = s.RemovePermission(ctx, 999)
-	if err != ErrNotFound {
-		t.Errorf("expected ErrNotFound, got: %v", err)
-	}
-}
-
 // TestGetPermissionsForToken verifies retrieving permissions.
 func TestGetPermissionsForToken(t *testing.T) {
 	t.Parallel()
@@ -1081,8 +1023,8 @@ func TestAddPermissionWithCancelledContext(t *testing.T) {
 	}
 }
 
-// TestRemovePermissionWithCancelledContext tests RemovePermission with cancelled context.
-func TestRemovePermissionWithCancelledContext(t *testing.T) {
+// TestRemovePermissionForTokenWithCancelledContext tests RemovePermissionForToken with cancelled context.
+func TestRemovePermissionForTokenWithCancelledContext(t *testing.T) {
 	t.Parallel()
 
 	s, err := New(":memory:")
@@ -1094,7 +1036,7 @@ func TestRemovePermissionWithCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err = s.RemovePermission(ctx, 999)
+	err = s.RemovePermissionForToken(ctx, 1, 999)
 	if err == nil {
 		t.Errorf("expected error with cancelled context, got nil")
 	}
