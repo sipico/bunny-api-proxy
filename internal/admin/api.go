@@ -303,7 +303,8 @@ type CreateUnifiedTokenResponse struct {
 	// RecordNames is the limit to names, if there is one. A release that does
 	// not have the limit ignores it in the request, and has no such field here.
 	RecordNames []string `json:"record_names,omitzero"`
-	// Warnings names zones the token will not work for (see zoneWarnings).
+	// Warnings names zones and record names the token will not work for (see
+	// zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -421,7 +422,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 	var warnings []string
 	if !req.IsAdmin {
-		warnings = h.zoneWarnings(ctx, req.Zones)
+		warnings = h.zoneWarnings(ctx, req.Zones, req.RecordNames)
 	}
 
 	// Generate secure token
@@ -686,7 +687,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID})
+	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID}, req.RecordNames)
 
 	perm := &storage.Permission{
 		ZoneID:         req.ZoneID,

@@ -55,7 +55,7 @@ func TestZoneWarningsForIDs(t *testing.T) {
 				h.SetZoneGetter(zoneFunc(func(id int64) { asked = append(asked, id) }))
 				given := slices.Clone(tc.zones)
 				start := time.Now()
-				got := h.zoneWarnings(t.Context(), given)
+				got := h.zoneWarnings(t.Context(), given, []string{"www"})
 				if !slices.EqualFunc(got, tc.warnings, strings.Contains) || !slices.Equal(asked, tc.asked) || time.Since(start) != tc.after {
 					t.Errorf("warnings %q after asking for %v and %v; want %q, %v, %v", got, asked, time.Since(start), tc.warnings, tc.asked, tc.after)
 				}
@@ -73,7 +73,7 @@ func TestZoneWarningsForIDs(t *testing.T) {
 			})
 		})
 	}
-	if got := NewHandler(newMockUnifiedStorage(), nil, nil).zoneWarnings(t.Context(), []int64{3}); got != nil {
+	if got := NewHandler(newMockUnifiedStorage(), nil, nil).zoneWarnings(t.Context(), []int64{3}, nil); got != nil {
 		t.Errorf("without a ZoneGetter: %q", got)
 	}
 }

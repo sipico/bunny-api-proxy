@@ -97,6 +97,22 @@ func TestZoneWarnings(t *testing.T) {
 	}
 }
 
+// TestZoneWarnings_RecordNames: a limit to a name with the name of the zone in
+// it is stored, but the answer says that it does not work.
+func TestZoneWarnings_RecordNames(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newMatrixEnv(t)
+	const names = `,"record_names":["www","www.other.example","_acme-challenge.ALLOWED.example.*","_acme-challenge.allowed","@"]}`
+	want := func(zone int64, name string) string {
+		return fmt.Sprintf("zone %d: the token cannot add a record for %q", zone, name)
+	}
+	status, body := e.do(roleAdmin, http.MethodPost, "/admin/api/tokens", strings.TrimSuffix(newTokenBody(e.allowedZone, e.otherZone), "}")+names)
+	wantWarnings(t, "new token", status, body, want(e.allowedZone, "_acme-challenge.ALLOWED.example.*"), want(e.otherZone, "www.other.example"))
+
+	status, body = e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID), strings.TrimSuffix(newPermissionBody(e.otherZone), "}")+names)
+	wantWarnings(t, "new permission", status, body, want(e.otherZone, "www.other.example"))
+}
+
 // TestZoneWarnings_NoNeedToAsk: bunny.net is not asked for an admin token
 // (it has access to all zones; zones in the request mean nothing), and not
 // for a request that the proxy refuses anyway.

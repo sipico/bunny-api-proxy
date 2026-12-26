@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
@@ -28,10 +29,11 @@ func (h *Handler) SetZoneGetter(z ZoneGetter) {
 
 // zoneWarnings reads the zones at bunny.net, one after another, and returns a
 // warning for each one that the proxy's key may not use or that does not
-// exist. When bunny.net does not answer normally or in time, it stops and
+// exist, and for each of the record names that has the name of the zone in it:
+// a new record cannot have such a name. When bunny.net does not answer normally or in time, it stops and
 // returns the warnings it has. Call it before writing to the database: a
 // client that disconnects during the check then leaves nothing behind.
-func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64) []string {
+func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64, names []string) []string {
 	if h.zones == nil {
 		return nil
 	}
@@ -42,9 +44,15 @@ func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64) []string {
 	zoneIDs = slices.Clone(zoneIDs)
 	slices.Sort(zoneIDs)
 	for _, id := range slices.Compact(zoneIDs) {
-		_, err := h.zones.GetZone(ctx, id)
+		zone, err := h.zones.GetZone(ctx, id)
 		switch {
 		case err == nil:
+			for _, name := range names {
+				if zone.Domain != "" && strings.Contains(strings.ToLower(name), strings.ToLower(zone.Domain)) {
+					warnings = append(warnings, fmt.Sprintf("zone %d: the token cannot add a record for %q, because the name of the zone (%s) is in it. "+
+						"Write names relative to the zone, for example \"www\".", id, name, zone.Domain))
+				}
+			}
 		case errors.Is(err, bunny.ErrForbidden):
 			warnings = append(warnings, fmt.Sprintf("zone %d: bunny.net does not let the proxy read this zone (HTTP 403), so the token does not work for it. "+
 				"The proxy's bunny.net key needs DnsZone.Read or DnsZone.Update for this zone, and must be allowed from the proxy's IP address.", id))

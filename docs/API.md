@@ -238,6 +238,8 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 "warnings": ["zone 789012: bunny.net has no zone with this ID. Check the ID."]
 ```
 
+There is also a warning for each entry in `record_names` that has the name of the zone in it, such as `www.example.com`: names are [relative to the zone](#record-names), so the token cannot add a record for it.
+
 `POST /admin/api/tokens/{id}/permissions` does the same for its zone. If bunny.net does not answer within 5 seconds, the zones that are not checked by then get no warning (the proxy's log says so). A missing warning is no proof that changes work: the proxy only reads.
 
 **Unknown fields:** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, a field that does not exist, or that is there twice, gets `400 invalid_request` with its name. So a typo such as `record_name` cannot make a token without the limit that you wanted.
