@@ -23,6 +23,18 @@ updates:
           - "minor"
           - "patch"
 
+  # Development tools (tools/go.mod), now only lefthook. Go marks the module of
+  # a tool as indirect, so "allow" names it: the default is direct ones only.
+  - package-ecosystem: "gomod"
+    directory: "/tools"
+    schedule:
+      interval: "monthly"
+    assignees:
+      - "kduvekot"
+    allow:
+      - dependency-name: "github.com/evilmartians/lefthook/v2"
+        dependency-type: "all"
+
   # Docker base images in both Dockerfile locations.
   # The golang image is ignored on purpose: Dependabot can only bump the
   # Dockerfiles, not go.mod or setup-go in the workflows, so its golang PRs

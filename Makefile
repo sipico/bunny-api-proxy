@@ -53,10 +53,10 @@ build:
 setup: install-hooks
 	@echo "Development environment ready!"
 
-# Install git hooks via lefthook
+# Install git hooks via lefthook. tools/go.mod pins its version.
 install-hooks:
 	@echo "Installing lefthook..."
-	@go install github.com/evilmartians/lefthook@latest
+	@cd tools && GOBIN=$(shell go env GOPATH)/bin go install tool
 	@echo "Installing git hooks..."
 	@$(shell go env GOPATH)/bin/lefthook install
 	@echo "Git hooks installed successfully!"
