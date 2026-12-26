@@ -559,11 +559,15 @@ func TestCheck_TemporaryAnswers(t *testing.T) {
 			front(t, mock, c, func(w http.ResponseWriter, r *http.Request) bool {
 				mu.Lock()
 				defer mu.Unlock()
-				seen[r.Method+r.URL.Path]++
-				if r.Method != http.MethodDelete || seen[r.Method+r.URL.Path]%2 == 0 {
+				// Counted per key: Check sends the calls of several keys at a
+				// time, so with one count for all of them a key could get the
+				// temporary answer at every attempt.
+				request := r.Header.Get("AccessKey") + r.Method + r.URL.Path
+				seen[request]++
+				if r.Method != http.MethodDelete || seen[request]%2 == 0 {
 					return false
 				}
-				w.WriteHeader(status) // every other DELETE
+				w.WriteHeader(status) // every other DELETE of a key
 				return true
 			})
 			r, err := Check(context.Background(), c, h, set, now)

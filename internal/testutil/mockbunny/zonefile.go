@@ -14,6 +14,7 @@ import (
 // The format and the order of the blocks are measured for A, AAAA, CNAME, TXT,
 // MX, SRV, CAA, PTR, NS and TLSA, and that a Redirect record is left out (API
 // probe). Not known, so assumed here:
+//   - within a block the records are in the order of the lists, so by name
 //   - a TTL that is not whole minutes is written in seconds, and one of an
 //     hour or more in minutes
 //   - SVCB and HTTPS records are written with their value as it is
@@ -22,7 +23,7 @@ import (
 //   - quotes inside a value are not escaped
 func exportRecords(zone *Zone) string {
 	var sb strings.Builder
-	for i, rec := range zone.Records { // sorted by type, see insertRecords
+	for i, rec := range zone.Records { // sorted by type, see sortRecords
 		data, ok := exportData(rec)
 		if !ok {
 			continue

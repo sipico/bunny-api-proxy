@@ -375,40 +375,73 @@ func TestMeasured_ApexNameIsEmpty(t *testing.T) {
 	}
 }
 
-// Measured: sorted by type. Not known: the order within a type. In every real
-// list the records had been created in alphabetical order, so it can be the
-// order of creation, which the mock uses, or the order of the names.
+// recordNames returns the names of the records in their order.
+func recordNames(records []Record) []string {
+	out := make([]string, 0, len(records))
+	for _, r := range records {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
+// checkRecordOrder checks the names in every answer that lists the records of a zone.
+func checkRecordOrder(t *testing.T, s *Server, zone int64, want ...string) {
+	t.Helper()
+	var list struct{ Items []Record }
+	var get struct{ Records []Record }
+	var zones struct {
+		Items []struct {
+			ID      int64 `json:"Id"`
+			Records []Record
+		}
+	}
+	for path, v := range map[string]any{
+		fmt.Sprintf("/dnszone/%d/records", zone): &list,
+		fmt.Sprintf("/dnszone/%d", zone):         &get,
+		"/dnszone":                               &zones,
+	} {
+		if _, _, body := call(t, s, "GET", path, ""); json.Unmarshal([]byte(body), v) != nil {
+			t.Fatalf("GET %s: no JSON: %q", path, body)
+		}
+	}
+	if got := recordNames(list.Items); !slices.Equal(got, want) {
+		t.Errorf("record list: got %q, want %q", got, want)
+	}
+	if got := recordNames(get.Records); !slices.Equal(got, want) {
+		t.Errorf("zone: got %q, want %q", got, want)
+	}
+	for _, z := range zones.Items {
+		if got := recordNames(z.Records); z.ID == zone && !slices.Equal(got, want) {
+			t.Errorf("zone list: got %q, want %q", got, want)
+		}
+	}
+}
+
+// Measured: sorted by type, and by name within a type (CI runs 51879940128 and
+// 51881562339: an A record "geolocation" comes before "latency", which was
+// added first). The records here are created in the opposite order.
 func TestMeasured_RecordOrder(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
-	want := []string{"www0", "www1", "_acme0", "_acme1"}
 
 	// Added one by one through the API and the admin route, all at once by a
 	// test, and by an import.
 	added := s.AddZone("added.example")
 	for _, rec := range []string{
-		`{"Type":3,"Name":"_acme0","Value":"v"}`,
-		`{"Type":0,"Name":"www0","Value":"192.0.2.1"}`,
 		`{"Type":3,"Name":"_acme1","Value":"v"}`,
 		`{"Type":0,"Name":"www1","Value":"192.0.2.1"}`,
+		`{"Type":3,"Name":"_acme0","Value":"v"}`,
+		`{"Type":0,"Name":"www0","Value":"192.0.2.1"}`,
 	} {
 		if status, _, body := call(t, s, "PUT", fmt.Sprintf("/dnszone/%d/records", added), rec); status != http.StatusCreated {
 			t.Fatalf("add %s: got %d %q", rec, status, body)
 		}
 	}
-	given := []Record{{Type: 3, Name: "_acme0"}, {Type: 0, Name: "www0"}, {Type: 3, Name: "_acme1"}, {Type: 0, Name: "www1"}}
+	given := []Record{{Type: 3, Name: "_acme1"}, {Type: 0, Name: "www1"}, {Type: 3, Name: "_acme0"}, {Type: 0, Name: "www0"}}
 	seeded := s.AddZoneWithRecords("seeded.example", given)
-	if given[0].Name != "_acme0" || given[0].ID == 0 {
+	if given[0].Name != "_acme1" || given[0].ID == 0 {
 		t.Errorf("the caller's records must keep their order and get their IDs, got %+v", given[0])
-	}
-
-	names := func(records []Record) []string {
-		out := make([]string, 0, len(records))
-		for _, r := range records {
-			out = append(out, r.Name)
-		}
-		return out
 	}
 	byAdmin := s.AddZone("admin.example")
 	for _, rec := range given {
@@ -417,36 +450,42 @@ func TestMeasured_RecordOrder(t *testing.T) {
 			t.Fatalf("admin add %s: got %d %q", body, status, answer)
 		}
 	}
-	imported, _ := importInto(t, s, "_acme0 300 IN TXT v\nwww0 300 IN A 192.0.2.1\n_acme1 300 IN TXT v\nwww1 300 IN A 192.0.2.1", 0)
+	imported, _ := importInto(t, s, "_acme1 300 IN TXT v\nwww1 300 IN A 192.0.2.1\n_acme0 300 IN TXT v\nwww0 300 IN A 192.0.2.1", 0)
 
 	for _, zone := range []int64{added, seeded, byAdmin, imported} {
-		var list struct{ Items []Record }
-		var get struct{ Records []Record }
-		var zones struct {
-			Items []struct {
-				ID      int64 `json:"Id"`
-				Records []Record
-			}
+		checkRecordOrder(t, s, zone, "www0", "www1", "_acme0", "_acme1")
+	}
+}
+
+// Assumed, not measured: an update that changes the name moves the record too,
+// an empty name (the zone itself) comes first, and equal names keep the order
+// of creation.
+func TestRecordOrder_NotMeasured(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	records := []Record{{Name: "c", Value: "192.0.2.1"}, {Name: "a", Value: "192.0.2.2"}, {Name: "b", Value: "192.0.2.3"}}
+	zone := s.AddZoneWithRecords("example.com", records)
+	rename := func(id int64, name string) {
+		t.Helper()
+		path := fmt.Sprintf("/dnszone/%d/records/%d", zone, id)
+		if status, _, body := call(t, s, "POST", path, fmt.Sprintf(`{"Name":%q}`, name)); status != http.StatusNoContent {
+			t.Fatalf("rename to %s: got %d %q", name, status, body)
 		}
-		for path, v := range map[string]any{
-			fmt.Sprintf("/dnszone/%d/records", zone): &list,
-			fmt.Sprintf("/dnszone/%d", zone):         &get,
-			"/dnszone":                               &zones,
-		} {
-			if _, _, body := call(t, s, "GET", path, ""); json.Unmarshal([]byte(body), v) != nil {
-				t.Fatalf("GET %s: no JSON: %q", path, body)
-			}
-		}
-		if got := names(list.Items); !slices.Equal(got, want) {
-			t.Errorf("record list: got %v, want %v", got, want)
-		}
-		if got := names(get.Records); !slices.Equal(got, want) {
-			t.Errorf("zone: got %v, want %v", got, want)
-		}
-		for _, z := range zones.Items {
-			if got := names(z.Records); z.ID == zone && !slices.Equal(got, want) {
-				t.Errorf("zone list: got %v, want %v", got, want)
-			}
+	}
+	checkRecordOrder(t, s, zone, "a", "b", "c")
+	rename(records[1].ID, "d") // a, the first one, becomes the last one
+	checkRecordOrder(t, s, zone, "b", "c", "d")
+	rename(records[1].ID, "@")
+	checkRecordOrder(t, s, zone, "", "b", "c")
+
+	seeded := s.AddZoneWithRecords("seeded.example", []Record{
+		{Name: "a", Value: "192.0.2.2"}, {Name: "a", Value: "192.0.2.1"}, {Name: "@", Value: "192.0.2.3"}, {Name: "", Value: "192.0.2.0"},
+	})
+	checkRecordOrder(t, s, seeded, "", "", "a", "a")
+	for i, want := range []string{"192.0.2.3", "192.0.2.0", "192.0.2.2", "192.0.2.1"} {
+		if got := s.GetZone(seeded).Records[i].Value; got != want {
+			t.Errorf("equal names, record %d: got %s, want %s: the order of creation", i, got, want)
 		}
 	}
 }

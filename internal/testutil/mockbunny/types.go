@@ -122,9 +122,9 @@ type Record struct {
 	AcceleratedPullZoneID int64            `json:"AcceleratedPullZoneId"`
 	LinkName              string           `json:"LinkName"`
 	IPGeoLocationInfo     any              `json:"IPGeoLocationInfo"`
-	GeolocationInfo       any              `json:"GeolocationInfo"`
-	MonitorStatus         int              `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
-	MonitorType           int              `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
+	GeolocationInfo       *GeolocationInfo `json:"GeolocationInfo"` // see setGeolocationInfo
+	MonitorStatus         int              `json:"MonitorStatus"`   // 0 = Unknown, 1 = Online, 2 = Offline
+	MonitorType           int              `json:"MonitorType"`     // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
 	GeolocationLatitude   float64          `json:"GeolocationLatitude"`
 	GeolocationLongitude  float64          `json:"GeolocationLongitude"`
 	EnviromentalVariables []RecordVariable `json:"EnviromentalVariables"`
@@ -180,13 +180,49 @@ type ZoneStatistics struct {
 	QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
 }
 
-// insertRecords adds records and keeps the zone in the order in which the real
-// API lists it: by type number (measured for every type the API probe can add).
-// Within a type the order of creation is assumed: in every list measured so far
-// the records had been created in alphabetical order, so it can also be by name.
+// GeolocationInfo is the place of a record with geolocation routing
+// (DnsRecordGeoLocationInfo in bunny.net's spec).
+type GeolocationInfo struct {
+	Country   string  `json:"Country"`
+	City      string  `json:"City"`
+	Latitude  float64 `json:"Latitude"`
+	Longitude float64 `json:"Longitude"`
+}
+
+// setGeolocationInfo fills GeolocationInfo as the real API does (measured in CI
+// runs 51879940128 and 51881562339): a record with geolocation routing has it,
+// one with latency routing or without smart routing has null. The coordinates
+// are those of the record. The country and the city are always the same example,
+// the real answer for 52.5, 13.25: the mock does not look up the place.
+// Assumed, not measured: null for a record that has coordinates but another
+// SmartRoutingType, and new values after an update of the coordinates or of the
+// SmartRoutingType.
+func (r *Record) setGeolocationInfo() {
+	r.GeolocationInfo = nil
+	if r.SmartRoutingType == 2 {
+		r.GeolocationInfo = &GeolocationInfo{Country: "DE", City: "Grunewald", Latitude: r.GeolocationLatitude, Longitude: r.GeolocationLongitude}
+	}
+}
+
+// insertRecords adds records and keeps the zone in order.
 func (z *Zone) insertRecords(records ...Record) {
-	z.Records = append(z.Records, records...)
-	slices.SortStableFunc(z.Records, func(a, b Record) int { return cmp.Compare(a.Type, b.Type) })
+	for _, rec := range records {
+		rec.Name = recordName(rec.Name)
+		z.Records = append(z.Records, rec)
+	}
+	z.sortRecords()
+}
+
+// sortRecords puts the records in the order in which the real API lists them:
+// by type number (measured for every type the API probe can add), and by name
+// within a type (measured in CI runs 51879940128 and 51881562339).
+// Assumed, not measured: equal names are in the order of creation, and names
+// are compared byte by byte. The lists measured so far have only names in lower
+// case, and no empty name beside another one of the same type.
+func (z *Zone) sortRecords() {
+	slices.SortFunc(z.Records, func(a, b Record) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
 }
 
 // recordName returns a record name as the real API stores it: "@", the zone
