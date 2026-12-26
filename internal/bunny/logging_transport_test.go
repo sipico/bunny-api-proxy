@@ -599,12 +599,13 @@ func TestLoggingTransport_LogsRequestDuration(t *testing.T) {
 	}
 
 	// Execute transport
-	var resp *http.Response
-	synctest.Test(t, func(*testing.T) { resp, err = lt.RoundTrip(req) })
-	if err != nil {
-		t.Fatalf("RoundTrip failed: %v", err)
-	}
-	defer resp.Body.Close()
+	synctest.Test(t, func(t *testing.T) {
+		resp, err := lt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip failed: %v", err)
+		}
+		defer resp.Body.Close()
+	})
 
 	// Parse logs and check duration
 	decoder := json.NewDecoder(&buf)
@@ -1311,29 +1312,27 @@ func TestRetryTransport_Retries5xxForIdempotentMethods(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
-	var resp *http.Response
-	var err error
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		resp, err = rt.RoundTrip(req)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
 		if after, want := time.Since(start), 3*time.Second; after != want {
 			t.Errorf("answered after %v, want %v", after, want)
 		}
-	})
-	if resp != nil {
-		defer resp.Body.Close()
-	}
 
-	// Should succeed after retries
-	if err != nil {
-		t.Errorf("Expected no error after retry, got %v", err)
-	}
-	if resp == nil {
-		t.Fatal("Expected response after retry")
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Expected status 200, got %d", resp.StatusCode)
-	}
+		// Should succeed after retries
+		if err != nil {
+			t.Errorf("Expected no error after retry, got %v", err)
+		}
+		if resp == nil {
+			t.Fatal("Expected response after retry")
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("Expected status 200, got %d", resp.StatusCode)
+		}
+	})
 
 	// Verify retry logs
 	logOutput := buf.String()
@@ -1409,29 +1408,27 @@ func TestRetryTransport_RetriesDELETEOn500(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodDelete, "https://api.bunny.net/test", nil)
-	var resp *http.Response
-	var err error
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		resp, err = rt.RoundTrip(req)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
 		if after, want := time.Since(start), time.Second; after != want {
 			t.Errorf("answered after %v, want %v", after, want)
 		}
-	})
-	if resp != nil {
-		defer resp.Body.Close()
-	}
 
-	// Should succeed after retry
-	if err != nil {
-		t.Errorf("Expected no error after retry, got %v", err)
-	}
-	if resp == nil {
-		t.Fatal("Expected response after retry")
-	}
-	if resp.StatusCode != http.StatusNoContent {
-		t.Errorf("Expected status 204, got %d", resp.StatusCode)
-	}
+		// Should succeed after retry
+		if err != nil {
+			t.Errorf("Expected no error after retry, got %v", err)
+		}
+		if resp == nil {
+			t.Fatal("Expected response after retry")
+		}
+		if resp.StatusCode != http.StatusNoContent {
+			t.Errorf("Expected status 204, got %d", resp.StatusCode)
+		}
+	})
 
 	// Verify retry logs
 	logOutput := buf.String()
