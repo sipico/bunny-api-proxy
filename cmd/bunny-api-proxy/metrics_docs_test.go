@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -130,12 +131,7 @@ func TestDeploymentDocs_MetricsExist(t *testing.T) {
 }
 
 func anySeries(series []map[string]string, ok func(map[string]string) bool) bool {
-	for _, s := range series {
-		if ok(s) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(series, ok)
 }
 
 // TestMetrics_Version: the metrics and the log name the same version.
