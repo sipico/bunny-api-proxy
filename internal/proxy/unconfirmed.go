@@ -14,10 +14,12 @@ import (
 )
 
 // countSent returns a context for a call to bunny.net that counts how often
-// its request is sent.
+// its request is sent. It counts from the moment that there is a connection:
+// over HTTP/2, bunny.net can have a request without a body before Go reports
+// that its headers were written.
 func countSent(ctx context.Context) (context.Context, *atomic.Int32) {
 	var sent atomic.Int32
-	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Add(1) }}), &sent
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Add(1) }}), &sent
 }
 
 // recordChangeFailed answers a request whose change of a record ended with
