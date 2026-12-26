@@ -63,9 +63,7 @@ func TestPermissionNames_Docs(t *testing.T) {
 	for _, tc := range []struct{ file, before, answer string }{
 		{"docs/API.md", "**Example Response (Scoped Token):**\n", "GET whoami"},
 		{"docs/API.md", "#### GET /admin/api/tokens/{id}\n", "GET token"},
-		{"README.md", "Response for scoped token:\n", "GET whoami"},
-		{"README.md", "#### GET /admin/api/tokens/{id}\n", "GET token"},
-		{"README.md", "#### POST /admin/api/tokens/{id}/permissions\n", "POST permissions"},
+		{"docs/API.md", "#### POST /admin/api/tokens/{id}/permissions\n", "POST permissions"},
 	} {
 		file, err := os.ReadFile("../../" + tc.file)
 		if err != nil {
