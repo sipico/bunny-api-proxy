@@ -159,7 +159,8 @@ func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("README quickstart failed: %v\n--- script ---\n%s\n--- output ---\n%s", err, script, out.String())
 	}
-	if !strings.Contains(out.String(), "403") {
+	// On a line of its own: the random tokens in the output can contain "403".
+	if !strings.HasSuffix(out.String(), "\n403\n") {
 		t.Errorf("the walkthrough should end with the A record refused (403); output:\n%s", out.String())
 	}
 	// The test record was removed again.
