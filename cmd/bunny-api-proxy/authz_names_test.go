@@ -297,27 +297,27 @@ func TestRecordNames_AdminAPI(t *testing.T) {
 		"": "", `,"record_names":null`: "",
 		`,"record_names":["_ACME-challenge","_acme-challenge.*","@","*","*.dev","xn--bcher-kva"]`: `["_ACME-challenge","_acme-challenge.*","@","*","*.dev","xn--bcher-kva"]`,
 	} {
-		shown := func(what string, body []byte, field string) {
+		shown := func(what string, body []byte) {
 			t.Helper()
 			if want == "" && strings.Contains(strings.ToLower(string(body)), "names") {
 				t.Errorf("%s: %s, want nothing about names", what, body)
 			}
-			if want != "" && !strings.Contains(string(body), fmt.Sprintf("%q:%s", field, want)) {
+			if want != "" && !strings.Contains(string(body), `"record_names":`+want) {
 				t.Errorf("%s: %s, want %s", what, body, want)
 			}
 		}
 		created := e.createToken(t, e.tokens[roleAdmin], token(e.otherZone, names))
 		e.tokens["new"] = created.Token
 		_, body := e.do("new", http.MethodGet, "/admin/api/whoami", "")
-		shown("whoami", body, "RecordNames")
+		shown("whoami", body)
 		_, body = e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", created.ID), "")
-		shown("token", body, "RecordNames")
+		shown("token", body)
 
 		status, body := e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", created.ID), permission(e.allowedZone, names))
 		if status != http.StatusCreated {
 			t.Errorf("add permission: %d %s", status, body)
 		}
-		shown("new permission", body, "record_names")
+		shown("new permission", body)
 		_, body = e.do("new", http.MethodGet, "/admin/api/whoami", "")
 		if want != "" && strings.Count(string(body), want) != 2 {
 			t.Errorf("whoami: %s, want both limits", body)
@@ -362,7 +362,7 @@ func TestRecordNames_AdminAPI(t *testing.T) {
 	if after := tokens(); after != before {
 		t.Errorf("a refused request stored a token: %s", after)
 	}
-	if _, body := e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", e.scopedTokenID), ""); strings.Count(string(body), "ZoneID") != 1 {
+	if _, body := e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", e.scopedTokenID), ""); strings.Count(string(body), `"zone_id"`) != 1 {
 		t.Errorf("a refused request stored a permission: %s", body)
 	}
 }

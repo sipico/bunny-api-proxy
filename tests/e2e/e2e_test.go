@@ -74,7 +74,7 @@ func checkProxyAfterTests() error {
 	}
 	failed := ""
 	for line := range strings.Lines(metrics) {
-		if countRequests(line, `status="Internal Server Error"`) > 0 {
+		if countRequests(line, `status="500"`) > 0 {
 			failed += line
 		}
 	}
@@ -558,6 +558,7 @@ func TestE2E_AdminTokenLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created.ID, detail.ID)
 	require.GreaterOrEqual(t, len(detail.Permissions), 1, "scoped token should have at least 1 permission")
+	require.Equal(t, zone.ID, detail.Permissions[0].ZoneID)
 
 	// Step 4: Verify the scoped token actually works for its permitted zone
 	proxyResp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d", zone.ID), created.Token, nil)
@@ -941,7 +942,7 @@ func TestE2E_MetricsIncrementAfterOperations(t *testing.T) {
 	zones := env.CreateTestZones(t, 1)
 	apiKey := createScopedKey(t, env.AdminToken, zones[0].ID)
 
-	const listZones = `method="GET",path="/dnszone",status="OK"`
+	const listZones = `method="GET",path="/dnszone",status="200"`
 	before := countRequests(getMetricsBody(t), listZones)
 	for range 3 {
 		resp := proxyRequest(t, "GET", "/dnszone", apiKey, nil)

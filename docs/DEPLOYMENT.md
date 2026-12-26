@@ -256,6 +256,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 **Important**:
 - Save the returned token securely - it cannot be retrieved later
+- If the connection breaks before you see the token, and a second try gets `401`, see [If Admin Token is Lost](#if-admin-token-is-lost)
 - After creating the first admin token, the master key is locked out of admin endpoints
 - Use the new admin token for all subsequent management operations
 
@@ -861,19 +862,40 @@ The proxy also writes an automatic backup before every schema migration (see [Da
 
 ### If Admin Token is Lost
 
-All admin tokens are stored as hashes and cannot be recovered.
+Admin tokens are stored as hashes, so a lost one cannot be shown again. If you have another admin token, use it to create a new one and to delete the lost one.
 
-**Recovery steps**:
+If you lost the only one, nobody can manage tokens: the bunny.net key gets `401` as long as an admin token is stored, even if nobody knows it. This can also happen when the connection breaks while you create the very first admin token: the token is stored, but you never saw it. The proxy cannot prevent that. You need access to the machine to repair it.
 
-1. If other admin tokens exist, use one to create a new token
-2. If no admin tokens exist, the master key can create a new admin:
-   ```bash
-   curl -X POST http://localhost:8080/admin/api/tokens \
-     -H "AccessKey: your-bunny-net-api-key" \
-     -H "Content-Type: application/json" \
-     -d '{"name": "recovery-admin", "is_admin": true}'
-   ```
-3. All scoped keys and permissions remain intact
+**New setup, nothing to keep:** delete the database.
+
+```bash
+docker stop bunny-api-proxy
+docker rm bunny-api-proxy
+docker volume rm bunny-proxy-data
+```
+
+With the Docker Compose example of this guide, `docker compose down -v` does the same. Without Docker, or if `/data` is a directory of your machine (as in the `docker-compose.yml` of the repository), stop the proxy and delete `proxy.db`, `proxy.db-wal` and `proxy.db-shm` in it (the last two may not exist).
+
+**You have scoped tokens to keep:** make a [backup](#backup-procedure), then stop the proxy and delete only the admin tokens. All of them stop working; the scoped tokens stay as they are.
+
+```bash
+docker stop bunny-api-proxy
+docker run --rm -v bunny-proxy-data:/data alpine sh -c \
+  'apk add -q sqlite && sqlite3 /data/proxy.db "DELETE FROM tokens WHERE is_admin = 1"'
+```
+
+Your volume can have another name, for example with Docker Compose; see `docker volume ls`. Without Docker, install `sqlite3` and run (the path is an example):
+
+```bash
+sudo systemctl stop bunny-api-proxy
+sudo sqlite3 /var/lib/bunny-api-proxy/proxy.db "DELETE FROM tokens WHERE is_admin = 1"
+```
+
+**Then** start the proxy again and create a new admin token with the bunny.net key, as in [Step 1](#step-1-bootstrap---create-first-admin-token). To start it:
+
+- after `docker rm` or `docker compose down`: the same command as the first time
+- after only `docker stop`: `docker start bunny-api-proxy`
+- with systemd: `sudo systemctl start bunny-api-proxy`
 
 ## Upgrading
 
@@ -1013,14 +1035,21 @@ services:
 
 **Security note**: In production, restrict access to the metrics listener (port 9090) to authorized monitoring systems only. Do not expose it to the public internet.
 
-**Labels**: `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds` have the labels `method`, `path` and `status`. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
+| Metric | Type | Labels | What it counts |
+|--------|------|--------|----------------|
+| `bunny_proxy_requests_total` | Counter | `method`, `path`, `status` | Requests |
+| `bunny_proxy_request_duration_seconds` | Histogram | `method`, `path`, `status` | Duration of the requests |
+| `bunny_proxy_auth_failures_total` | Counter | `reason` | Requests refused because of their key or its permissions. The reasons are [the same as in the log](#alerts-on-the-log) |
+| `bunny_proxy_info` | Gauge | `version` | Always 1. `version` is the version of the proxy |
+
+**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
 
 ### Key Metrics to Monitor
 
-1. **Availability**: `/ready` endpoint status
-2. **Error rate**: Count of 4xx/5xx in `status` of the log lines `Request completed`
-3. **Authentication failures**: Log lines with a `reason` (see [Alerts on the log](#alerts-on-the-log))
-4. **Request latency**: `duration_ms` of `Request completed`
+1. **Availability**: `up` in Prometheus, and the `/ready` endpoint
+2. **Error rate**: `bunny_proxy_requests_total` with a `status` of `5..`, or `status` of the log lines `Request completed`
+3. **Authentication failures**: `bunny_proxy_auth_failures_total`. The log lines with a `reason` say who it was (see [Alerts on the log](#alerts-on-the-log))
+4. **Request latency**: `bunny_proxy_request_duration_seconds`, or `duration_ms` of `Request completed`. The 95th percentile: `histogram_quantile(0.95, sum by (le) (rate(bunny_proxy_request_duration_seconds_bucket[5m])))`
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
 7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
@@ -1052,6 +1081,8 @@ Then create dashboards in Kibana to visualize:
 
 ### Alerting Rules (Example)
 
+The metrics start at 0 with each start of the proxy, and a series for an error appears only with that error. So use these rules together with the [alerts on the log](#alerts-on-the-log), which also see the first failed request to bunny.net.
+
 ```yaml
 # Prometheus alerting rules
 groups:
@@ -1064,16 +1095,36 @@ groups:
           summary: "Bunny API Proxy is down"
 
       - alert: BunnyAPIProxyNotReady
-        expr: bunny_api_proxy_ready{} == 0
+        # Needs something that asks /ready, such as the readinessProbe in Kubernetes.
+        # The health check of the Docker image is not enough: it asks /health
+        expr: sum by (instance) (increase(bunny_proxy_requests_total{path="/ready",status="503"}[2m])) > 0
         for: 1m
         annotations:
           summary: "Bunny API Proxy is not ready (database issue)"
 
       - alert: HighErrorRate
-        expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.05
+        # More than 5% of the requests in 15 minutes. Without "for", so that it also
+        # fires when one short run of a certificate client fails. Health checks and
+        # what scanners cause (401, unknown paths) do not count.
+        # Prometheus cannot see the first errors of a kind (method, path and status)
+        # after a start of the proxy: also alert on level ERROR in the log
+        expr: |
+          sum by (instance) (increase(bunny_proxy_requests_total{status=~"5..",path!~"/health|/ready"}[15m]))
+            / sum by (instance) (increase(bunny_proxy_requests_total{status!="401",path!~"/health|/ready|/admin/?|unmatched"}[15m])) > 0.05
+        annotations:
+          summary: "High error rate: more than 5% of the requests failed"
+
+      - alert: BunnyAPIProxyTokenRefused
+        expr: sum by (instance, reason) (increase(bunny_proxy_auth_failures_total{reason=~"permission_denied|expired"}[5m])) > 0
+        annotations:
+          summary: "A token is expired or not allowed to do this ({{ $labels.reason }}); the log says which one"
+
+      - alert: BunnyAPIProxyManyWrongKeys
+        # More than one per second. Anyone who can reach the proxy can cause them
+        expr: sum by (instance) (rate(bunny_proxy_auth_failures_total{reason=~"missing|invalid"}[5m])) > 1
         for: 5m
         annotations:
-          summary: "High error rate detected"
+          summary: "Many requests without a valid key"
 ```
 
 ### Logging Best Practices
@@ -1114,18 +1165,20 @@ The log goes to standard output. Every line is one JSON object:
 - At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
 - Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
 
-**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. After a timeout or a broken connection a change may have been applied without such a line: look for `Request completed` with a `status` of `499` or above.
+**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type.
+
+**Changes with an unknown result:** if the client disconnects, bunny.net does not answer in time, the connection breaks or bunny.net answers with an error of its own (5xx), a change may have been made all the same. For records, there is then a line `change not confirmed` (level `WARN`) with `action`, `zone_id`, `name`, and `record_id` and `record_type` if they are known. There is none if bunny.net refused the change, or if there was no connection to bunny.net. For other changes of zones, which only admin tokens can make, look for `Request completed` with a `status` of `499` or above. Tokens and permissions are in the proxy's own database: their changes are completed also if the client disconnects, so each one has its own line.
 
 ```bash
-# Everything the token acme-client changed
-docker logs bunny-api-proxy | jq -c 'select(.token_name=="acme-client" and .level=="INFO" and (.msg | test("^(add|update|delete) record$")))'
+# Every record that the token acme-client changed, or may have changed
+docker logs bunny-api-proxy | jq -c 'select(.token_name=="acme-client" and (.msg | test("^(add|update|delete) record$|^change not confirmed$")))'
 # All lines of one request
 docker logs bunny-api-proxy | jq -c 'select(.request_id=="0b7e4c1a-5d0f-4f7e-9d0c-6a1c2f3e4d5b")'
 ```
 
 #### Alerts on the log
 
-Every request that is refused because of its key or its permissions has one line at level `WARN` with a `reason`:
+Every request that is refused because of its key or its permissions has one line at level `WARN` with a `reason`. The metric `bunny_proxy_auth_failures_total` counts them by the same `reason`:
 
 | `reason` | Meaning | Also in the line |
 |----------|---------|------------------|

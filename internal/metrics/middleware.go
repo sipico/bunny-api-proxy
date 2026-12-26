@@ -3,6 +3,7 @@ package metrics
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -78,10 +79,7 @@ func Middleware(next http.Handler) http.Handler {
 			method, path := methodLabel(r.Method), pathLabel(r)
 
 			// Record metrics
-			statusStr := http.StatusText(statusCode)
-			if statusStr == "" {
-				statusStr = "UNKNOWN"
-			}
+			statusStr := strconv.Itoa(statusCode) // three digits, or net/http panicked
 
 			RecordRequest(method, path, statusStr)
 			RecordRequestDuration(method, path, statusStr, duration)

@@ -10,7 +10,7 @@ An API proxy for bunny.net that enables scoped and limited API keys. Perfect for
 ## Features
 
 - **API-Only Architecture** - Pure REST API with no web UI; ideal for automation
-- **Scoped Tokens** - Create tokens with granular permissions for specific zones and operations
+- **Scoped Tokens** - Create tokens with granular permissions for specific zones and operations, if you like with an expiry date
 - **Admin Tokens** - Full-access tokens for management operations
 - **Bootstrap Security** - Master key can only create the first admin token, then is locked out
 - **DNS API Support** - 18 of bunny.net's 19 DNS zone endpoints; scoped tokens for records, admin tokens for the rest (see [docs/API.md](docs/API.md#implemented-endpoints))
@@ -145,7 +145,11 @@ certbot certonly --manual --preferred-challenges dns \
   -d example.com -d '*.example.com'
 ```
 
-Other ACME clients (lego, acme.sh) have bunny.net support built in, but with `https://api.bunny.net` fixed; they cannot be pointed at the proxy without changes. Run the proxy behind HTTPS when the ACME client is on another machine (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+Run the proxy behind HTTPS when the ACME client is on another machine (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+
+### 4. Use it with your tools
+
+bunny.net's own CLI and Terraform provider work with the proxy: set `BUNNYNET_API_URL` to its address and `BUNNYNET_API_KEY` to a token. [docs/TOOLS.md](docs/TOOLS.md) has examples, the permissions that they need, and a list of other tools. Terraform and changing records with the CLI need a release newer than 2026.12.1, or the `latest` image. The bunny.net support of many other tools, such as lego, Traefik, acme.sh and Caddy, cannot use the proxy, because the address of bunny.net is fixed in it.
 
 ### Configuration
 
@@ -288,6 +292,8 @@ Response:
 **Note:** The `token` is shown only once. Store it securely.
 
 Optional: `record_names` limits the token to records with certain names, for example `["_acme-challenge", "_acme-challenge.*"]`. See [docs/API.md](docs/API.md#record-names).
+
+A scoped token can have an expiry date: add for example `"expires_at": "2027-06-30T00:00:00Z"`. After that time it gets `401`. Admin tokens cannot expire. See [docs/API.md](docs/API.md#post-adminapitokens).
 
 #### GET /admin/api/tokens/{id}
 Get token details (admin only).

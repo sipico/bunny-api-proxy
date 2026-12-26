@@ -69,7 +69,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 }
 ```
 
-**Note:** The token is shown only once. Store it securely immediately - it cannot be retrieved later.
+**Note:** The token is shown only once. Store it securely immediately - it cannot be retrieved later. If the connection breaks before you see it, and a second try gets `401`, see [If Admin Token is Lost](DEPLOYMENT.md#if-admin-token-is-lost).
 
 ---
 
@@ -79,7 +79,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 Get information about the currently authenticated token or master key.
 
-**Authentication:** AccessKey required (any valid token or master key)
+**Authentication:** AccessKey required: any valid token, or the bunny.net key as long as no admin token exists
 **Response:** 200 OK
 
 **Example Request:**
@@ -134,9 +134,9 @@ This endpoint is useful for:
 
 #### GET /admin/api/tokens
 
-List all admin tokens (names and creation dates only - full tokens are never returned).
+List all tokens, admin and scoped. The answer never has the tokens themselves. `expires_at` is only there for a token that expires.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Example Request:**
@@ -151,11 +151,13 @@ curl -X GET http://localhost:8080/admin/api/tokens \
   {
     "id": 1,
     "name": "my-ci-token",
+    "is_admin": true,
     "created_at": "2025-01-20T10:30:00Z"
   },
   {
     "id": 2,
     "name": "my-webhook-token",
+    "is_admin": false,
     "created_at": "2025-01-21T14:15:00Z"
   }
 ]
@@ -167,7 +169,7 @@ curl -X GET http://localhost:8080/admin/api/tokens \
 
 Create a new admin or scoped token.
 
-**Authentication:** AccessKey required (admin token), or bunny.net master API key during bootstrap
+**Authentication:** Admin token required. During bootstrap the bunny.net key works instead, but only to create an admin token
 **Response:** 201 Created
 
 **Request Body (Admin Token):**
@@ -262,11 +264,47 @@ Older versions stored more than one permission for a zone. Those stay as they ar
 
 ---
 
+#### GET /admin/api/tokens/{id}
+
+Get one token with its permissions. The token itself is never returned.
+
+**Authentication:** Admin token required
+**Path Parameters:** `id` - The token ID
+**Response:** 200 OK
+
+**Example Request:**
+```bash
+curl -X GET http://localhost:8080/admin/api/tokens/2 \
+  -H "AccessKey: <admin-token>"
+```
+
+**Example Response:**
+```json
+{
+  "id": 2,
+  "name": "acme-client",
+  "is_admin": false,
+  "created_at": "2025-01-21T14:15:00Z",
+  "permissions": [
+    {
+      "id": 1,
+      "zone_id": 123456,
+      "allowed_actions": ["list_records", "add_record", "delete_record"],
+      "record_types": ["TXT"]
+    }
+  ]
+}
+```
+
+The answer also has `expires_at` if the token has an expiry date, and `warnings` if a permission has something to fix, such as the old record type `SPF`. An admin token, or a token without permissions, has no `permissions`.
+
+---
+
 #### DELETE /admin/api/tokens/{id}
 
 Delete an admin or scoped token, with its permissions.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Path Parameters:** `id` - The token ID
 **Response:** 204 No Content, or 409 `cannot_delete_last_admin` for the only admin token: create another one first
 
@@ -284,7 +322,7 @@ curl -X DELETE http://localhost:8080/admin/api/tokens/1 \
 
 Change the runtime log level.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Request Body:**
@@ -310,7 +348,7 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, so a new token is not logged. The values of headers and query parameters are masked completely if their name contains `authorization`, `cookie`, `key`, `password`, `secret` or `token`. The proxy's own bunny.net key is masked everywhere. DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script; if bunny.net repeats them inside an error text, they are not masked.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, so a new token is not logged. The values of headers and query parameters are masked completely if their name contains `authorization`, `cookie`, `key`, `password`, `secret` or `token`. The proxy's own bunny.net key is masked everywhere if it has at least 16 characters, as the keys of bunny.net do. DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script; if bunny.net repeats them inside an error text, they are not masked.
 
 - **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
 - **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are not cut off.
@@ -422,7 +460,7 @@ For details on request/response formats and full specifications for all bunny.ne
 List all accessible DNS zones with optional filtering and pagination.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_zones` action
+**Permissions Required:** none; a scoped token sees only the zones that it has a permission for
 
 **Query Parameters:**
 - `page` - Page number (default: 1)
@@ -459,7 +497,7 @@ Create a new DNS zone.
 **Example Request:**
 ```bash
 curl -X POST http://localhost:8080/dnszone \
-  -H "AccessKey: your-scoped-api-key" \
+  -H "AccessKey: your-admin-token" \
   -H "Content-Type: application/json" \
   -d '{"Domain": "example.com"}'
 ```
@@ -473,8 +511,10 @@ See [Official Documentation](bunny-api-official-docs/dnszone-add.md) for complet
 Retrieve a single DNS zone by ID, including all its records.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_zones` action
+**Permissions Required:** any permission for this zone
 **Path Parameters:** `zoneID` - The zone ID
+
+**Scoped tokens** only see the records of their record types. They do not need `list_records` for that.
 
 **Example Request:**
 ```bash
@@ -510,7 +550,7 @@ See [Official Documentation](bunny-api-official-docs/dnszone-delete.md) for comp
 List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/records`: a paginated list.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_records` action
+**Permissions Required:** `list_records` action for this zone
 **Path Parameters:** `zoneID` - The zone ID
 **Query Parameters (all optional):**
 - `page` - page number, at least 1 (default 1)
@@ -553,7 +593,7 @@ curl "http://localhost:8080/dnszone/123456/records?type=3&perPage=50" \
 Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POST` to the same path works too, for clients of older proxy versions.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `add_record` action, for the record type and the [name](#record-names)
+**Permissions Required:** `add_record` action, and the type of the new record must be among the token's record types. With a limit to [names](#record-names), its name must be allowed too
 **Path Parameters:** `zoneID` - The zone ID
 
 **Required Fields:**

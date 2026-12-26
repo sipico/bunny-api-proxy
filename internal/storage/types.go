@@ -31,6 +31,6 @@ type Permission struct {
 	// RecordNames limits the permission to records with these names, see
 	// auth.ValidateRecordNames. nil means no limit; an empty list, which is
 	// never stored by the proxy, allows no records.
-	RecordNames []string `json:",omitzero"`
+	RecordNames []string
 	CreatedAt   time.Time
 }

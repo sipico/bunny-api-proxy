@@ -269,19 +269,28 @@ Mirror bunny.net DNS API structure (MVP endpoints listed above).
 
 ### Multi-stage Build
 
+The main steps of the [Dockerfile](Dockerfile):
+
 ```dockerfile
 # Stage 1: Build
 FROM golang:1.27.5-alpine AS builder
 WORKDIR /app
 COPY . .
-RUN go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN CGO_ENABLED=0 GOOS=linux go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN mkdir /data
 
-# Stage 2: Runtime
-FROM alpine:latest
-COPY --from=builder /app/bunny-api-proxy /usr/local/bin/
+# Stage 2: Runtime (the Dockerfile pins the image by digest)
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /app
+COPY --from=builder /app/bunny-api-proxy .
+COPY --from=builder --chown=65532:65532 --chmod=700 /data /data
 EXPOSE 8080
-CMD ["bunny-api-proxy"]
+HEALTHCHECK CMD ["/app/bunny-api-proxy", "health"]
+USER nonroot:nonroot
+ENTRYPOINT ["/app/bunny-api-proxy"]
 ```
+
+The image has no shell and no package manager. The proxy runs as user `nonroot` (UID 65532), which must be able to write to `/data`.
 
 ### TLS
 

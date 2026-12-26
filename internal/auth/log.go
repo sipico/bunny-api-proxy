@@ -6,12 +6,14 @@ import (
 	"net/http"
 
 	"github.com/sipico/bunny-api-proxy/internal/logging"
+	"github.com/sipico/bunny-api-proxy/internal/metrics"
 )
 
 // Reason says why a request was refused.
 type Reason string
 
-// The reasons in the log.
+// The reasons in the log and in the metrics. A new one also goes in Reasons and
+// in the table in docs/DEPLOYMENT.md.
 const (
 	ReasonMissing Reason = "missing" // no key
 	ReasonInvalid Reason = "invalid" // unknown key, or the locked bunny.net key
@@ -19,10 +21,16 @@ const (
 	ReasonDenied  Reason = "permission_denied" // valid token, but not for this
 )
 
-// LogRefusal logs a request that is refused because of its key or the
+// Reasons returns all reasons.
+func Reasons() []string {
+	return []string{string(ReasonMissing), string(ReasonInvalid), string(ReasonExpired), string(ReasonDenied)}
+}
+
+// LogRefusal logs and counts a request that is refused because of its key or the
 // permissions of its token. Every such refusal goes through here, in the DNS
 // API and in the admin API. attrs are added to the line.
 func LogRefusal(ctx context.Context, logger *slog.Logger, r *http.Request, reason Reason, msg string, attrs ...any) {
+	metrics.RecordAuthFailure(string(reason))
 	logging.FromContext(ctx, logger).With(
 		"reason", string(reason),
 		"method", r.Method,

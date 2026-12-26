@@ -37,7 +37,7 @@ const noVersion = "dev"
 // see buildVersion.
 var version = noVersion
 
-// buildVersion returns the version that is logged at startup: the one set at
+// buildVersion returns the version in the log and the metrics: the one set at
 // build time, or else the one that Go writes into a binary built in a Git
 // repository (v0.0.0-<time>-<commit>).
 func buildVersion(set string, info *debug.BuildInfo) string {
@@ -173,8 +173,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	slog.SetDefault(logger)
 
 	info, _ := debug.ReadBuildInfo() // nil if there is none
+	proxyVersion := buildVersion(version, info)
 	logger.Info("Server starting",
-		"version", buildVersion(version, info),
+		"version", proxyVersion,
 		"log_level", cfg.LogLevel,
 		"listen_addr", cfg.ListenAddr,
 	)
@@ -182,7 +183,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// Initialize Prometheus metrics
 	// Note: In tests, this may be called multiple times. We ignore duplicate registration errors
 	// since the metrics will already be registered in the global registry.
-	if err := metrics.Init(prometheus.DefaultRegisterer); err != nil {
+	if err := metrics.Init(prometheus.DefaultRegisterer, proxyVersion, auth.Reasons()...); err != nil {
 		// Check if this is a duplicate registration error (expected in tests)
 		if !strings.Contains(err.Error(), "duplicate metrics collector registration") { // coverage-ignore: metrics init failures only occur on malformed metric definitions
 			return nil, fmt.Errorf("metrics initialization failed: %w", err) // coverage-ignore: metrics init failures only occur on malformed metric definitions
