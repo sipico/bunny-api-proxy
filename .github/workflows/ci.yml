@@ -205,10 +205,22 @@ jobs:
           go-version: '1.27.5'
 
       - name: Install kubeconform
-        run: go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
+        run: |
+          for pause in 10 30 ""; do
+            go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0 && exit 0
+            [ -z "$pause" ] || sleep "$pause"  # a download can fail
+          done
+          exit 1
+
+      - name: Keep the Kubernetes schemas between runs
+        # The script pins them by commit, so they only change with the script
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/kubeconform
+          key: kubeconform-${{ hashFiles('.claude/scripts/check-examples.sh') }}
 
       - name: Check the files
-        run: bash .claude/scripts/check-examples.sh files
+        run: SCHEMA_CACHE=~/.cache/kubeconform bash .claude/scripts/check-examples.sh files
 
       - name: Start them with the image we publish (Dockerfile.prebuilt)
         if: ${{ !cancelled() }}
@@ -217,6 +229,10 @@ jobs:
           CGO_ENABLED=0 go build -o ci-build/amd64/bunny-api-proxy ./cmd/bunny-api-proxy
           docker build -t "$IMAGE" -f .claude/docker/Dockerfile.prebuilt ci-build
           bash .claude/scripts/check-examples.sh start
+
+      - name: Try the allow list and rate limits of Traefik and nginx
+        if: ${{ !cancelled() }}
+        run: bash .claude/scripts/check-examples.sh front
 
       - name: Start them with the image users build (Dockerfile)
         if: ${{ !cancelled() }}

@@ -65,25 +65,22 @@ nano .env
 # 2. Create the directories for the database and the certificates
 mkdir -p examples/data examples/traefik/certs
 
-# 3. Edit Traefik configuration
-# Replace:
-# - TRAEFIK_DOMAIN=api.example.com with your domain
-# - AWS/CloudFlare DNS provider settings
-# - admin@example.com with your email
-nano examples/docker-compose.traefik.yml
+# 3. Add these lines to .env, with your own values. ADMIN_ALLOWED_IPS is who
+#    may use /admin; separate more with commas
+#    PROXY_HOSTNAME=api.example.com
+#    ACME_EMAIL=admin@example.com
+#    ADMIN_ALLOWED_IPS=192.0.2.10/32
+nano .env
 
 # 4. Start with Traefik
-docker compose -f examples/docker-compose.traefik.yml up -d
+docker compose --env-file .env -f examples/docker-compose.traefik.yml up -d
 
 # 5. Check status
-docker compose -f examples/docker-compose.traefik.yml ps
-docker compose -f examples/docker-compose.traefik.yml logs -f traefik
+docker compose --env-file .env -f examples/docker-compose.traefik.yml ps
+docker compose --env-file .env -f examples/docker-compose.traefik.yml logs -f traefik
 
 # 6. Access via HTTPS
 curl https://api.example.com/health
-
-# 7. View Traefik dashboard (if enabled)
-# Browser: http://localhost:8080/dashboard/
 ```
 
 ### Traefik Setup Explained
@@ -92,26 +89,22 @@ curl https://api.example.com/health
 - HTTP requests on port 80
 - HTTPS requests on port 443
 - Automatic TLS certificate generation via Let's Encrypt
+- `/admin` only for the addresses in `ADMIN_ALLOWED_IPS`, and rate limits per address ([details](../docs/DEPLOYMENT.md#allow-list-and-rate-limiting))
 
-**DNS Challenge**: Required for certificate issuance:
-1. Traefik verifies domain ownership via DNS
-2. Supports multiple DNS providers (Route53, CloudFlare, Azure, etc.)
-3. Configure your DNS provider credentials in docker-compose.traefik.yml
+**Certificate**: Let's Encrypt checks your domain on port 80. If port 80 is not reachable from the internet, use the DNS challenge; the comments in `docker-compose.traefik.yml` show how.
 
 **ACME Configuration**: Let's Encrypt integration:
-- Automatic certificate renewal (90 days)
+- Automatic certificate renewal
 - Certificates stored in `examples/traefik/certs/acme.json`
-- Email for renewal notifications
+- Let's Encrypt sends no emails before a certificate expires (since June 2025), so watch that yourself
 
 ### Traefik Production Checklist
 
-- [ ] Change `TRAEFIK_DOMAIN` to your domain
-- [ ] Select and configure DNS provider (Route53, CloudFlare, etc.)
-- [ ] Change email to your address
+- [ ] Set `PROXY_HOSTNAME`, `ACME_EMAIL` and `ADMIN_ALLOWED_IPS` in `.env`
 - [ ] Set up DNS records (A record pointing to server)
-- [ ] Configure AWS/CloudFlare API credentials
 - [ ] Test certificate generation
 - [ ] Enable firewall rules for ports 80/443
+- [ ] Check that `/admin` gives `403` from another network
 - [ ] Set up monitoring/alerts for certificate expiration
 
 ## Systemd Setup (Bare Metal)
@@ -163,6 +156,8 @@ sudo chmod 640 /etc/bunny-api-proxy/.env
 ```bash
 sudo nano /etc/bunny-api-proxy/.env
 # Update: DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db
+# Only for a reverse proxy on this machine, so that no other machine can reach it:
+# Update: LISTEN_ADDR=127.0.0.1:8080
 # Set: BUNNY_API_KEY=your-bunny-net-master-api-key
 ```
 
@@ -254,41 +249,7 @@ sudo systemctl disable bunny-api-proxy
 
 ### Systemd with Reverse Proxy
 
-Add Nginx/Apache in front for HTTPS/load balancing:
-
-```bash
-# Install Nginx
-sudo apt-get install -y nginx
-
-# Enable Nginx
-sudo systemctl enable nginx
-sudo systemctl start nginx
-
-# Configure Nginx reverse proxy
-# /etc/nginx/sites-available/bunny-api-proxy
-upstream bunny_proxy {
-    server localhost:8080;
-}
-
-server {
-    listen 80;
-    server_name api.example.com;
-
-    location / {
-        proxy_pass http://bunny_proxy;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-
-# Enable site
-sudo ln -s /etc/nginx/sites-available/bunny-api-proxy /etc/nginx/sites-enabled/
-sudo nginx -s reload
-
-# Set up HTTPS with Certbot
-sudo apt-get install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d api.example.com
-```
+Other machines need HTTPS: put nginx in front, with the [configuration in docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md#pattern-3-nginx-reverse-proxy). It also limits `/admin` to your own addresses.
 
 ## Kubernetes Deployment
 
@@ -298,8 +259,7 @@ For cloud-native deployments with orchestration, self-healing, and scaling.
 
 - Kubernetes cluster 1.20+ (EKS, GKE, AKS, or self-managed)
 - `kubectl` configured to access cluster
-- Ingress controller (nginx, Traefik, etc.)
-- cert-manager installed (for automatic TLS)
+- `helm`, to install Traefik and cert-manager (for access from outside with TLS)
 - Persistent volume provisioner (built-in for most clouds)
 
 ### Installation Steps
@@ -354,42 +314,29 @@ kubectl rollout status deployment/bunny-api-proxy
 kubectl get pods -l app=bunny-api-proxy
 ```
 
-**5. Set up HTTPS (with cert-manager):**
+**5. Set up HTTPS (with Traefik and cert-manager):**
 
 ```bash
-# Install cert-manager (if not already installed)
-helm repo add jetstack https://charts.jetstack.io
-helm repo update
-helm install cert-manager jetstack/cert-manager \
-  --namespace cert-manager --create-namespace \
-  --set installCRDs=true
+# Install Traefik. externalTrafficPolicy=Local keeps the address of the client,
+# which the allow list for /admin needs.
+helm install traefik oci://ghcr.io/traefik/helm/traefik \
+  --namespace traefik --create-namespace \
+  --set service.spec.externalTrafficPolicy=Local
 
-# Create ClusterIssuer for Let's Encrypt
-kubectl apply -f - <<EOF
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: letsencrypt-prod
-spec:
-  acme:
-    server: https://acme-v02.api.letsencrypt.org/directory
-    email: admin@example.com
-    privateKeySecretRef:
-      name: letsencrypt-prod-key
-    solvers:
-    - http01:
-        ingress:
-          class: nginx
-EOF
+# Install cert-manager
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --namespace cert-manager --create-namespace --set crds.enabled=true
 
-# Create Ingress (first set your domain in the copy)
+# Change every line with CHANGE THIS: domain, email and your own address
 cp examples/kubernetes/ingress.yaml.example examples/kubernetes/ingress.yaml
 nano examples/kubernetes/ingress.yaml
 kubectl apply -f examples/kubernetes/ingress.yaml
 
 # Check certificate creation
-kubectl get certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
 ```
+
+Ingress NGINX, which this guide used before, is [retired](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/) and gets no security fixes. Replace it if you still use it.
 
 **6. Verify deployment:**
 
@@ -404,12 +351,11 @@ kubectl logs -l app=bunny-api-proxy -f
 kubectl port-forward service/bunny-api-proxy 8080:8080
 curl http://localhost:8080/health
 
-# Check Ingress
-kubectl get ingress
-kubectl describe ingress bunny-api-proxy-ingress
+# Check the routes
+kubectl describe ingressroute bunny-api-proxy
 
 # Check TLS certificate
-kubectl get certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
 ```
 
 ### Kubernetes Management
@@ -512,7 +458,7 @@ az aks get-credentials --resource-group my-rg --name bunny-proxy
 
 1. **Firewall rules**
    - Only expose needed ports (80, 443)
-   - Restrict admin access by IP
+   - Restrict `/admin` by IP, as the examples do
    - Use security groups/network policies
 
 2. **TLS/HTTPS everywhere**
@@ -521,9 +467,7 @@ az aks get-credentials --resource-group my-rg --name bunny-proxy
    - Kubernetes: cert-manager for automation
 
 3. **Rate limiting**
-   - Nginx: `limit_req` directive
-   - Traefik: middleware
-   - Kubernetes: NetworkPolicy resources
+   - The Traefik, nginx and Kubernetes examples have it ([values](../docs/DEPLOYMENT.md#allow-list-and-rate-limiting))
 
 ### Access Control
 
@@ -704,15 +648,15 @@ curl http://localhost:8080/health
 **Certificate issues:**
 ```bash
 # Check certificate status
-kubectl get certificate bunny-api-proxy-cert
-kubectl describe certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
+kubectl describe certificate bunny-api-proxy-tls
 
 # Check cert-manager logs
 kubectl logs -n cert-manager -l app=cert-manager -f
 
 # Force certificate renewal
-kubectl delete certificate bunny-api-proxy-cert
-# cert-manager will automatically recreate it
+# (cmctl: https://cert-manager.io/docs/reference/cmctl/; add -n <namespace> if it is not "default")
+cmctl renew bunny-api-proxy-tls
 ```
 
 **High memory usage:**

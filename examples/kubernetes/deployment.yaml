@@ -99,8 +99,6 @@ spec:
           value: "/data/proxy.db"
         # - name: METRICS_LISTEN_ADDR
         #   value: ":9090"
-        - name: DATABASE_AUTO_INIT
-          value: "true"
 
         # Resource requests and limits
         # Requests: guaranteed resources (pod scheduling)

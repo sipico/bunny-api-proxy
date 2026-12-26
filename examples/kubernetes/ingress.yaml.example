@@ -1,229 +1,151 @@
-# Kubernetes Ingress for Bunny API Proxy
-# Provides external HTTPS access with automatic TLS certificates
+# External HTTPS access to Bunny API Proxy on Kubernetes, with Traefik
 #
-# Prerequisites:
-# 1. Kubernetes cluster with Ingress controller (nginx, Traefik, etc.)
-# 2. cert-manager installed for automatic certificate management
+# - TLS certificate from Let's Encrypt (cert-manager)
+# - /admin only from the addresses you allow
+# - Rate limits per client address
 #
-# Installation steps:
+# Earlier versions of this example used Ingress NGINX. That project is retired
+# and gets no security fixes since March 2026:
+# https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/
+# Any other maintained controller or Gateway API implementation works too, but
+# the allow list and the rate limits are different in each of them.
 #
-# 1. Install cert-manager (if not already installed):
-#    helm repo add jetstack https://charts.jetstack.io
-#    helm repo update
-#    helm install cert-manager jetstack/cert-manager --namespace cert-manager --create-namespace --set installCRDs=true
+# Installation, see also examples/README.md:
 #
-# 2. Create ClusterIssuer for Let's Encrypt:
-#    kubectl apply -f - <<EOF
-#    apiVersion: cert-manager.io/v1
-#    kind: ClusterIssuer
-#    metadata:
-#      name: letsencrypt-prod
-#    spec:
-#      acme:
-#        server: https://acme-v02.api.letsencrypt.org/directory
-#        email: admin@example.com  # CHANGE THIS
-#        privateKeySecretRef:
-#          name: letsencrypt-prod-key
-#        solvers:
-#        - http01:
-#            ingress:
-#              class: nginx  # or traefik, depending on ingress controller
-#    EOF
+# 1. Install Traefik and cert-manager:
+#    helm install traefik oci://ghcr.io/traefik/helm/traefik \
+#      --namespace traefik --create-namespace \
+#      --set service.spec.externalTrafficPolicy=Local
+#    helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+#      --namespace cert-manager --create-namespace --set crds.enabled=true
 #
-# 3. Create Ingress (replace api.example.com with your domain):
+#    externalTrafficPolicy=Local keeps the address of the client. Without it,
+#    Traefik can see the address of a node instead, and the allow list below
+#    refuses you. Never allow the addresses of your nodes to solve that: then
+#    everyone may use /admin.
+#
+# 2. Copy this file to ingress.yaml, change every line with CHANGE THIS, apply:
 #    kubectl apply -f examples/kubernetes/ingress.yaml
 #
-# 4. Verify Ingress created:
-#    kubectl get ingress
-#    kubectl describe ingress bunny-api-proxy-ingress
-#
-# 5. Check certificate creation:
-#    kubectl get certificate
-#    kubectl describe certificate bunny-api-proxy-cert
-#
-# 6. Wait for TLS to be ready (may take a few minutes):
-#    kubectl get certificate bunny-api-proxy-cert -w
+# 3. Wait for the certificate and test:
+#    kubectl get certificate bunny-api-proxy-tls -w
+#    curl https://api.example.com/health
 
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: cert-manager.io/v1
+kind: Issuer
 metadata:
-  name: bunny-api-proxy-ingress
-  namespace: default  # Change to your namespace
-  annotations:
-    # Ingress class (depends on your controller)
-    # kubernetes.io/ingress.class: nginx
-    # or for Traefik:
-    # kubernetes.io/ingress.class: traefik
-
-    # cert-manager annotations
-    # Tells cert-manager to create a certificate for this Ingress
-    cert-manager.io/cluster-issuer: "letsencrypt-prod"
-    # Alternative: use a namespace-scoped issuer
-    # cert-manager.io/issuer: "letsencrypt-prod"
-
-    # NGINX-specific annotations (adjust for your controller)
-    # nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    # nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-
-    # Security headers (NGINX)
-    # nginx.ingress.kubernetes.io/configuration-snippet: |
-    #   more_set_headers "X-Frame-Options: DENY";
-    #   more_set_headers "X-Content-Type-Options: nosniff";
-    #   more_set_headers "X-XSS-Protection: 1; mode=block";
-    #   more_set_headers "Referrer-Policy: strict-origin-when-cross-origin";
-
-    # Rate limiting (NGINX)
-    # nginx.ingress.kubernetes.io/limit-rps: "100"
-    # nginx.ingress.kubernetes.io/limit-connections: "10"
-
+  name: letsencrypt-prod
+  namespace: default  # Change to your namespace, also below
 spec:
-  # Ingress class (Kubernetes 1.18+)
-  ingressClassName: nginx  # Change to: traefik, istio, etc.
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: admin@example.com  # CHANGE THIS
+    privateKeySecretRef:
+      name: letsencrypt-prod-key
+    solvers:
+    - http01:
+        ingress:
+          ingressClassName: traefik
 
-  # TLS configuration
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bunny-api-proxy-tls
+  namespace: default
+spec:
+  secretName: bunny-api-proxy-tls
+  dnsNames:
+  - api.example.com  # CHANGE THIS to your domain
+  issuerRef:
+    name: letsencrypt-prod
+    kind: Issuer
+
+---
+# Who may use /admin. Traefik compares the address of the connection, not the
+# X-Forwarded-For header, which a client can fill in as it likes.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: bunny-admin-allow
+  namespace: default
+spec:
+  ipAllowList:
+    sourceRange:
+    - 192.0.2.10/32  # CHANGE THIS to your own address or network
+
+---
+# Requests per second and address; burst is how many may come at once
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: bunny-admin-limit
+  namespace: default
+spec:
+  rateLimit:
+    average: 10
+    burst: 20
+
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: bunny-api-limit
+  namespace: default
+spec:
+  rateLimit:
+    average: 50
+    burst: 100
+
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: bunny-security-headers
+  namespace: default
+spec:
+  headers:
+    stsSeconds: 31536000
+    contentTypeNosniff: true
+    frameDeny: true
+
+---
+# Only HTTPS. The longest rule that matches wins.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: bunny-api-proxy
+  namespace: default
+spec:
+  entryPoints:
+  - websecure
   tls:
-  - hosts:
-    - api.example.com          # CHANGE THIS to your domain
-    - "*.api.example.com"      # Optional: wildcard subdomain (remove if not needed)
-    secretName: bunny-api-proxy-cert
-    # cert-manager will create this certificate automatically
-
-  # Rules for routing
-  rules:
-  - host: api.example.com      # CHANGE THIS to your domain
-    http:
-      paths:
-      - path: /
-        pathType: Prefix  # Match all paths starting with /
-        backend:
-          service:
-            name: bunny-api-proxy
-            port:
-              number: 8080
-
----
-# Alternative: Using a namespace-scoped issuer instead of ClusterIssuer
-#
-# apiVersion: cert-manager.io/v1
-# kind: Issuer
-# metadata:
-#   name: letsencrypt-prod
-#   namespace: default
-# spec:
-#   acme:
-#     server: https://acme-v02.api.letsencrypt.org/directory
-#     email: admin@example.com
-#     privateKeySecretRef:
-#       name: letsencrypt-prod-key
-#     solvers:
-#     - http01:
-#         ingress:
-#           class: nginx
-
----
-# Example: Alternative Ingress with DNS-01 challenge (for wildcards)
-# Allows issuing wildcard certificates (*.api.example.com)
-#
-# apiVersion: cert-manager.io/v1
-# kind: ClusterIssuer
-# metadata:
-#   name: letsencrypt-prod-dns
-# spec:
-#   acme:
-#     server: https://acme-v02.api.letsencrypt.org/directory
-#     email: admin@example.com
-#     privateKeySecretRef:
-#       name: letsencrypt-prod-dns-key
-#     solvers:
-#     - dns01:
-#         route53:
-#           region: us-east-1
-#           hostedZoneID: Z1234567890ABC  # Your Route53 zone ID
-#           accessKeyID: AKIA...
-#           secretAccessKey: <AWS secret>
-#
-# Then use in Ingress:
-#   cert-manager.io/cluster-issuer: "letsencrypt-prod-dns"
-#   cert-manager.io/acme-challenge-type: "dns01"
-
----
-# Example: Traefik IngressRoute (instead of standard Ingress)
-# Traefik uses custom resources for advanced features
-#
-# apiVersion: traefik.io/v1alpha1
-# kind: IngressRoute
-# metadata:
-#   name: bunny-api-proxy-route
-#   namespace: default
-# spec:
-#   entryPoints:
-#     - websecure
-#   routes:
-#     - match: "Host(`api.example.com`)"
-#       kind: Rule
-#       services:
-#         - name: bunny-api-proxy
-#           port: 8080
-#   tls:
-#     certResolver: letsencrypt
-
----
-# Example: Using basic authentication (HTTP Basic Auth)
-# Protects the API with username/password
-#
-# 1. Create secret with username:password
-#    echo -n "admin:$(openssl passwd -apr1 password)" | base64
-#
-# 2. Create basic auth secret:
-#    kubectl create secret generic bunny-api-proxy-auth \
-#      --from-literal=auth=$(echo -n 'admin:password' | base64)
-#
-# 3. Use in Ingress annotations:
-#    nginx.ingress.kubernetes.io/auth-type: basic
-#    nginx.ingress.kubernetes.io/auth-secret: bunny-api-proxy-auth
-#    nginx.ingress.kubernetes.io/auth-realm: 'Bunny API Proxy'
-
----
-# Example: CORS headers (NGINX)
-# Allow cross-origin requests from specific origins
-#
-# nginx.ingress.kubernetes.io/enable-cors: "true"
-# nginx.ingress.kubernetes.io/cors-allow-origin: "https://app.example.com"
-# nginx.ingress.kubernetes.io/cors-allow-credentials: "true"
-# nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, OPTIONS"
-# nginx.ingress.kubernetes.io/cors-expose-headers: "Authorization"
-
----
-# Troubleshooting:
-#
-# 1. Check Ingress status:
-#    kubectl get ingress bunny-api-proxy-ingress
-#    kubectl describe ingress bunny-api-proxy-ingress
-#
-# 2. Check certificate:
-#    kubectl get certificate bunny-api-proxy-cert
-#    kubectl describe certificate bunny-api-proxy-cert
-#    kubectl get secret bunny-api-proxy-cert  # TLS cert secret
-#
-# 3. Check Ingress controller logs:
-#    kubectl logs -n ingress-nginx deployment/ingress-nginx-controller
-#    # or for Traefik:
-#    kubectl logs -n traefik deployment/traefik
-#
-# 4. Check cert-manager logs:
-#    kubectl logs -n cert-manager deployment/cert-manager
-#    kubectl logs -n cert-manager deployment/cert-manager-webhook
-#
-# 5. Test DNS resolution:
-#    nslookup api.example.com
-#    # Should resolve to your Ingress controller's IP
-#
-# 6. Test HTTPS:
-#    curl -v https://api.example.com/health
-#    # Should show valid certificate
-#
-# 7. Common issues:
-#    - DNS not configured: certificate won't issue
-#    - Firewall blocking ports 80/443: challenges will fail
-#    - Ingress controller not installed: no entry point
-#    - cert-manager not installed: no certificate generation
+    secretName: bunny-api-proxy-tls
+  routes:
+  # The DNS API
+  - kind: Rule
+    match: Host(`api.example.com`)  # CHANGE THIS
+    middlewares:
+    - name: bunny-security-headers
+    - name: bunny-api-limit
+    services:
+    - name: bunny-api-proxy
+      port: 8080
+  # The admin API: only for the allowed addresses
+  - kind: Rule
+    match: Host(`api.example.com`) && PathPrefix(`/admin`)  # CHANGE THIS
+    middlewares:
+    - name: bunny-security-headers
+    - name: bunny-admin-allow
+    - name: bunny-admin-limit
+    services:
+    - name: bunny-api-proxy
+      port: 8080
+  # Health checks: no rate limit
+  - kind: Rule
+    match: Host(`api.example.com`) && (Path(`/health`) || Path(`/ready`))  # CHANGE THIS
+    middlewares:
+    - name: bunny-security-headers
+    services:
+    - name: bunny-api-proxy
+      port: 8080
