@@ -993,9 +993,6 @@ const (
 	recordsDefaultPerPage = 1000
 	recordsMinPerPage     = 5
 	recordsMaxPerPage     = 1000
-	// recordsMaxPages bounds how many bunny.net pages one request reads
-	// (1000 records each), as a guard against a runaway HasMoreItems.
-	recordsMaxPages = 100
 )
 
 // HandleListRecords implements bunny.net's GET /dnszone/{zoneId}/records:
@@ -1006,7 +1003,11 @@ const (
 // bunny.net page would give short pages and a TotalItems that counts hidden
 // records, so the proxy reads every matching record from bunny.net, filters
 // them, and pages the result itself: TotalItems and HasMoreItems describe
-// only what the token may see.
+// only what the token may see. It keeps only the records of the requested page.
+//
+// There is no limit on the number of bunny.net pages: a part of the list would
+// look like all of it. The deadline of the request ends a list that is too
+// long, or a HasMoreItems that stays true, with an error.
 func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 	// Not parseID: here an empty ID has always been "invalid", not "missing".
 	zoneID, err := strconv.ParseInt(chi.URLParam(r, "zoneID"), 10, 64)
@@ -1039,33 +1040,37 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		upstream.Type = &t
 	}
 
-	// Read every matching record from bunny.net.
-	var all []bunny.Record
-	for p := 1; p <= recordsMaxPages; p++ {
-		upstream.Page = p
+	// Read every matching record from bunny.net, count the visible ones, and
+	// keep those of the requested page.
+	items := []bunny.Record{} // always a list in the answer, never null
+	total := 0
+	for upstream.Page = 1; ; upstream.Page++ {
 		resp, err := h.client.ListRecords(r.Context(), zoneID, &upstream)
+		if err == nil && resp.HasMoreItems && len(resp.Items) == 0 {
+			err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "incomplete_list",
+				Message: fmt.Sprintf("page %d has no records, but says that there are more", upstream.Page)}
+		}
 		if err != nil {
 			handleBunnyError(w, r, err)
 			return
 		}
-		all = append(all, resp.Items...)
-		if !resp.HasMoreItems || len(resp.Items) == 0 {
+		for _, record := range filterRecordsByPermission(resp.Items, auth.GetKeyInfo(r.Context()), zoneID) {
+			if total/perPage == page-1 { // page*perPage could overflow
+				items = append(items, record)
+			}
+			total++
+		}
+		if !resp.HasMoreItems {
 			break
 		}
 	}
 
-	visible := filterRecordsByPermission(all, auth.GetKeyInfo(r.Context()), zoneID)
-	if visible == nil {
-		visible = []bunny.Record{} // Items is always a list, never null
-	}
-
-	from, to := pageBounds(page, perPage, len(visible))
-	h.log(r.Context()).Info("list records", "zone_id", zoneID, "visible", len(visible), "page", page)
+	h.log(r.Context()).Info("list records", "zone_id", zoneID, "visible", total, "page", page)
 	writeJSON(w, r, http.StatusOK, bunny.ListRecordsResponse{
 		CurrentPage:  page,
-		TotalItems:   len(visible),
-		HasMoreItems: to < len(visible),
-		Items:        visible[from:to],
+		TotalItems:   total,
+		HasMoreItems: (total-1)/perPage >= page, // the last record is on a later page
+		Items:        items,
 	})
 }
 

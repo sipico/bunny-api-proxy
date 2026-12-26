@@ -126,6 +126,7 @@ func TestHandleListRecords_Paging(t *testing.T) {
 		{"page=2&perPage=5", "[6 7]", false, 2, 7},
 		{"page=3&perPage=5", "[]", false, 3, 7}, // past the end: empty, not an error
 		{"page=9223372036854775807", "[]", false, math.MaxInt64, 7},
+		{"page=2305843009213693953&perPage=8", "[]", false, 1<<61 + 1, 7}, // (page-1)*perPage overflows to 0
 	} {
 		_, resp, _ := listRecords(t, &fakeUpstream{records: upstreamRecords()}, tc.query, nil)
 		if fmt.Sprint(ids(resp.Items)) != tc.wantIDs || resp.HasMoreItems != tc.wantMore ||
@@ -200,19 +201,48 @@ func TestHandleListRecords_UpstreamErrors(t *testing.T) {
 	}
 }
 
-// TestHandleListRecords_StopsOnRunawayUpstream guards against a bunny.net
-// response that keeps saying HasMoreItems.
-func TestHandleListRecords_StopsOnRunawayUpstream(t *testing.T) {
+// TestHandleListRecords_NoLimitOnPages: a list of more than 100 bunny.net pages
+// was cut off without an error (issue #561). No token may get a part of a list
+// that looks complete, and a scoped token still sees and counts only its own
+// records.
+func TestHandleListRecords_NoLimitOnPages(t *testing.T) {
 	t.Parallel()
-	calls := 0
-	runaway := func(_ context.Context, _ int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
-		calls++
-		return &bunny.ListRecordsResponse{HasMoreItems: true, Items: []bunny.Record{{ID: int64(opts.Page)}}}, nil
+	const total = 1001 // 334 pages of fakeUpstream
+	up := &fakeUpstream{}
+	for i := 1; i <= total; i++ {
+		up.records = append(up.records, bunny.Record{ID: int64(i), Type: 3 * (i % 2), Name: new("r")}) // odd: TXT, even: A
 	}
-	h := NewHandler(&mockBunnyClient{listRecordsFunc: runaway}, slog.New(slog.DiscardHandler))
-	w := httptest.NewRecorder()
-	h.HandleListRecords(w, newTestRequest(http.MethodGet, "/dnszone/123/records", nil, map[string]string{"zoneID": "123"}))
-	if w.Code != http.StatusOK || calls != recordsMaxPages {
-		t.Errorf("status %d after %d upstream calls, want 200 after %d", w.Code, calls, recordsMaxPages)
+	txtOnly := &auth.KeyInfo{KeyID: 1, Permissions: []*storage.Permission{
+		{ZoneID: 123, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}},
+	}}
+	for _, tc := range []struct {
+		name, query string
+		key         *auth.KeyInfo
+		wantIDs     string
+		wantMore    bool
+		wantTotal   int
+	}{
+		{"admin, first page", "perPage=5", nil, "[1 2 3 4 5]", true, 1001},
+		{"admin, last full page", "perPage=5&page=200", nil, "[996 997 998 999 1000]", true, 1001},
+		{"admin, last page", "perPage=5&page=201", nil, "[1001]", false, 1001},
+		{"scoped, first page", "perPage=5", txtOnly, "[1 3 5 7 9]", true, 501},
+		{"scoped, last page", "perPage=5&page=101", txtOnly, "[1001]", false, 501},
+		{"scoped, past the end", "perPage=5&page=102", txtOnly, "[]", false, 501},
+	} {
+		code, resp, _ := listRecords(t, up, tc.query, tc.key)
+		if code != http.StatusOK || fmt.Sprint(ids(resp.Items)) != tc.wantIDs || resp.HasMoreItems != tc.wantMore || resp.TotalItems != tc.wantTotal {
+			t.Errorf("%s: status %d, records %v, total %d, more %v; want %s, %d, %v", tc.name, code,
+				ids(resp.Items), resp.TotalItems, resp.HasMoreItems, tc.wantIDs, tc.wantTotal, tc.wantMore)
+		}
+	}
+}
+
+// TestHandleListRecords_PageExactlyFull: no further page if the records end
+// together with the page.
+func TestHandleListRecords_PageExactlyFull(t *testing.T) {
+	t.Parallel()
+	up := &fakeUpstream{records: upstreamRecords()[:5]}
+	if _, resp, _ := listRecords(t, up, "perPage=5", nil); len(resp.Items) != 5 || resp.HasMoreItems {
+		t.Errorf("%+v, want 5 records and no more", resp)
 	}
 }
