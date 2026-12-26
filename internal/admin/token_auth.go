@@ -7,14 +7,32 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
+// setupRoutes are the only requests that the master key may make, and only
+// while no admin token exists: to create that token, and to see that the key is
+// the right one. Every other route refuses it, also one that is added later.
+var setupRoutes = map[string]bool{
+	"POST /tokens": true,
+	"GET /whoami":  true,
+}
+
+// isSetupRequest looks at the path that the router matches against its routes
+// (the rest of it, below /api), so that both always see the same request.
+func isSetupRequest(r *http.Request) bool {
+	routeCtx := chi.RouteContext(r.Context())
+	return routeCtx != nil && setupRoutes[r.Method+" "+routeCtx.RoutePath]
+}
+
 // TokenAuthMiddleware validates AccessKey tokens for admin API
 // It accepts:
 // - AccessKey header: validated against stored admin tokens or master API key
+//
+// It belongs in the router of the API itself, see isSetupRequest.
 func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -22,7 +40,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 		token := strings.TrimSpace(r.Header.Get("AccessKey"))
 		if token == "" {
 			auth.LogRefusal(ctx, h.logger, r, auth.ReasonMissing, "missing admin token")
-			http.Error(w, "missing API key", http.StatusUnauthorized)
+			WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "missing API key")
 			return
 		}
 
@@ -52,9 +70,14 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Master key is allowed only during bootstrap (UNCONFIGURED state)
+		// Master key is allowed only during bootstrap (UNCONFIGURED state),
+		// and only for the bootstrap itself
 		if isMasterKey && canUseMasterKey {
 			ctx = auth.WithMasterKey(ctx, true)
+			if !isSetupRequest(r) {
+				auth.RefuseSetupKey(w, r.WithContext(ctx), h.logger)
+				return
+			}
 			ctx = auth.WithAdmin(ctx, true)
 			h.log(ctx).Debug("admin API request via master key")
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -70,7 +93,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			// Optional expiry (issue #400)
 			ctx = auth.WithToken(ctx, unifiedToken) // so that the log names it
 			auth.LogRefusal(ctx, h.logger, r, auth.ReasonExpired, "expired token used", "expired_at", unifiedToken.ExpiresAt)
-			http.Error(w, "Token expired", http.StatusUnauthorized)
+			WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Token expired")
 			return
 		}
 
@@ -85,7 +108,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 
 		// No valid token found
 		auth.LogRefusal(ctx, h.logger, r, auth.ReasonInvalid, "invalid admin token attempt")
-		http.Error(w, "Invalid token", http.StatusUnauthorized)
+		WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Invalid token")
 	})
 }
 
@@ -95,7 +118,7 @@ func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, 
 		return
 	}
 	h.log(r.Context()).Error(msg, "error", err)
-	http.Error(w, "Internal error", http.StatusInternalServerError)
+	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Internal error")
 }
 
 // refuseMasterKey answers a request with the locked master key. The hint goes
@@ -103,7 +126,7 @@ func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, 
 func (h *Handler) refuseMasterKey(w http.ResponseWriter, r *http.Request) {
 	auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonInvalid,
 		"master API key used after bootstrap; it is locked, use an admin token instead")
-	http.Error(w, "Invalid token", http.StatusUnauthorized)
+	WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Invalid token")
 }
 
 // validateUnifiedToken validates a token against the unified token system.

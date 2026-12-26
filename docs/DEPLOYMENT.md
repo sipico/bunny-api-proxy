@@ -271,7 +271,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 **Important**:
 - Save the returned token securely - it cannot be retrieved later
 - If the connection breaks before you see the token, and a second try gets `401`, see [If Admin Token is Lost](#if-admin-token-is-lost)
-- After creating the first admin token, the master key is locked out of admin endpoints
+- The proxy accepts the master key only for this step. Until then, any other request with it gets `403` with the code `no_admin_token_exists`, except `GET /admin/api/whoami`, with which you can check the key. After it, the master key gets `401` like any unknown key
 - Use the new admin token for all subsequent management operations
 
 ### Step 2: Create Your First Scoped Token
@@ -1087,7 +1087,7 @@ curl http://localhost:8080/health
 **`GET /ready` - Readiness Check**
 - Verifies database connectivity and accessibility
 - Used to determine if container should receive traffic
-- Will return 503 Service Unavailable if database is inaccessible
+- Will return 503 Service Unavailable if database is inaccessible. The log says why: one line `database unavailable` (level `ERROR`) with the `error`, not one for every check, and `database available again` (level `INFO`) after the first check that succeeds. `no answer after 1s` in the reason means that the database did not answer before the client gave up, or within 5 seconds. `GET /admin/ready` does the same check, with its own lines in the log
 
 ```bash
 curl http://localhost:8080/ready
@@ -1290,7 +1290,7 @@ Every request that is refused because of its key or its permissions has one line
 | `missing` | No key | |
 | `invalid` | Unknown or deleted key, or the bunny.net key after the first setup | |
 | `expired` | The token has expired | `token_id`, `token_name`, `expired_at` |
-| `permission_denied` | The token may not do this | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type`, `name` and `fields` where they apply |
+| `permission_denied` | The token may not do this, or the bunny.net key was used for something other than the first setup | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type`, `name` and `fields` where they apply. For the bunny.net key only `master_key` |
 
 All of them have `method`, `path` and `remote_addr`.
 
@@ -1298,7 +1298,7 @@ All of them have `method`, `path` and `remote_addr`.
 docker logs bunny-api-proxy | jq -c 'select(.reason)'
 ```
 
-- **Alert on each `permission_denied` and `expired`.** They need a token that exists: it is configured wrongly, or someone else has it.
+- **Alert on each `permission_denied` and `expired`.** They need a token that exists (or, before the first setup, the bunny.net key): it is configured wrongly, or someone else has it.
 - **Alert on the rate of `missing` and `invalid`, not on each line.** Anyone who can reach the proxy can cause them, for example a scanner. Such a request writes at most two short lines at level `info`. Limit the number of requests [in the reverse proxy](#allow-list-and-rate-limiting), and the size of the log [in Docker](https://docs.docker.com/engine/logging/configure/).
 - **Alert on level `ERROR`**: bunny.net or the proxy has a problem, for example `upstream authentication failed` (the bunny.net key is invalid).
 

@@ -426,16 +426,12 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprint(w, `{"status":"ok"}`)
 }
 
-// readyHandler returns OK if the service is ready to serve requests (DB connected)
+// readyHandler returns OK if the service is ready to serve requests (DB
+// connected). Only the log has the reason if it is not: anyone can ask.
 func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
+	var database appmiddleware.DatabaseCheck
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Check database connectivity with a lightweight ping
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-
-		// Test database connectivity with Ping (lightweight SELECT 1)
-		err := store.Ping(ctx)
-		if err != nil {
+		if err := database.Ping(r, slog.Default(), store); err != nil {
 			// Database error
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)

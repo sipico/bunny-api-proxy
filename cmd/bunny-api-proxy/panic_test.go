@@ -86,6 +86,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 	server.Config = createServer(cfg, c.mainRouter)
 	server.Start()
 	t.Cleanup(server.Close)
+	adminToken := postToken(t, server.URL, masterKey, newAdminBody)
 
 	const (
 		wantBody  = `{"error":"internal server error"}`
@@ -114,7 +115,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("AccessKey", masterKey)
+			req.Header.Set("AccessKey", adminToken)
 			req.Header.Set("Authorization", "Bearer secret-header")
 			req.Header.Set("X-Request-ID", requestID)
 			resp, err := server.Client().Do(req)
@@ -142,6 +143,9 @@ func TestPanic_ProductionChain(t *testing.T) {
 			}
 
 			checkPanicLog(t, logs()[before:], tc.path, tc.wantPanic, tc.wantStack, requestID)
+			if strings.Contains(logs(), adminToken) {
+				t.Error("the token is in the log")
+			}
 
 			w := httptest.NewRecorder()
 			c.metricsRouter.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))

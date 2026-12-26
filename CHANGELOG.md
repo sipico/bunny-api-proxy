@@ -7,6 +7,8 @@
 
 **A field that does not exist is refused** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, with `400` and the name of the field. The same is true for a field that is there twice, and for anything after the JSON object. Before, a typo such as `record_name` was ignored, and the token had more access than intended. **Scripts that send an extra field to these endpoints now get `400`: remove the field.**
 
+**If you use the proxy with the bunny.net key and never made a token, create an admin token.** Without one, every other request with that key now gets `403`, see "Extra safety measure" below. The answer says how to create the token.
+
 **A database that this version has opened cannot be used by an older release.** The proxy writes a backup before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations).
 
 ### Logging
@@ -18,6 +20,7 @@
 - **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
 - **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. Where the proxy logs such an error at another level, the line has the status or `error_key`. A 4xx answer that is passed on to the client has no line of its own, only the status in `Bunny API call` and `Request completed`.
 - Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
+- **The log says why `/ready` or `/admin/ready` answers `503`**: `database unavailable` (`ERROR`) with the reason, once and not for every check, and `database available again` (`INFO`) when it works. The answers are the same as before.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
 
@@ -45,7 +48,7 @@
 | `invalid admin token attempt` when the database fails, with answer `401` | `failed to look up the token` (`ERROR`), with answer `500` |
 | `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]`, also for other names with `key` or `token`. The same for `query_params` |
 
-New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
+New messages: `bunny.net key used for something other than the first setup`, `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 
@@ -72,6 +75,7 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
 - **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
 - **Extra safety measure: the proxy's bunny.net key is replaced by `[REDACTED]` in error texts of bunny.net** before they go to a client. This is not a known leak: there is no sign that bunny.net ever repeats a key.
+- **Extra safety measure: before the first admin token exists, the bunny.net key can only be used for the first setup**, that is for `POST /admin/api/tokens` and `GET /admin/api/whoami`. All other requests with it, also to the DNS API, get `403` with the code `no_admin_token_exists` and how to create the token. This is defense in depth, not a known leak: whoever has the key can use bunny.net directly. Nothing changes once there is an admin token.
 - **The permissions of a token have the documented names in all answers.** `GET /admin/api/whoami` and `GET /admin/api/tokens/{id}` used other names than the documentation and `POST /admin/api/tokens/{id}/permissions`. **If a script reads the old names, change them:**
 
   | Before | Now |
@@ -82,6 +86,12 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
   | `RecordTypes` | `record_types` |
   | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
   | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
+- **The admin API answers a missing, invalid or expired key in JSON**, like all its other errors. **If a client compares the whole answer with the old plain text, change it.** The status codes are the same, and the text is now in `message`:
+
+  | Before (plain text) | Now |
+  |--------|-----|
+  | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
+  | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
 
 ### Documentation
 - **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.

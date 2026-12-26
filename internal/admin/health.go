@@ -1,10 +1,8 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 )
 
 // HandleHealth returns basic health status
@@ -23,7 +21,7 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 
 // HandleReady checks database connectivity
 // GET /ready
-// Returns 200 if database is accessible, 503 otherwise
+// Returns 200 if database is accessible, 503 otherwise. Only the log has the reason.
 func (h *Handler) HandleReady(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -38,11 +36,7 @@ func (h *Handler) HandleReady(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check database connectivity with a lightweight ping
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-
-	err := h.storage.Ping(ctx)
-	if err != nil {
+	if err := h.database.Ping(r, h.logger, h.storage); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		//nolint:errcheck // Response write errors are unrecoverable
 		json.NewEncoder(w).Encode(map[string]any{
