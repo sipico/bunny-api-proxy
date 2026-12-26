@@ -300,6 +300,9 @@ type CreateUnifiedTokenResponse struct {
 	Token     string  `json:"token"` // Plain token, shown once
 	IsAdmin   bool    `json:"is_admin"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
+	// RecordNames is the limit to names, if there is one. A release that does
+	// not have the limit ignores it in the request, and has no such field here.
+	RecordNames []string `json:"record_names,omitzero"`
 	// Warnings names zones the token will not work for (see zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -316,8 +319,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 
 	var req CreateUnifiedTokenRequest
-	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err, "Invalid JSON in request body")
+	if !decodeStrict(w, r, &req) {
 		return
 	}
 
@@ -475,12 +477,13 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	encErr := json.NewEncoder(w).Encode(CreateUnifiedTokenResponse{
-		ID:        token.ID,
-		Name:      req.Name,
-		Token:     plainToken, // Return plaintext once
-		IsAdmin:   req.IsAdmin,
-		ExpiresAt: formatExpiry(token.ExpiresAt),
-		Warnings:  warnings,
+		ID:          token.ID,
+		Name:        req.Name,
+		Token:       plainToken, // Return plaintext once
+		IsAdmin:     req.IsAdmin,
+		ExpiresAt:   formatExpiry(token.ExpiresAt),
+		RecordNames: req.RecordNames,
+		Warnings:    warnings,
 	})
 	if encErr != nil {
 		_ = encErr
@@ -650,8 +653,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req AddPermissionRequest
-	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err, "Invalid JSON in request body")
+	if !decodeStrict(w, r, &req) {
 		return
 	}
 

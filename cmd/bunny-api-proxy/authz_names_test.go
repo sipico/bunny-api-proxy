@@ -306,14 +306,22 @@ func TestRecordNames_AdminAPI(t *testing.T) {
 				t.Errorf("%s: %s, want %s", what, body, want)
 			}
 		}
-		created := e.createToken(t, e.tokens[roleAdmin], token(e.otherZone, names))
+		status, body := e.do(roleAdmin, http.MethodPost, "/admin/api/tokens", token(e.otherZone, names))
+		var created struct {
+			ID    int64
+			Token string
+		}
+		if err := json.Unmarshal(body, &created); err != nil || status != http.StatusCreated {
+			t.Fatalf("create token: %d %s", status, body)
+		}
+		shown("new token", body)
 		e.tokens["new"] = created.Token
-		_, body := e.do("new", http.MethodGet, "/admin/api/whoami", "")
+		_, body = e.do("new", http.MethodGet, "/admin/api/whoami", "")
 		shown("whoami", body)
 		_, body = e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", created.ID), "")
 		shown("token", body)
 
-		status, body := e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", created.ID), permission(e.allowedZone, names))
+		status, body = e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", created.ID), permission(e.allowedZone, names))
 		if status != http.StatusCreated {
 			t.Errorf("add permission: %d %s", status, body)
 		}

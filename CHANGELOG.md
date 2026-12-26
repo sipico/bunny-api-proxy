@@ -5,6 +5,8 @@
 ### Features
 - **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [docs/API.md](docs/API.md#record-names).
 
+**A field that does not exist is refused** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, with `400` and the name of the field. The same is true for a field that is there twice. Before, a typo such as `record_name` was ignored, and the token had more access than intended. **Scripts that send an extra field to these endpoints now get `400`: remove the field.**
+
 **A database that this version has opened cannot be used by an older release.** The proxy writes a backup before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations).
 
 ### Logging
