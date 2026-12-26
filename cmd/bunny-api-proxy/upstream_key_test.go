@@ -5,9 +5,11 @@ package main
 // of the authorization matrix (authz_matrix_test.go).
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,24 +76,119 @@ func acceptedPermissions(t *testing.T, route string) []string {
 	return nil
 }
 
+// refusedZone returns the zone in the path of a request, or 0.
+func refusedZone(path string) int64 {
+	var id int64
+	_, _ = fmt.Sscanf(path, "/dnszone/%d", &id)
+	return id
+}
+
+// captureLog sends the proxy's log to the returned buffer. Call it after the
+// proxy is started, which sets the default logger too.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &logs
+}
+
 // checkUpstreamRefused sends the case as admin, and as the scoped token when
-// that token may do it: the answer must be 502 and say whose key it is.
+// that token may do it: the answer must be 502 and say whose key it is. The
+// log and the answer to an admin name what the key needs and the zone; the
+// answer to the scoped token does not.
 func checkUpstreamRefused(t *testing.T, c matrixCase, key *mockbunny.ScopedKey) {
 	t.Helper()
+	accepted := acceptedPermissions(t, c.route)
 	roles := []string{roleAdmin}
 	if want := c.expected(roleScoped); want >= 200 && want < 300 {
 		roles = append(roles, roleScoped)
 	}
 	for _, role := range roles {
 		e := newMatrixEnvWithKey(t, key)
+		logs := captureLog(t)
 		method, path, body := c.req(e)
 		status, resp := e.do(role, method, path, body)
-		if status != http.StatusBadGateway || !strings.Contains(string(resp), "the proxy's bunny.net key is not allowed") {
+		var answer struct{ Error string }
+		if status != http.StatusBadGateway || json.Unmarshal(resp, &answer) != nil ||
+			!strings.HasPrefix(answer.Error, "the proxy's bunny.net key is not allowed to do this. ") {
 			t.Errorf("%s: %s %s = %d %s, want 502 naming the proxy's key", role, method, path, status, resp)
 		}
-		if strings.Contains(string(resp), scopedUpstreamKey) {
-			t.Errorf("%s: the answer reveals the key: %s", role, resp)
+		if strings.Contains(string(resp)+logs.String(), scopedUpstreamKey) {
+			t.Errorf("%s: the answer or the log reveals the key: %s %s", role, resp, logs)
 		}
+		zone := refusedZone(path)
+
+		if role == roleScoped && answer.Error != generalKeyMessage {
+			t.Errorf("the scoped token gets %q, want only %q", answer.Error, generalKeyMessage)
+		}
+		if role == roleAdmin {
+			want := []string{"It needs " + strings.Join(accepted, " or ") + " for ", "IP address"}
+			if zone != 0 {
+				want = append(want, fmt.Sprintf("for zone %d,", zone))
+			}
+			if c.route == "GET /dnszone" {
+				want = append(want, "cannot list zones", "can still be opened by ID")
+			}
+			for _, part := range want {
+				if !strings.Contains(answer.Error, part) {
+					t.Errorf("the admin gets %q, want %q in it", answer.Error, part)
+				}
+			}
+		}
+
+		var line map[string]any
+		if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+			t.Fatalf("%s: want one log line, got %s", role, logs)
+		}
+		if line["level"] != "ERROR" || fmt.Sprint(line["method"], " ", line["route"]) != c.route ||
+			line["needs_any_of"] != strings.Join(accepted, ", ") || line["error_key"] != "scopedApiKey.forbidden" {
+			t.Errorf("%s: log line %v, want route %s and permissions %v", role, line, c.route, accepted)
+		}
+		if zoneID, found := line["zone_id"]; found != (zone != 0) || found && zoneID != float64(zone) {
+			t.Errorf("%s: zone_id %v in the log, want %d", role, zoneID, zone)
+		}
+		// The scoped token's list reads its zones by ID: all were refused.
+		if role == roleScoped && c.route == "GET /dnszone" && fmt.Sprint(line["zone_ids"]) != fmt.Sprintf("[%d]", e.allowedZone) {
+			t.Errorf("zone_ids %v in the log, want zone %d", line["zone_ids"], e.allowedZone)
+		}
+	}
+}
+
+// TestUpstreamKey_ScopedTokenLearnsNothing: through no endpoint of the proxy,
+// the admin API included, does anyone but an admin learn what the proxy's
+// bunny.net key may do.
+func TestUpstreamKey_ScopedTokenLearnsNothing(t *testing.T) {
+	const noZone = 999999
+	for name, key := range map[string]*mockbunny.ScopedKey{
+		"no permission": upstreamKey(),
+		"other zone":    {Key: scopedUpstreamKey, Permissions: allDNSPermissions, ZoneIDs: []int64{noZone}},
+	} {
+		e := newMatrixEnvWithKey(t, key)
+		for _, c := range matrixCases() {
+			for _, role := range allRoles {
+				if role == roleAdmin {
+					continue
+				}
+				method, path, body := c.req(e)
+				if _, resp := e.do(role, method, path, body); saysHowKeyIsSetUp(resp) {
+					t.Errorf("%s: %s %s as %s: %s", name, method, path, role, resp)
+				}
+			}
+		}
+	}
+}
+
+// TestUpstreamKey_ScanOneZone: with a key limited to zones, the answer to a
+// refused scan does not name a zone, because the request has only a domain.
+func TestUpstreamKey_ScanOneZone(t *testing.T) {
+	key := upstreamKey(allDNSPermissions...)
+	key.ZoneIDs = []int64{newMatrixEnvWithKey(t, upstreamKey()).allowedZone}
+	e := newMatrixEnvWithKey(t, key)
+	status, resp := e.do(roleAdmin, http.MethodPost, "/dnszone/records/scan", `{"Domain":"other.example"}`)
+	if status != http.StatusBadGateway || !strings.Contains(string(resp), "for the zone of this domain") {
+		t.Errorf("scan of another zone = %d %s", status, resp)
 	}
 }
 
@@ -134,6 +231,20 @@ func TestUpstreamKey_RightPermission(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestUpstreamKey_OneZone: with a bunny.net key limited to the scoped
+// token's zone, that token gets the same answers as with the account key,
+// the zone list included.
+func TestUpstreamKey_OneZone(t *testing.T) {
+	zones := []int64{newMatrixEnvWithKey(t, upstreamKey()).allowedZone} // the same ID in every new environment
+	for _, c := range proxiedCases() {
+		t.Run(fmt.Sprintf("%s/%s", c.route, c.name), func(t *testing.T) {
+			key := upstreamKey(allDNSPermissions...)
+			key.ZoneIDs = zones
+			checkCase(t, newMatrixEnvWithKey(t, key), c, roleScoped)
+		})
 	}
 }
 
@@ -288,10 +399,11 @@ func TestReplaceKey_Narrower(t *testing.T) {
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodPost, "/dnszone", `{"Domain":"new2.example"}`)
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodDelete, otherZone, "")
 
-	// Fewer zones: listing zones fails for every token, also the scoped one.
+	// Fewer zones: bunny.net does not let the key list zones, so the admin's
+	// list fails. The scoped token gets its own zone.
 	e.start(t, oneZone)
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, "/dnszone", "")
-	e.want(t, http.StatusBadGateway, roleScoped, http.MethodGet, "/dnszone", "")
+	seesOnlyAllowedZone(t, e.matrixEnv, e.want(t, http.StatusOK, roleScoped, http.MethodGet, "/dnszone", ""))
 	e.want(t, http.StatusBadGateway, roleAdmin, http.MethodGet, otherZone, "")
 	e.want(t, http.StatusOK, roleAdmin, http.MethodGet, allowedZone, "")
 	e.want(t, http.StatusCreated, roleScoped, http.MethodPut, allowedZone+"/records", txtBody("_acme-challenge"))

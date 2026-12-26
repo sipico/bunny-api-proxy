@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -29,12 +30,38 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// version is logged at startup. It is set at build time by the release and
-// image workflows (go build -ldflags "-X main.version=2026.11.1"); a plain
-// go build reports "dev".
-var version = "dev"
+// noVersion is the version of a build that does not know its version.
+const noVersion = "dev"
 
-const serverShutdownTimeout = 30 * time.Second
+// version is set at build time by the release and image workflows and the
+// Dockerfile (go build -ldflags "-X main.version=2026.11.1"). For other builds
+// see buildVersion.
+var version = noVersion
+
+// buildVersion returns the version that is logged at startup: the one set at
+// build time, or else the one that Go writes into a binary built in a Git
+// repository (v0.0.0-<time>-<commit>).
+func buildVersion(set string, info *debug.BuildInfo) string {
+	if set != "" && set != noVersion {
+		return set
+	}
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return noVersion
+	}
+	return info.Main.Version
+}
+
+const (
+	// requestDeadline is the time for all work of one request, including
+	// every call to bunny.net and every retry. After it the client gets 504.
+	requestDeadline = 30 * time.Second
+	// serverWriteTimeout must be longer than requestDeadline: the server
+	// closes the connection after it, and the 504 has to be sent before.
+	serverWriteTimeout = 40 * time.Second
+	// serverShutdownTimeout must be longer than serverWriteTimeout: a request
+	// that started just before the shutdown may still need all of that time.
+	serverShutdownTimeout = 45 * time.Second
+)
 
 // maxHeaderBytes limits the request line and headers together (431 above it).
 // Go's default is 1 MB; requests to this API need a few hundred bytes.
@@ -51,7 +78,7 @@ func main() {
 		os.Exit(runBackup(os.Args[2:], os.Getenv, os.Stdout, os.Stderr)) // coverage-ignore: dispatch only; runBackup is tested
 	}
 
-	if err := run(); err != nil { // coverage-ignore: run() errors only occur in production failures
+	if err := run(net.Listen); err != nil { // coverage-ignore: run() errors only occur in production failures
 		log.Fatalf("Server failed: %v", err) // coverage-ignore: run() errors only occur in production failures
 	}
 }
@@ -122,7 +149,7 @@ func doHealthCheck(url string) int {
 type serverComponents struct {
 	logger           *slog.Logger
 	logLevel         *slog.LevelVar
-	store            storage.Storage
+	store            *storage.SQLiteStorage
 	bunnyClient      *bunny.Client
 	bootstrapService *auth.BootstrapService
 	proxyRouter      http.Handler
@@ -142,8 +169,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 
+	info, _ := debug.ReadBuildInfo() // nil if there is none
 	logger.Info("Server starting",
-		"version", version,
+		"version", buildVersion(version, info),
 		"logLevel", cfg.LogLevel,
 		"listenAddr", cfg.ListenAddr,
 	)
@@ -178,15 +206,17 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		Logger:    logger,
 		Prefix:    "BUNNY",
 	}
-	// Wrap with RetryTransport: retries reads and deletes on timeouts and 5xx;
-	// writes are never retried (they may have been applied)
+	// Wrap with RetryTransport: retries reads and deletes on 5xx; writes are
+	// never retried (they may have been applied)
 	retryTransport := &bunny.RetryTransport{
 		Transport: loggingTransport,
 		Logger:    logger,
 	}
+	// Proxied requests bring their own deadline (see the main router). The
+	// client's timeout is for calls without a request: the key check at startup.
 	httpClient := &http.Client{
 		Transport: retryTransport,
-		Timeout:   30 * time.Second,
+		Timeout:   requestDeadline,
 	}
 	bunnyOpts = append(bunnyOpts, bunny.WithHTTPClient(httpClient))
 
@@ -211,16 +241,18 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 7. Create admin handler and router
 	adminHandler := admin.NewHandler(store, logLevel, logger)
 	adminHandler.SetBootstrapService(bootstrapService)
-	// Warn about permissions with record types bunny.net no longer has (e.g. "SPF")
-	adminHandler.LogDeprecatedPermissions(context.Background())
+	adminHandler.SetZoneGetter(bunnyClient)
+	// Warn about stored permissions that have no effect (e.g. for record type "SPF")
+	adminHandler.LogPermissionProblems(context.Background())
 	adminRouter := adminHandler.NewRouter()
 
 	// 8. Assemble main router
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
+	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
+	r.Use(appmiddleware.Deadline(requestDeadline))
 
 	r.Get("/health", healthHandler)
 	r.Get("/ready", readyHandler(store))
@@ -250,7 +282,7 @@ func createServer(cfg *config.Config, handler http.Handler) *http.Server {
 		Addr:           cfg.ListenAddr,
 		Handler:        handler,
 		ReadTimeout:    15 * time.Second,
-		WriteTimeout:   15 * time.Second,
+		WriteTimeout:   serverWriteTimeout,
 		IdleTimeout:    60 * time.Second,
 		MaxHeaderBytes: maxHeaderBytes,
 	}
@@ -268,95 +300,64 @@ func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server 
 	}
 }
 
-// startServerAndWaitForShutdown starts the server and waits for shutdown signal or error
-func startServerAndWaitForShutdown(logger *slog.Logger, server *http.Server) error {
-	logger.Info("Server listening", "address", server.Addr)
+// startServersAndWaitForShutdown starts the main server on mainListener and
+// runs both servers until a signal arrives or one of them fails. Then it shuts
+// both down, the main one first: a server takes no new requests, and gets time
+// to finish those in progress. A second signal ends the process at once. If a
+// server failed, it returns that error.
+func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, mainListener net.Listener, metricsServer *http.Server, metricsErrors chan error) error {
+	// Before the first request is answered, so that a signal always gives a graceful shutdown
+	ctx, stopNotify := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopNotify()
 
-	// Channel to signal server shutdown
-	serverErrors := make(chan error, 1)
-
-	// Start server in a goroutine
-	go func() {
-		serverErrors <- server.ListenAndServe()
-	}()
-
-	// Wait for shutdown signal or server error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err)
-		}
-	case sig := <-sigChan:
-		logger.Info("Received signal, shutting down", "signal", sig.String())
-
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("server shutdown failed: %w", err)
-		}
-
-		logger.Info("Server shut down gracefully")
-	}
-
-	return nil
-}
-
-// startServersAndWaitForShutdown starts the main and metrics servers, handles graceful shutdown for both
-func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, metricsServer *http.Server, metricsErrors chan error) error {
 	logger.Info("Server listening", "address", mainServer.Addr)
 
-	// Channel to signal server shutdown
-	mainErrors := make(chan error, 1)
-
 	// Start main server in a goroutine
+	mainErrors := make(chan error, 1)
 	go func() {
-		mainErrors <- mainServer.ListenAndServe()
+		mainErrors <- mainServer.Serve(mainListener)
 	}()
 
-	// Wait for shutdown signal or server error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
+	var failure error
 	select {
 	case err := <-mainErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err) // coverage-ignore: server startup errors rarely occur in tests
-		}
+		failure = fmt.Errorf("server error: %w", err)
 	case err := <-metricsErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("metrics server error: %w", err) // coverage-ignore: metrics server startup errors rarely occur in tests
-		}
-	case sig := <-sigChan:
-		logger.Info("Received signal, shutting down", "signal", sig.String())
-
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-
-		// Shut down both servers
-		mainErr := mainServer.Shutdown(shutdownCtx)
-		metricsErr := metricsServer.Shutdown(shutdownCtx)
-
-		if mainErr != nil {
-			return fmt.Errorf("main server shutdown failed: %w", mainErr) // coverage-ignore: shutdown errors during signal handling rarely occur in tests
-		}
-		if metricsErr != nil {
-			return fmt.Errorf("metrics server shutdown failed: %w", metricsErr) // coverage-ignore: metrics shutdown errors during signal handling rarely occur in tests
-		}
-
-		logger.Info("Server shut down gracefully")
+		failure = fmt.Errorf("metrics server error: %w", err)
+	case <-ctx.Done():
+	}
+	stopNotify() // from now on, a signal ends the process
+	if failure != nil {
+		logger.Error("A listener failed, shutting down", "error", failure)
+	} else {
+		logger.Info("Received signal, shutting down", "signal", context.Cause(ctx).Error())
 	}
 
+	// Graceful shutdown with timeout. A server that failed has nothing left to
+	// do, and its Shutdown returns at once.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
+	mainErr := mainServer.Shutdown(shutdownCtx)
+	metricsErr := metricsServer.Shutdown(shutdownCtx)
+
+	if mainErr != nil {
+		mainErr = fmt.Errorf("main server shutdown failed: %w", mainErr) // coverage-ignore: only when a request takes longer than serverShutdownTimeout
+	}
+	if metricsErr != nil {
+		metricsErr = fmt.Errorf("metrics server shutdown failed: %w", metricsErr) // coverage-ignore: only when a request takes longer than serverShutdownTimeout
+	}
+	if err := errors.Join(failure, mainErr, metricsErr); err != nil {
+		return err
+	}
+
+	logger.Info("Server shut down gracefully")
 	return nil
 }
 
 // run initializes all components and starts the server with graceful shutdown.
-func run() error {
+// listen is net.Listen; tests pass their own to know the address and when the
+// server accepts connections.
+func run(listen func(network, address string) (net.Listener, error)) error {
 	// 1. Load and validate configuration
 	cfg, err := config.Load() // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
 	if err != nil {           // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
@@ -384,21 +385,31 @@ func run() error {
 	mainServer := createServer(cfg, components.mainRouter)
 	metricsServer := createMetricsServer(cfg, components.metricsRouter)
 
+	mainListener, err := listen("tcp", mainServer.Addr)
+	if err != nil {
+		return fmt.Errorf("server error: %w", err)
+	}
+	metricsListener, err := listen("tcp", metricsServer.Addr)
+	if err != nil {
+		_ = mainListener.Close() //nolint:errcheck // run ends with the more important error
+		return fmt.Errorf("metrics server error: %w", err)
+	}
+
 	// Start metrics server in a goroutine
 	metricsErrors := make(chan error, 1)
 	go func() {
 		components.logger.Info("Metrics listener starting", "address", metricsServer.Addr)
-		metricsErrors <- metricsServer.ListenAndServe()
+		metricsErrors <- metricsServer.Serve(metricsListener)
 	}()
 
 	// Check the bunny.net key in the background, until the shutdown at most
 	checkCtx, stopCheck := context.WithCancel(context.Background())
 	defer stopCheck()
 	mainServer.RegisterOnShutdown(stopCheck)
-	go checkBunnyKey(checkCtx, components.bunnyClient, cfg.BunnyAPIKey, components.logger)
+	go checkBunnyKey(checkCtx, components.bunnyClient, components.store, cfg.BunnyAPIKey, components.logger)
 
 	// Start main server and handle graceful shutdown for both
-	return startServersAndWaitForShutdown(components.logger, mainServer, metricsServer, metricsErrors)
+	return startServersAndWaitForShutdown(components.logger, mainServer, mainListener, metricsServer, metricsErrors)
 }
 
 // healthHandler returns OK if the process is alive
@@ -410,7 +421,7 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyHandler returns OK if the service is ready to serve requests (DB connected)
-func readyHandler(store storage.Storage) http.HandlerFunc {
+func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Check database connectivity with a lightweight ping
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

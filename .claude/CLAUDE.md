@@ -80,7 +80,7 @@ make fmt
 # Check if code is formatted without changing files
 make fmt-check
 
-# Run ALL pre-commit checks (format + lint + tidy + test)
+# Run ALL pre-commit checks (format + go fix + lint + tidy + test)
 make pre-commit-check
 ```
 
@@ -104,6 +104,7 @@ make pre-commit-check
 
 # Individual checks
 make fmt-check    # Check formatting only
+make fix-check    # Check that go fix has nothing to modernise
 make lint         # Run golangci-lint
 make tidy         # Check go.mod/go.sum
 make test         # Run tests with coverage

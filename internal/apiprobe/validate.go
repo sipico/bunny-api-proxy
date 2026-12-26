@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,15 +24,6 @@ const specServer = "https://api.bunny.net"
 // Validator checks recorded responses against an OpenAPI document.
 type Validator struct {
 	router routers.Router
-}
-
-// LoadValidator reads an OpenAPI 3 document from a file.
-func LoadValidator(path string) (*Validator, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // path comes from the command line
-	if err != nil {
-		return nil, fmt.Errorf("read spec: %w", err)
-	}
-	return NewValidator(data)
 }
 
 // NewValidator builds a validator from an OpenAPI 3 document.
@@ -103,8 +93,7 @@ func (v *Validator) Check(ctx context.Context, ex *Exchange) {
 
 // flatten turns a (multi-)error from kin-openapi into short, stable lines.
 func flatten(err error) []string {
-	var multi openapi3.MultiError
-	if errors.As(err, &multi) {
+	if multi, ok := errors.AsType[openapi3.MultiError](err); ok {
 		out := make([]string, 0, len(multi))
 		for _, e := range multi {
 			out = append(out, flatten(e)...)
@@ -113,13 +102,11 @@ func flatten(err error) []string {
 	}
 	var respErr *openapi3filter.ResponseError
 	if errors.As(err, &respErr) && respErr.Err != nil && !errors.Is(respErr.Err, err) {
-		var inner openapi3.MultiError
-		if errors.As(respErr.Err, &inner) {
+		if inner, ok := errors.AsType[openapi3.MultiError](respErr.Err); ok {
 			return flatten(inner)
 		}
 	}
-	var schemaErr *openapi3.SchemaError
-	if errors.As(err, &schemaErr) {
+	if schemaErr, ok := errors.AsType[*openapi3.SchemaError](err); ok {
 		field := "/" + strings.Join(schemaErr.JSONPointer(), "/")
 		return []string{fmt.Sprintf("field %s: %s", field, schemaErr.Reason)}
 	}
@@ -127,8 +114,8 @@ func flatten(err error) []string {
 }
 
 func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return strings.TrimSpace(s[:i])
+	if before, _, ok := strings.Cut(s, "\n"); ok {
+		return strings.TrimSpace(before)
 	}
 	return strings.TrimSpace(s)
 }

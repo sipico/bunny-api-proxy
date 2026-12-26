@@ -1,26 +1,32 @@
-version: '3.9'
-
 # Bunny API Proxy with Traefik Reverse Proxy
 # Production-ready configuration with:
 # - Automatic HTTPS/TLS certificates via Let's Encrypt
 # - Load balancing and routing
 # - Security headers and middleware
 #
-# Usage:
-#   1. Edit .env file with your settings
-#   2. Update TRAEFIK_DOMAIN to your domain (e.g., api.example.com)
-#   3. docker-compose -f examples/docker-compose.traefik.yml up -d
+# Usage (from the root of the repository):
+#   1. cp .env.example .env, set BUNNY_API_KEY, and add three lines:
+#      your domain, pointing to this server; your address, for Let's Encrypt;
+#      and who may use /admin (separate more with commas)
+#        PROXY_HOSTNAME=api.example.com
+#        ACME_EMAIL=admin@example.com
+#        ADMIN_ALLOWED_IPS=192.0.2.10/32
+#   2. mkdir -p examples/data examples/traefik/certs
+#   3. docker compose --env-file .env -f examples/docker-compose.traefik.yml up -d
 #
 # Features:
 # - Traefik handles all TLS/HTTPS termination (port 443)
 # - HTTP (port 80) redirects to HTTPS
-# - Let's Encrypt ACME DNS challenges for wildcard certs
-# - Health checks and automatic service discovery
-# - Separate networks for isolation
+# - Let's Encrypt certificate, renewed automatically
+# - /admin only from the addresses in ADMIN_ALLOWED_IPS
+# - Rate limits per client address
+# - Only Traefik is reachable from outside
 
 services:
   traefik:
-    image: traefik:v2.10
+    # Traefik sees every token, so keep it on a supported version:
+    # https://doc.traefik.io/traefik/deprecation/releases/
+    image: traefik:v3.8.3
     container_name: traefik
 
     # Traefik configuration via command-line arguments
@@ -38,33 +44,25 @@ services:
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=traefik"
 
-      # ACME/Let's Encrypt configuration
-      - "--certificatesresolvers.letsencrypt.acme.dnschallenge=true"
-      # Important: Set DNS provider based on your DNS hosting
-      # Examples: route53, cloudflare, digitalocean, azure, etc.
-      # See: https://doc.traefik.io/traefik/https/acme/#dns-challenge-providers
-      - "--certificatesresolvers.letsencrypt.acme.dnschallenge.provider=route53"
+      # Let's Encrypt configuration. The HTTP challenge needs port 80 to be
+      # reachable from the internet.
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      # If it is not, use the DNS challenge instead of the line above, with the
+      # credentials of your DNS provider under "environment". See:
+      # https://doc.traefik.io/traefik/https/acme/#dnschallenge
+      # - "--certificatesresolvers.letsencrypt.acme.dnschallenge.provider=route53"
       - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
-      - "--certificatesresolvers.letsencrypt.acme.email=admin@example.com"  # CHANGE THIS
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?set it in .env}"
 
       # Logging
       - "--log.level=info"
       - "--accesslog=true"
 
-    environment:
-      # AWS Route53 credentials (if using Route53 for DNS challenges)
-      # Set these or use IAM instance roles on EC2
-      # AWS_ACCESS_KEY_ID: your-access-key
-      # AWS_SECRET_ACCESS_KEY: your-secret-key
-      # AWS_REGION: us-east-1
-
-      # Alternative: Cloudflare credentials
-      # CLOUDFLARE_EMAIL: your-email@example.com
-      # CLOUDFLARE_API_KEY: your-api-key
-
-      # See https://doc.traefik.io/traefik/https/acme/#dns-challenge-providers
-      # for your DNS provider setup
-      pass_credentials: "true"
+    # Only for the DNS challenge, for example Route53:
+    # environment:
+    #   AWS_ACCESS_KEY_ID: your-access-key
+    #   AWS_SECRET_ACCESS_KEY: your-secret-key
+    #   AWS_REGION: us-east-1
 
     ports:
       # Port 80 (HTTP): redirects to HTTPS
@@ -114,13 +112,17 @@ services:
       - bunny_data:/data
 
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "/app/bunny-api-proxy", "health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
 
     restart: unless-stopped
+
+    # The proxy may take 45 seconds to finish the requests in progress;
+    # without this, Docker kills it after 10 seconds.
+    stop_grace_period: 50s
 
     # Network: only on traefik network (isolated from host)
     networks:
@@ -139,7 +141,7 @@ services:
 
     deploy:
       resources:
-        requests:
+        reservations:
           cpus: '0.1'
           memory: 128M
         limits:
@@ -150,31 +152,45 @@ services:
     labels:
       # Enable service discovery (required)
       - "traefik.enable=true"
-
-      # Service definition (for Docker provider)
       - "traefik.http.services.bunny-api-proxy.loadbalancer.server.port=8080"
 
-      # Router: HTTP to HTTPS redirect
-      # Matches: http://api.example.com/* -> https://api.example.com/*
-      - "traefik.http.routers.bunny-api-proxy-http.rule=Host(`api.example.com`)"  # CHANGE DOMAIN
-      - "traefik.http.routers.bunny-api-proxy-http.entrypoints=web"
-      - "traefik.http.routers.bunny-api-proxy-http.middlewares=redirect-to-https"
-
-      # Router: HTTPS with TLS
-      - "traefik.http.routers.bunny-api-proxy-https.rule=Host(`api.example.com`)"  # CHANGE DOMAIN
-      - "traefik.http.routers.bunny-api-proxy-https.entrypoints=websecure"
-      - "traefik.http.routers.bunny-api-proxy-https.tls=true"
-      - "traefik.http.routers.bunny-api-proxy-https.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.bunny-api-proxy-https.service=bunny-api-proxy"
-
-      # Middleware: redirect HTTP to HTTPS
+      # HTTP: only a redirect to HTTPS
+      - "traefik.http.routers.bunny-http.rule=Host(`${PROXY_HOSTNAME:?set it in .env}`)"
+      - "traefik.http.routers.bunny-http.entrypoints=web"
+      - "traefik.http.routers.bunny-http.middlewares=redirect-to-https"
       - "traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https"
       - "traefik.http.middlewares.redirect-to-https.redirectscheme.permanent=true"
 
-      # Middleware: security headers (optional but recommended)
-      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.X-Content-Type-Options=nosniff"
-      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.X-Frame-Options=DENY"
-      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.X-XSS-Protection=1; mode=block"
+      # HTTPS: three routers; the longest rule that matches wins
+      # 1. The DNS API
+      - "traefik.http.routers.bunny-api.rule=Host(`${PROXY_HOSTNAME}`)"
+      - "traefik.http.routers.bunny-api.entrypoints=websecure"
+      - "traefik.http.routers.bunny-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.bunny-api.middlewares=security-headers,api-limit"
+      # 2. The admin API: only for the allowed addresses
+      - "traefik.http.routers.bunny-admin.rule=Host(`${PROXY_HOSTNAME}`) && PathPrefix(`/admin`)"
+      - "traefik.http.routers.bunny-admin.entrypoints=websecure"
+      - "traefik.http.routers.bunny-admin.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.bunny-admin.middlewares=security-headers,admin-allow,admin-limit"
+      # 3. Health checks: no rate limit
+      - "traefik.http.routers.bunny-health.rule=Host(`${PROXY_HOSTNAME}`) && (Path(`/health`) || Path(`/ready`))"
+      - "traefik.http.routers.bunny-health.entrypoints=websecure"
+      - "traefik.http.routers.bunny-health.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.bunny-health.middlewares=security-headers"
+
+      # Allow list and limits use the address of the connection, not the
+      # X-Forwarded-For header, which a client can fill in as it likes. If
+      # Traefik is itself behind a load balancer, see docs/DEPLOYMENT.md.
+      - "traefik.http.middlewares.admin-allow.ipallowlist.sourcerange=${ADMIN_ALLOWED_IPS:?set it in .env}"
+      # Requests per second and address; burst is how many may come at once
+      - "traefik.http.middlewares.admin-limit.ratelimit.average=10"
+      - "traefik.http.middlewares.admin-limit.ratelimit.burst=20"
+      - "traefik.http.middlewares.api-limit.ratelimit.average=50"
+      - "traefik.http.middlewares.api-limit.ratelimit.burst=100"
+
+      - "traefik.http.middlewares.security-headers.headers.stsseconds=31536000"
+      - "traefik.http.middlewares.security-headers.headers.contenttypenosniff=true"
+      - "traefik.http.middlewares.security-headers.headers.framedeny=true"
 
       - "com.example.description=Bunny API Proxy (behind Traefik)"
 
@@ -198,4 +214,5 @@ volumes:
 # Not exposed to host except for Traefik's ports 80/443
 networks:
   traefik:
+    name: traefik  # as in providers.docker.network above
     driver: bridge

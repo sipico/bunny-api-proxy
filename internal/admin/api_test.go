@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,11 +20,14 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockstore"
 )
 
+// errDatabase is an error of the database that the API does not know.
+var errDatabase = errors.New("database error")
+
 func TestHandleSetLogLevel(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		body       interface{}
+		body       any
 		wantStatus int
 		wantLevel  slog.Level
 		wantBody   string // substring to check in response
@@ -413,7 +417,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name          string
-		body          interface{}
+		body          any
 		mockToken     *storage.Token
 		mockCreateErr error
 		mockPermErr   error
@@ -532,7 +536,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 				Name:    "admin-token",
 				IsAdmin: true,
 			},
-			mockCreateErr: storage.ErrDecryption,
+			mockCreateErr: errDatabase,
 			wantStatus:    http.StatusInternalServerError,
 		},
 		{
@@ -555,7 +559,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 				RecordTypes: []string{"TXT"},
 			},
 			mockToken:   &storage.Token{ID: 2, Name: "scoped-token", IsAdmin: false},
-			mockPermErr: storage.ErrDecryption,
+			mockPermErr: errDatabase,
 			wantStatus:  http.StatusInternalServerError,
 		},
 	}
@@ -662,14 +666,14 @@ func TestHandleGetUnifiedToken(t *testing.T) {
 		{
 			name:       "storage error",
 			tokenID:    "1",
-			mockErr:    storage.ErrDecryption,
+			mockErr:    errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:        "permission load error",
 			tokenID:     "2",
 			mockToken:   &storage.Token{ID: 2, Name: "scoped", IsAdmin: false, CreatedAt: time.Now()},
-			mockPermErr: storage.ErrDecryption,
+			mockPermErr: errDatabase,
 			wantStatus:  http.StatusInternalServerError,
 		},
 	}
@@ -763,21 +767,21 @@ func TestHandleDeleteUnifiedToken(t *testing.T) {
 		{
 			name:       "storage error on get",
 			tokenID:    "1",
-			mockGetErr: storage.ErrDecryption,
+			mockGetErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "storage error on delete",
 			tokenID:    "1",
 			mockToken:  &storage.Token{ID: 1, Name: "scoped", IsAdmin: false},
-			mockDelErr: storage.ErrDecryption,
+			mockDelErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "count error",
 			tokenID:    "1",
 			mockToken:  &storage.Token{ID: 1, Name: "admin", IsAdmin: true},
-			countErr:   storage.ErrDecryption,
+			countErr:   errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -827,7 +831,7 @@ func TestHandleAddTokenPermission(t *testing.T) {
 	tests := []struct {
 		name       string
 		tokenID    string
-		body       interface{}
+		body       any
 		mockToken  *storage.Token
 		mockGetErr error
 		mockAddErr error
@@ -939,7 +943,7 @@ func TestHandleAddTokenPermission(t *testing.T) {
 				AllowedActions: []string{"list_records"},
 				RecordTypes:    []string{"TXT"},
 			},
-			mockAddErr: storage.ErrDecryption,
+			mockAddErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -994,6 +998,31 @@ func TestHandleAddTokenPermission(t *testing.T) {
 	}
 }
 
+// TestHandleAddTokenPermission_ListError: without the token's permissions, the
+// handler cannot tell whether the new one is the second for its zone.
+func TestHandleAddTokenPermission_ListError(t *testing.T) {
+	t.Parallel()
+	mock := newMockUnifiedStorage()
+	mock.GetTokenByIDFunc = func(context.Context, int64) (*storage.Token, error) { return &storage.Token{ID: 2}, nil }
+	mock.GetPermissionsForTokenFunc = func(context.Context, int64) ([]*storage.Permission, error) {
+		return nil, errors.New("disk error")
+	}
+	mock.AddPermissionForTokenFunc = func(context.Context, int64, *storage.Permission) (*storage.Permission, error) {
+		t.Error("the permission was stored")
+		return nil, errors.New("not expected")
+	}
+	h := NewHandler(mock, new(slog.LevelVar), slog.New(slog.DiscardHandler))
+	req := httptest.NewRequest("POST", "/api/tokens/2/permissions",
+		strings.NewReader(`{"zone_id":1,"allowed_actions":["add_record"],"record_types":["TXT"]}`))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", "2")
+	w := httptest.NewRecorder()
+	h.HandleAddTokenPermission(w, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "disk error") {
+		t.Errorf("%d %s, want 500 without the cause", w.Code, w.Body.String())
+	}
+}
+
 func TestHandleDeleteTokenPermission(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1044,7 +1073,7 @@ func TestHandleDeleteTokenPermission(t *testing.T) {
 			tokenID:    "2",
 			permID:     "1",
 			mockToken:  &storage.Token{ID: 2, Name: "scoped", IsAdmin: false},
-			mockDelErr: storage.ErrDecryption,
+			mockDelErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}

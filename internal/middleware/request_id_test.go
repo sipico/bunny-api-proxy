@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 func TestRequestID_GeneratesUUID(t *testing.T) {
@@ -44,6 +44,21 @@ func TestRequestID_GeneratesUUID(t *testing.T) {
 	_, err := uuid.Parse(responseID)
 	if err != nil {
 		t.Errorf("Response X-Request-ID is not a valid UUID: %s", responseID)
+	}
+}
+
+// Users see and search for these IDs, so their format must not change: a
+// version 4 UUID in lower case with dashes. uuid.Parse accepts other forms too.
+func TestRequestID_GeneratedFormat(t *testing.T) {
+	t.Parallel()
+	uuidV4 := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	handler := RequestID(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	for range 100 {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/test", nil))
+		if id := rec.Header().Get("X-Request-ID"); !uuidV4.MatchString(id) {
+			t.Fatalf("request ID %q, want a version 4 UUID in lower case with dashes", id)
+		}
 	}
 }
 
@@ -86,7 +101,7 @@ func TestRequestID_UniquePerRequest(t *testing.T) {
 	}))
 
 	// Make multiple requests
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		req := httptest.NewRequest("GET", "/test", nil)
 		rec := httptest.NewRecorder()
 		middleware.ServeHTTP(rec, req)
@@ -152,7 +167,7 @@ func TestRequestID_RejectsOversizedID(t *testing.T) {
 	t.Parallel()
 	// Test that oversized X-Request-ID (>128 chars) is rejected and UUID generated
 	oversizedID := string(make([]byte, 1000))
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		oversizedID += "a"
 	}
 

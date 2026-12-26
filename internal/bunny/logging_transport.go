@@ -2,12 +2,10 @@ package bunny
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -81,16 +79,34 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, err
 	}
 
+	// The target of a redirect is not used, and may hold anything: keep it out
+	// of the log below and out of http.Client's errors. The body often repeats
+	// it, and is not read at any log level.
+	unusable := isUnusable(resp.StatusCode)
+	if unusable {
+		resp.Header.Del("Location")
+	}
+
 	// Only buffer response body if DEBUG logging is enabled
-	var respBodyBytes []byte
-	if isDebug {
-		var err error
-		respBodyBytes, err = io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, err
+	respBody := "(not read: unexpected status)"
+	if isDebug && !unusable {
+		read, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
+		respBody = string(read)
+		var rest io.Reader = resp.Body
+		if readErr != nil {
+			respBody += fmt.Sprintf(" (broke off: %v)", readErr)
+			rest = failedReader{readErr}
 		}
-		// Restore body for caller
-		resp.Body = io.NopCloser(bytes.NewReader(respBodyBytes))
+		if len(read) > MaxResponseSize {
+			respBody = fmt.Sprintf("(not logged: larger than %d bytes)", MaxResponseSize)
+		}
+		// The caller gets the body as bunny.net sent it, also one that is too
+		// large or breaks off: what to do with it must not depend on the log
+		// level.
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(read), rest), resp.Body}
 	}
 
 	// INFO: Log operational summary
@@ -111,12 +127,17 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			"status_code", resp.StatusCode,
 			"status", resp.Status,
 			"headers", resp.Header,
-			"body", string(respBodyBytes),
+			"body", respBody,
 		)
 	}
 
 	return resp, nil
 }
+
+// failedReader gives the error with which reading a body ended.
+type failedReader struct{ err error }
+
+func (r failedReader) Read([]byte) (int, error) { return 0, r.err }
 
 // transport returns the underlying transport or DefaultTransport if nil
 func (t *LoggingTransport) transport() http.RoundTripper {
@@ -136,8 +157,14 @@ func redactSensitiveData(key string) string {
 }
 
 // RetryTransport wraps an http.RoundTripper and retries GET, HEAD, OPTIONS and
-// DELETE on timeout errors and 5xx responses, with exponential backoff (1s, 2s,
-// 4s) and at most 3 retries (4 attempts).
+// DELETE on 5xx responses, with exponential backoff (1s, 2s, 4s) and at most 3
+// retries (4 attempts). When the request's deadline leaves no time for the
+// next wait, the 5xx response is returned instead.
+//
+// A 429 is not retried: that would hold the request and add load.
+//
+// Errors without a response, timeouts included, are not retried: one deadline
+// covers all attempts together, so after a timeout no time is left.
 //
 // Writes (POST, PUT, PATCH) are never retried: neither a 5xx nor a timeout
 // shows that bunny.net did not apply them. Measured against the real API:
@@ -151,91 +178,69 @@ type RetryTransport struct {
 
 // RoundTrip implements http.RoundTripper interface with retry logic.
 func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	const maxRetries = 3
+	const maxAttempts = 4
+	ctx := req.Context()
 	backoff := 1 * time.Second
 
-	var resp *http.Response
-	var err error
-
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		// Execute request
-		resp, err = t.Transport.RoundTrip(req)
-
-		// Determine if we should retry
-		shouldRetry := false
-		var retryReason string
-
+	for attempt := 1; ; attempt++ {
+		resp, err := t.Transport.RoundTrip(req)
 		if err != nil {
-			// Timeouts: only for methods that are safe to repeat; a timed-out
-			// write may have been applied.
-			if isTimeoutError(err) && isRetryableMethod(req.Method) {
-				shouldRetry = true
-				retryReason = fmt.Sprintf("timeout error: %v", err)
-			}
-		} else if resp != nil {
-			// 5xx errors: only for methods that are safe to repeat
-			if is5xxError(resp.StatusCode) && isRetryableMethod(req.Method) {
-				shouldRetry = true
-				retryReason = fmt.Sprintf("server error: %d %s", resp.StatusCode, resp.Status)
-				// Close the response body before retrying
-				if resp.Body != nil {
-					//nolint:errcheck
-					resp.Body.Close()
-				}
-			}
-		}
-
-		// If we shouldn't retry or we've exhausted retries, return
-		if !shouldRetry || attempt == maxRetries {
-			if attempt > 0 && err != nil {
+			if attempt > 1 {
 				t.Logger.Error("HTTP request failed after retries",
 					"method", req.Method,
 					"url", req.URL.String(),
-					"attempts", attempt+1,
+					"attempts", attempt,
 					"error", err,
 				)
-			} else if attempt > 0 && resp != nil && is5xxError(resp.StatusCode) {
-				t.Logger.Error("HTTP request failed after retries",
-					"method", req.Method,
-					"url", req.URL.String(),
-					"attempts", attempt+1,
-					"status", resp.StatusCode,
-				)
 			}
-			return resp, err
+			return nil, err
+		}
+		if !is5xxError(resp.StatusCode) || !isRetryableMethod(req.Method) {
+			return resp, nil
 		}
 
-		// Log retry attempt
+		deadline, hasDeadline := ctx.Deadline()
+		if attempt == maxAttempts || (hasDeadline && time.Until(deadline) <= backoff) {
+			// The caller reads and closes the body of this last response.
+			t.Logger.Error("HTTP request failed, no more retries",
+				"method", req.Method,
+				"url", req.URL.String(),
+				"attempts", attempt,
+				"status", resp.StatusCode,
+			)
+			return resp, nil
+		}
+
+		// Another attempt follows: this response is not used.
+		//nolint:errcheck
+		resp.Body.Close()
+
 		t.Logger.Warn("HTTP request failed, retrying",
 			"method", req.Method,
 			"url", req.URL.String(),
-			"attempt", attempt+1,
-			"reason", retryReason,
+			"attempt", attempt,
+			"reason", fmt.Sprintf("server error: %d %s", resp.StatusCode, resp.Status),
 			"backoff_ms", backoff.Milliseconds(),
 		)
 
 		// Wait with exponential backoff, respecting context cancellation
 		select {
 		case <-time.After(backoff):
-			// Backoff completed, continue to retry
-		case <-req.Context().Done():
-			// Context cancelled during backoff
+		case <-ctx.Done():
 			t.Logger.Warn("HTTP request cancelled during retry backoff",
 				"method", req.Method,
 				"url", req.URL.String(),
 			)
-			return resp, req.Context().Err()
+			return nil, ctx.Err()
 		}
 
 		// Exponential backoff: 1s, 2s, 4s
 		backoff *= 2
 	}
-
-	return resp, err
 }
 
 // isRetryableMethod reports whether a request may be sent again after a
-// timeout or 5xx. GET, HEAD and OPTIONS only read; DELETE of the same ID has
+// 5xx. GET, HEAD and OPTIONS only read; DELETE of the same ID has
 // the same end result (a repeat may answer 404). PUT is not included,
 // although HTTP defines it as idempotent: bunny.net uses PUT to add records,
 // and every PUT creates a new one. POST and PATCH are not idempotent.
@@ -251,27 +256,4 @@ func isRetryableMethod(method string) bool {
 // is5xxError returns true if the status code is a server error (5xx).
 func is5xxError(statusCode int) bool {
 	return statusCode >= 500 && statusCode < 600
-}
-
-// isTimeoutError checks if an error is a timeout error (context deadline or network timeout).
-func isTimeoutError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	// Check for context deadline exceeded
-	if err == context.DeadlineExceeded {
-		return true
-	}
-
-	// Check for net.Error with Timeout() method
-	if os.IsTimeout(err) {
-		return true
-	}
-
-	// Check string representation for timeout patterns
-	errStr := err.Error()
-	return strings.Contains(errStr, "Client.Timeout exceeded") ||
-		strings.Contains(errStr, "context deadline exceeded") ||
-		strings.Contains(errStr, "i/o timeout")
 }

@@ -10,34 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
-
-const bodyLimit = 1 << 20 // MaxBodySize in both routers
-
-// captureStdout sends os.Stdout to a file until the test ends and returns a
-// function that reads it. The proxy's logger takes os.Stdout when it is made,
-// so call this before newMatrixEnv.
-func captureStdout(t *testing.T) func() string {
-	t.Helper()
-	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-	if err != nil {
-		t.Fatalf("log file: %v", err)
-	}
-	previous := os.Stdout
-	os.Stdout = f
-	t.Cleanup(func() { os.Stdout = previous; _ = f.Close() })
-	return func() string {
-		b, err := os.ReadFile(f.Name())
-		if err != nil {
-			t.Fatalf("read log: %v", err)
-		}
-		return string(b)
-	}
-}
 
 func (e *matrixEnv) setLogLevel(t *testing.T, level string) {
 	t.Helper()
@@ -222,8 +197,8 @@ func TestDebugLogging_SameAnswerForOversizedBody(t *testing.T) {
 			e.setLogLevel(t, level)
 			status, body := e.do(tc.role, tc.method, tc.path, tc.body)
 			answers[level] = fmt.Sprintf("%d %s", status, body)
-			if status < 400 {
-				t.Errorf("%s %s at %s: %d, want the body refused", tc.method, tc.path, level, status)
+			if status != http.StatusRequestEntityTooLarge {
+				t.Errorf("%s %s at %s: %d, want 413", tc.method, tc.path, level, status)
 			}
 		}
 		if answers["info"] != answers["debug"] {

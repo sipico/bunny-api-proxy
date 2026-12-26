@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,9 +77,6 @@ func TestNewValidator_Errors(t *testing.T) {
 	t.Parallel()
 	if _, err := NewValidator([]byte("not json")); err == nil {
 		t.Error("expected a parse error")
-	}
-	if _, err := LoadValidator("/no/such/spec.json"); err == nil {
-		t.Error("expected a read error")
 	}
 }
 
@@ -343,13 +341,17 @@ func TestProber_RunAgainstMock(t *testing.T) {
 		}
 		steps[ex.Step] = ex
 	}
-	for _, want := range []string{"create zone", "add record type 15", "update TXT record", "delete record again", "delete zone", "delete stale probe zone"} {
+	for _, want := range []string{"create zone", "add record type 15", "update TXT record", "delete record again", "delete zone", "delete stale probe zone",
+		"update with many fields before only Type and Value", "update with only Type and Value", "list records after the update with no fields", "add record with only Type, Name and Value"} {
 		if steps[want] == nil {
 			t.Errorf("step %q did not run", want)
 		}
 	}
 	if s := steps["list zones with invalid key"]; s == nil || s.Status != http.StatusUnauthorized {
 		t.Errorf("invalid key step: %+v", s)
+	}
+	if s := steps["get record scan result before a scan"]; s == nil || s.Status != http.StatusNotFound {
+		t.Errorf("scan result before a scan: %+v", s)
 	}
 	if s := steps["delete zone"]; s == nil || s.Status != http.StatusNoContent {
 		t.Errorf("zone not deleted: %+v", s)
@@ -508,9 +510,7 @@ func TestProber_PullZoneCleanup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := &fakeBunny{pullZones: map[int64]string{}, keepPZ: tc.keep, paged: tc.paged}
-			for id, host := range tc.stale {
-				f.pullZones[id] = host
-			}
+			maps.Copy(f.pullZones, tc.stale)
 			srv := httptest.NewServer(f)
 			defer srv.Close()
 			p := New(Config{BaseURL: srv.URL, APIKey: "k", RunID: "t5"})
@@ -558,6 +558,25 @@ func TestAcceleratedPullZone(t *testing.T) {
 	} {
 		if got := acceleratedPullZone(&Exchange{rawBody: []byte(body)}); got != want {
 			t.Errorf("acceleratedPullZone(%s) = %d, want %d", body, got, want)
+		}
+	}
+}
+
+// TestProber_NoRedirects: a redirect is recorded as it is; the key does not
+// go to another server.
+func TestProber_NoRedirects(t *testing.T) {
+	received := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	for _, client := range []*http.Client{nil, {}} {
+		p := New(Config{BaseURL: srv.URL, APIKey: "k", RunID: "t6", Client: client})
+		ex := p.do(context.Background(), "list zones", http.MethodGet, "/dnszone", nil, nil, "")
+		if ex.Status != http.StatusTemporaryRedirect || received != 0 {
+			t.Errorf("status %d, the other server received %d requests", ex.Status, received)
 		}
 	}
 }

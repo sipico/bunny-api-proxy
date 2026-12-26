@@ -192,7 +192,7 @@ func TestFormatBinaryData(t *testing.T) {
 
 // jsonEqual compares two JSON byte slices for semantic equality
 func jsonEqual(a, b []byte) bool {
-	var aVal, bVal interface{}
+	var aVal, bVal any
 
 	// Handle empty slices
 	if len(a) == 0 && len(b) == 0 {
@@ -326,13 +326,13 @@ func TestMaskJSONBodyComplexNesting(t *testing.T) {
 	result := MaskJSONBody(body, allowlist)
 
 	// Unmarshal to verify structure
-	var resultMap map[string]interface{}
+	var resultMap map[string]any
 	if err := json.Unmarshal(result, &resultMap); err != nil {
 		t.Fatalf("Failed to unmarshal result: %v", err)
 	}
 
 	// Check that allowed fields are present and non-redacted
-	user := resultMap["user"].(map[string]interface{})
+	user := resultMap["user"].(map[string]any)
 	if user["name"] != "Alice" {
 		t.Errorf("Expected name to be 'Alice', got %v", user["name"])
 	}
@@ -341,7 +341,7 @@ func TestMaskJSONBodyComplexNesting(t *testing.T) {
 	}
 
 	// Check that credentials object is recursively processed (not completely redacted)
-	creds := user["credentials"].(map[string]interface{})
+	creds := user["credentials"].(map[string]any)
 	if creds["token"] != "[REDACTED]" {
 		t.Errorf("Expected token to be redacted, got %v", creds["token"])
 	}
@@ -350,7 +350,7 @@ func TestMaskJSONBodyComplexNesting(t *testing.T) {
 	}
 
 	// Check metadata
-	metadata := resultMap["metadata"].(map[string]interface{})
+	metadata := resultMap["metadata"].(map[string]any)
 	if metadata["created"] != "2024-01-01" {
 		t.Errorf("Expected created to be preserved, got %v", metadata["created"])
 	}
@@ -361,7 +361,7 @@ func TestMaskJSONBodyEmptyAllowlist(t *testing.T) {
 	body := []byte(`{"id":1,"name":"test","secret":"value"}`)
 	result := MaskJSONBody(body, []string{})
 
-	var resultMap map[string]interface{}
+	var resultMap map[string]any
 	if err := json.Unmarshal(result, &resultMap); err != nil {
 		t.Fatalf("Failed to unmarshal result: %v", err)
 	}

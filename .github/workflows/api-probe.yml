@@ -34,6 +34,11 @@ on:
                           # scoped API keys went unnoticed for weeks in November 2026)
   workflow_dispatch:
 
+# A second job compares what the real API allows each scoped test key with what
+# mockbunny allows it (cmd/scopedkeys check). It makes two temporary zones
+# (*-bapkeys.xyz) and five keys for one of them, and deletes them again.
+# bunny.net sends an e-mail for each of those five keys.
+
 permissions:
   contents: read
 
@@ -49,6 +54,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -82,3 +89,50 @@ jobs:
           path: probe-out/
           retention-days: 90
           if-no-files-found: warn
+
+  scoped-keys:
+    name: Compare scoped keys with mockbunny
+    # Only main: the file of another branch says nothing about the keys in use.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Build
+        run: go build -o "$RUNNER_TEMP/scopedkeys" ./cmd/scopedkeys
+
+      - name: Check scoped keys
+        timeout-minutes: 25
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        # exec: a cancelled step then stops the program itself. With "go run" it
+        # would go on while the last step already cleans up.
+        run: |
+          if [ ! -f .github/scoped-test-keys.json ]; then
+            echo "::warning::There are no scoped test keys yet: run the workflow 'Create scoped test keys' and commit its file."
+            exit 0
+          fi
+          exec "$RUNNER_TEMP/scopedkeys" check -report "$RUNNER_TEMP/scoped.md"
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/scoped.md" ]; then cat "$RUNNER_TEMP/scoped.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # The check cleans up itself, except when it is cancelled.
+      - name: Delete temporary zones and keys
+        if: always()
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        run: |
+          sleep 5  # a request that was on its way when the run was cancelled
+          "$RUNNER_TEMP/scopedkeys" clean

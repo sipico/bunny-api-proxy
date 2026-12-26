@@ -2,7 +2,6 @@ package admin
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ func TestNewHandler(t *testing.T) {
 	t.Parallel()
 	t.Run("with all parameters", func(t *testing.T) {
 		logLevel := new(slog.LevelVar)
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger := slog.New(slog.DiscardHandler)
 
 		h := NewHandler(&mockStorageForAdminTest{}, logLevel, logger)
 
@@ -50,7 +49,7 @@ func TestNewHandler(t *testing.T) {
 	})
 
 	t.Run("with nil logLevel creates default", func(t *testing.T) {
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger := slog.New(slog.DiscardHandler)
 		h := NewHandler(&mockStorageForAdminTest{}, nil, logger)
 
 		if h == nil {
@@ -108,10 +107,6 @@ func (m *mockStorageForAdminTest) AddPermissionForToken(ctx context.Context, tok
 	perm.ID = 1
 	perm.TokenID = tokenID
 	return perm, nil
-}
-
-func (m *mockStorageForAdminTest) RemovePermission(ctx context.Context, permID int64) error {
-	return nil
 }
 
 func (m *mockStorageForAdminTest) RemovePermissionForToken(ctx context.Context, tokenID, permID int64) error {

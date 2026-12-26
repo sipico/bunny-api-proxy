@@ -28,7 +28,7 @@ func TestE2E_ScopeEnforcement(t *testing.T) {
 	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
 
 	addRecord := func(typ int, name, value string) int64 {
-		body, _ := json.Marshal(map[string]interface{}{"Type": typ, "Name": name, "Value": value, "Ttl": 300})
+		body, _ := json.Marshal(map[string]any{"Type": typ, "Name": name, "Value": value, "Ttl": 300})
 		resp := proxyRequest(t, "PUT", records, env.AdminToken, body)
 		defer resp.Body.Close()
 		require.Equal(t, http.StatusCreated, resp.StatusCode)
@@ -88,16 +88,16 @@ func TestE2E_ScopeEnforcement(t *testing.T) {
 	})
 
 	t.Run("TXT-only token cannot rewrite the A record", func(t *testing.T) {
-		body, _ := json.Marshal(map[string]interface{}{"Type": 3, "Name": "scope-www", "Value": "taken-over", "Ttl": 300})
+		body, _ := json.Marshal(map[string]any{"Type": 3, "Name": "scope-www", "Value": "taken-over", "Ttl": 300})
 		resp := proxyRequest(t, "POST", fmt.Sprintf("%s/%d", records, aID), txtOnly, body)
 		resp.Body.Close()
-		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "a record the token may not use looks like a missing one")
 	})
 
 	t.Run("TXT-only token cannot delete the A record", func(t *testing.T) {
 		resp := proxyRequest(t, "DELETE", fmt.Sprintf("%s/%d", records, aID), txtOnly, nil)
 		resp.Body.Close()
-		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "a record the token may not use looks like a missing one")
 	})
 
 	t.Run("the A record is unchanged and the TXT token still manages TXT", func(t *testing.T) {

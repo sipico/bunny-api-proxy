@@ -59,11 +59,11 @@ func TestRecordFields(t *testing.T) {
 		MonitorType:           2, // Http
 		GeolocationLatitude:   0.0,
 		GeolocationLongitude:  0.0,
-		EnviromentalVariables: []interface{}{},
+		EnviromentalVariables: []RecordVariable{},
 		LatencyZone:           nil,
 		SmartRoutingType:      1, // Latency
 		Disabled:              false,
-		Comment:               "test record",
+		Comment:               new("test record"),
 		AutoSslIssuance:       true,
 		AccelerationStatus:    0,
 	}
@@ -391,11 +391,11 @@ func TestRecordJSONFieldOrder(t *testing.T) {
 		MonitorType:           2,
 		GeolocationLatitude:   0.0,
 		GeolocationLongitude:  0.0,
-		EnviromentalVariables: []interface{}{},
+		EnviromentalVariables: []RecordVariable{},
 		LatencyZone:           nil,
 		SmartRoutingType:      1,
 		Disabled:              false,
-		Comment:               "test record",
+		Comment:               new("test record"),
 		AutoSslIssuance:       true,
 		AccelerationStatus:    0,
 	}

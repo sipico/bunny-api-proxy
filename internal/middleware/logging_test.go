@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -106,7 +107,7 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 	}
 
 	// Should contain last 4 chars
-	if !strings.Contains(logOutput, "2345") {
+	if !strings.Contains(logOutput, "****2345") {
 		t.Error("Should show last 4 chars of token")
 	}
 
@@ -199,13 +200,12 @@ func TestHTTPLogging_RecordsDuration(t *testing.T) {
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
 
-	middleware.ServeHTTP(rec, req)
+	synctest.Test(t, func(*testing.T) { middleware.ServeHTTP(rec, req) })
 
 	logOutput := buf.String()
 
-	// Should contain duration_ms field
-	if !strings.Contains(logOutput, "duration_ms") {
-		t.Error("Log should contain duration_ms")
+	if !strings.Contains(logOutput, `"duration_ms":10}`) {
+		t.Errorf("Log should contain a duration_ms of 10: %s", logOutput)
 	}
 }
 
@@ -231,7 +231,7 @@ func TestHTTPLogging_CapturesStatusCode(t *testing.T) {
 	logOutput := buf.String()
 
 	// Should contain status code
-	if !strings.Contains(logOutput, "201") && !strings.Contains(logOutput, `"status_code":201`) {
+	if !strings.Contains(logOutput, `"status_code":201`) {
 		t.Error("Log should contain status code 201")
 	}
 }
@@ -596,8 +596,7 @@ func TestHTTPLogging_ReadError(t *testing.T) {
 			w := httptest.NewRecorder()
 			MaxBodySize(limit)(HTTPLogging(logger, []string{"id"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, err := io.ReadAll(r.Body)
-				var tooLarge *http.MaxBytesError
-				if !errors.As(err, &tooLarge) {
+				if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
 					t.Errorf("limit %d at %v: error %v, want *http.MaxBytesError", limit, level, err)
 				}
 				_, _ = fmt.Fprintf(w, "%d bytes, then %v", len(b), err)

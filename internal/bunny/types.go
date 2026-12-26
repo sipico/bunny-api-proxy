@@ -2,6 +2,7 @@
 package bunny
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -39,28 +40,105 @@ func (bt *BunnyTime) UnmarshalJSON(b []byte) error {
 	return fmt.Errorf("invalid timestamp format: %s", s)
 }
 
-// Record represents a DNS record within a zone.
+// Record is a DNS record in a zone (DnsRecordModel in bunny.net's spec). The
+// pointers are the fields that can be null.
+//
+// Keep the fields in the order of bunny.net's answers. acme.sh (dns_bunny_rm)
+// finds its record with a text pattern that needs Id, Type, Value and Name in
+// this order; otherwise it silently leaves the record in the zone.
 type Record struct {
-	ID                    int64   `json:"Id"`
-	Type                  int     `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
-	Name                  string  `json:"Name"`
-	Value                 string  `json:"Value"`
-	TTL                   int32   `json:"Ttl"`
-	Priority              int32   `json:"Priority"`
-	Weight                int32   `json:"Weight"`
-	Port                  int32   `json:"Port"`
-	Flags                 int     `json:"Flags"`
-	Tag                   string  `json:"Tag"`
-	Accelerated           bool    `json:"Accelerated"`
-	AcceleratedPullZoneID int64   `json:"AcceleratedPullZoneId"`
-	MonitorStatus         int     `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
-	MonitorType           int     `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
-	GeolocationLatitude   float64 `json:"GeolocationLatitude"`
-	GeolocationLongitude  float64 `json:"GeolocationLongitude"`
-	LatencyZone           string  `json:"LatencyZone"`
-	SmartRoutingType      int     `json:"SmartRoutingType"` // 0 = None, 1 = Latency, 2 = Geolocation
-	Disabled              bool    `json:"Disabled"`
-	Comment               string  `json:"Comment"`
+	ID                    int64              `json:"Id"`
+	Type                  int                `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
+	TTL                   int32              `json:"Ttl"`
+	Value                 *string            `json:"Value"`
+	Name                  *string            `json:"Name"`
+	Weight                int32              `json:"Weight"`
+	Priority              int32              `json:"Priority"`
+	Port                  int32              `json:"Port"`
+	Flags                 int                `json:"Flags"`
+	Tag                   *string            `json:"Tag"`
+	Accelerated           bool               `json:"Accelerated"`
+	AcceleratedPullZoneID int64              `json:"AcceleratedPullZoneId"`
+	LinkName              *string            `json:"LinkName"`
+	IPGeoLocationInfo     *IPGeoLocation     `json:"IPGeoLocationInfo"`
+	GeolocationInfo       *RecordGeolocation `json:"GeolocationInfo"`
+	MonitorStatus         int                `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
+	MonitorType           int                `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
+	GeolocationLatitude   float64            `json:"GeolocationLatitude"`
+	GeolocationLongitude  float64            `json:"GeolocationLongitude"`
+	EnviromentalVariables []RecordVariable   `json:"EnviromentalVariables"` // bunny.net's spelling
+	LatencyZone           *string            `json:"LatencyZone"`
+	SmartRoutingType      int                `json:"SmartRoutingType"` // 0 = None, 1 = Latency, 2 = Geolocation
+	Disabled              bool               `json:"Disabled"`
+	Comment               *string            `json:"Comment"`
+	AutoSslIssuance       bool               `json:"AutoSslIssuance"`
+	AccelerationStatus    int                `json:"AccelerationStatus"` // 0 = None, 1 = Pending, 2 = Processing, 3 = Completed, 4 = Failed
+}
+
+// RecordVariable is a setting for the edge script of a Script record
+// (DnsRecordEnviromentalVariableModel in bunny.net's spec).
+type RecordVariable struct {
+	Name  *string `json:"Name"`
+	Value *string `json:"Value"`
+}
+
+// IPGeoLocation is what bunny.net knows about the address in a record
+// (GeoDnsLocationModel in its spec).
+type IPGeoLocation struct {
+	CountryCode      *string `json:"CountryCode"`
+	Country          *string `json:"Country"`
+	ASN              int64   `json:"ASN"`
+	OrganizationName *string `json:"OrganizationName"`
+	City             *string `json:"City"`
+}
+
+// RecordGeolocation is the place for which a record is the answer
+// (DnsRecordGeoLocationInfo in bunny.net's spec).
+type RecordGeolocation struct {
+	Country   *string `json:"Country"`
+	City      *string `json:"City"`
+	Latitude  float64 `json:"Latitude"`
+	Longitude float64 `json:"Longitude"`
+}
+
+// AddRecordRequest is the body for adding or updating a record
+// (AddDnsRecordModel and UpdateDnsRecordModel in bunny.net's spec). A field
+// that is nil is not sent, so bunny.net can tell it from 0 or "".
+type AddRecordRequest struct {
+	Type                  *int              `json:"Type,omitempty"` // as in Record
+	TTL                   *int32            `json:"Ttl,omitempty"`
+	Value                 *string           `json:"Value,omitempty"`
+	Name                  *string           `json:"Name,omitempty"`
+	Weight                *int32            `json:"Weight,omitempty"`
+	Priority              *int32            `json:"Priority,omitempty"`
+	Flags                 *int              `json:"Flags,omitempty"`
+	Tag                   *string           `json:"Tag,omitempty"`
+	Port                  *int32            `json:"Port,omitempty"`
+	PullZoneID            *int64            `json:"PullZoneId,omitempty"`
+	ScriptID              *int64            `json:"ScriptId,omitempty"`
+	Accelerated           *bool             `json:"Accelerated,omitempty"`
+	MonitorType           *int              `json:"MonitorType,omitempty"`
+	GeolocationLatitude   *float64          `json:"GeolocationLatitude,omitempty"`
+	GeolocationLongitude  *float64          `json:"GeolocationLongitude,omitempty"`
+	LatencyZone           *string           `json:"LatencyZone,omitempty"`
+	SmartRoutingType      *int              `json:"SmartRoutingType,omitempty"`
+	Disabled              *bool             `json:"Disabled,omitempty"`
+	EnviromentalVariables *[]RecordVariable `json:"EnviromentalVariables,omitempty"` // a pointer, so that [] is sent
+	Comment               *string           `json:"Comment,omitempty"`
+	AutoSslIssuance       *bool             `json:"AutoSslIssuance,omitempty"`
+}
+
+// ParseRecordRequest reads the body of a request to add or update a record.
+// The permission check and the handler both use it, so that the fields that
+// were checked are the fields that are sent to bunny.net. Names match in any
+// capitals, the last of two equal names counts, null counts as left out, and
+// fields that are not in the spec are ignored.
+func ParseRecordRequest(body []byte) (*AddRecordRequest, error) {
+	var req AddRecordRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	return &req, nil
 }
 
 // Zone represents a DNS zone.
@@ -75,7 +153,7 @@ type Zone struct {
 	Nameserver1              string    `json:"Nameserver1"`
 	Nameserver2              string    `json:"Nameserver2"`
 	SoaEmail                 string    `json:"SoaEmail"`
-	NameserversNextCheck     BunnyTime `json:"NameserversNextCheck,omitempty"`
+	NameserversNextCheck     BunnyTime `json:"NameserversNextCheck"`
 	LoggingEnabled           bool      `json:"LoggingEnabled"`
 	LoggingIPAnonymization   bool      `json:"LoggingIPAnonymizationEnabled"`
 	LogAnonymizationType     int       `json:"LogAnonymizationType"` // 0 = OneDigit, 1 = Drop
@@ -138,34 +216,39 @@ type CheckAvailabilityRequest struct {
 	Name string `json:"Name"`
 }
 
+// ExportRecordsResponse is an exported zone file. ContentDisposition is
+// bunny.net's header with the file name, unchecked.
+type ExportRecordsResponse struct {
+	ZoneFile           []byte
+	ContentDisposition string
+}
+
 // CheckAvailabilityResponse represents the response from the check availability endpoint.
 type CheckAvailabilityResponse struct {
 	Available bool `json:"Available"`
 }
 
-// ImportRecordsResponse represents the response from the import DNS records endpoint.
-// Field names match the real bunny.net API: TotalRecordsParsed, Created, Failed, Skipped.
+// ImportRecordsResponse represents the response from the import DNS records endpoint
+// (DnsZoneImportResultModel in bunny.net's spec; the real API answers the same names).
 type ImportRecordsResponse struct {
-	TotalRecordsParsed int `json:"TotalRecordsParsed"`
-	Created            int `json:"Created"`
-	Failed             int `json:"Failed"`
-	Skipped            int `json:"Skipped"`
+	RecordsSuccessful int `json:"RecordsSuccessful"`
+	RecordsFailed     int `json:"RecordsFailed"`
+	RecordsSkipped    int `json:"RecordsSkipped"`
 }
 
-// DNSSECResponse represents the DNSSEC enable/disable response from bunny.net API.
-// Field names match the real API response observed in the explore workflow:
-// POST /dnszone/{id}/dnssec returns {Enabled, Algorithm, KeyTag, Flags, ...}
-// DELETE /dnszone/{id}/dnssec returns {Enabled: false, ...}
+// DNSSECResponse is the answer to switching DNSSEC on or off
+// (DnsSecDsRecordModel in bunny.net's spec). After switching it off, the text
+// fields are null.
 type DNSSECResponse struct {
-	Enabled      bool   `json:"Enabled"`
-	DsRecord     string `json:"DsRecord"`
-	Digest       string `json:"Digest"`
-	DigestType   string `json:"DigestType"`
-	Algorithm    int    `json:"Algorithm"`
-	PublicKey    string `json:"PublicKey"`
-	KeyTag       int    `json:"KeyTag"`
-	Flags        int    `json:"Flags"`
-	DsConfigured bool   `json:"DsConfigured"`
+	Enabled      bool    `json:"Enabled"`
+	DsRecord     *string `json:"DsRecord"`
+	Digest       *string `json:"Digest"`
+	DigestType   *string `json:"DigestType"`
+	Algorithm    int     `json:"Algorithm"`
+	PublicKey    *string `json:"PublicKey"`
+	KeyTag       int     `json:"KeyTag"`
+	Flags        int     `json:"Flags"`
+	DsConfigured bool    `json:"DsConfigured"`
 }
 
 // ZoneStatisticsResponse represents DNS query statistics for a zone.
@@ -177,17 +260,47 @@ type ZoneStatisticsResponse struct {
 	QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
 }
 
-// DNSScanResult represents the result of a DNS record scan.
-// Status values: 0=NotStarted, 1=InProgress, 2=Completed, 3=Failed.
-type DNSScanResult struct {
-	Status  int             `json:"Status"`
-	Records []DNSScanRecord `json:"Records"`
+// DNSScanRequest is the body for starting a DNS record scan
+// (TriggerDnsZoneRecordScanRequest in bunny.net's spec). bunny.net takes one
+// of the two fields, not both.
+type DNSScanRequest struct {
+	ZoneID *int64  `json:"ZoneId,omitempty"`
+	Domain *string `json:"Domain,omitempty"`
 }
 
-// DNSScanRecord represents a single record found during a DNS scan.
+// DNSScanTriggerResponse is the answer to starting a DNS record scan
+// (DnsZoneRecordScanTriggerResponse in bunny.net's spec).
+// Status values: 0=Pending, 1=InProgress, 2=Completed, 3=Failed.
+type DNSScanTriggerResponse struct {
+	JobID  string `json:"JobId"`
+	Status int    `json:"Status"`
+}
+
+// DNSScanResult is the latest DNS record scan of a zone
+// (DnsZoneRecordScanJobResponse in bunny.net's spec). Records is null until
+// the scan is finished; Error is for a failed scan. The times stay text, so
+// that clients get them exactly as bunny.net wrote them.
+type DNSScanResult struct {
+	JobID       string          `json:"JobId"`
+	ZoneID      *int64          `json:"ZoneId"`
+	Domain      *string         `json:"Domain"`
+	AccountID   *string         `json:"AccountId"`
+	Status      int             `json:"Status"` // as in DNSScanTriggerResponse
+	CreatedAt   string          `json:"CreatedAt"`
+	CompletedAt *string         `json:"CompletedAt"`
+	Records     []DNSScanRecord `json:"Records"`
+	Error       *string         `json:"Error"`
+}
+
+// DNSScanRecord is a record found by a DNS record scan
+// (DnsZoneDiscoveredRecordModel in bunny.net's spec).
 type DNSScanRecord struct {
-	Type  int    `json:"Type"`
-	Name  string `json:"Name"`
-	Value string `json:"Value"`
-	TTL   int32  `json:"Ttl"`
+	Name      *string `json:"Name"`
+	Type      *int    `json:"Type"`
+	TTL       *int32  `json:"Ttl"`
+	Value     *string `json:"Value"`
+	Priority  *int32  `json:"Priority"`
+	Weight    *int32  `json:"Weight"`
+	Port      *int32  `json:"Port"`
+	IsProxied bool    `json:"IsProxied"`
 }

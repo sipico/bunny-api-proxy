@@ -99,11 +99,12 @@ bunny-api-proxy/
 
 Every push runs:
 1. `gofmt` check - fails if code isn't formatted
-2. `golangci-lint` - strict linting
-3. `go test -race -cover` - tests with race detection and coverage
-4. `govulncheck` - security vulnerability check
-5. Minimum test coverage threshold (85%)
-6. Docker build validation
+2. `go fix` check - fails if it has something to modernise
+3. `golangci-lint` - strict linting
+4. `go test -race -cover` - tests with race detection and coverage
+5. `govulncheck` - security vulnerability check
+6. Minimum test coverage threshold (85%)
+7. Docker build validation
 
 ## Testing Strategy
 
@@ -194,7 +195,7 @@ Every push runs:
 
 ```bash
 docker run -d \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v bunny-api-proxy-data:/data \
   bunny-api-proxy
 ```

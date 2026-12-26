@@ -12,7 +12,7 @@ import (
 // does not reveal type 5 records, which bunny.net now calls "Redirect".
 func TestFilterRecords_SPFGrantHidesRedirect(t *testing.T) {
 	t.Parallel()
-	records := []bunny.Record{{ID: 1, Type: 3, Name: "txt"}, {ID: 2, Type: 5, Name: "redirect"}, {ID: 3, Type: 15, Name: "tlsa"}}
+	records := []bunny.Record{{ID: 1, Type: 3, Name: new("txt")}, {ID: 2, Type: 5, Name: new("redirect")}, {ID: 3, Type: 15, Name: new("tlsa")}}
 	key := func(types ...string) *auth.KeyInfo {
 		return &auth.KeyInfo{Permissions: []*storage.Permission{{ZoneID: 9, RecordTypes: types}}}
 	}

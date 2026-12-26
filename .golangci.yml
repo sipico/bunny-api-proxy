@@ -23,6 +23,12 @@ linters:
     - unparam
     - prealloc
     - nolintlint
+    - bodyclose
+    - errorlint
+    - rowserrcheck
+    - sloglint
+    - sqlclosecheck
+    - usetesting
 
   settings:
     errcheck:
@@ -42,8 +48,6 @@ linters:
     gosec:
       severity: medium
       confidence: medium
-      excludes:
-        - G114 # Ignore http.ListenAndServe timeout warning during development
 
   exclusions:
     rules:

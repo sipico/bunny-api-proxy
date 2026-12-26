@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// SQLiteStorage implements the Storage interface using SQLite.
+// SQLiteStorage keeps tokens and permissions in a SQLite database.
 type SQLiteStorage struct {
 	db *sql.DB
 }

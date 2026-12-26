@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -85,7 +87,7 @@ func TestCreateTokenDuplicate(t *testing.T) {
 	}
 
 	// Check if error is related to constraint (either ErrDuplicate or a wrapped constraint error)
-	if err != ErrDuplicate && !strings.Contains(err.Error(), "UNIQUE constraint") {
+	if !errors.Is(err, ErrDuplicate) && !strings.Contains(err.Error(), "UNIQUE constraint") {
 		t.Errorf("expected constraint error, got %v", err)
 	}
 
@@ -151,7 +153,7 @@ func TestGetTokenByHashNotFound(t *testing.T) {
 
 	// Try to get non-existent token
 	_, err = s.GetTokenByHash(ctx, "non-existent-hash")
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -207,7 +209,7 @@ func TestGetTokenByIDNotFound(t *testing.T) {
 
 	// Try to get non-existent token
 	_, err = s.GetTokenByID(ctx, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -337,7 +339,7 @@ func TestDeleteTokenNotFound(t *testing.T) {
 
 	// Try to delete non-existent token
 	err = s.DeleteToken(ctx, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -518,64 +520,6 @@ func TestAddPermissionInvalidToken(t *testing.T) {
 	// Verify error is related to FK constraint
 	if !strings.Contains(err.Error(), "FOREIGN KEY") && !strings.Contains(err.Error(), "constraint") {
 		t.Errorf("expected FK constraint error, got: %v", err)
-	}
-}
-
-// TestRemovePermission verifies deleting permissions.
-func TestRemovePermission(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-	ctx := context.Background()
-
-	// Create token and permission
-	hash := hashToken("test-key")
-	token, _ := s.CreateToken(ctx, "test-token", false, hash)
-
-	perm := &Permission{
-		ZoneID:         12345,
-		AllowedActions: []string{"list_records"},
-		RecordTypes:    []string{"TXT"},
-	}
-
-	addedPerm, _ := s.AddPermissionForToken(ctx, token.ID, perm)
-
-	// Remove the permission
-	err = s.RemovePermission(ctx, addedPerm.ID)
-	if err != nil {
-		t.Fatalf("failed to remove permission: %v", err)
-	}
-
-	// Verify permission is deleted
-	perms, err := s.GetPermissionsForToken(ctx, token.ID)
-	if err != nil {
-		t.Fatalf("failed to get permissions: %v", err)
-	}
-
-	if len(perms) != 0 {
-		t.Errorf("expected 0 permissions after removal, got %d", len(perms))
-	}
-}
-
-// TestRemovePermissionNotFound verifies ErrNotFound for non-existent permission.
-func TestRemovePermissionNotFound(t *testing.T) {
-	t.Parallel()
-
-	s, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-	ctx := context.Background()
-
-	// Try to remove non-existent permission
-	err = s.RemovePermission(ctx, 999)
-	if err != ErrNotFound {
-		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
 
@@ -1013,6 +957,41 @@ func TestAddPermissionEmptyRecordTypes(t *testing.T) {
 	}
 }
 
+// TestAddPermissionSecondForZone: a token has at most one permission for a zone.
+func TestAddPermissionSecondForZone(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to create storage: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	var ids [2]int64
+	for i := range ids {
+		token, err := s.CreateToken(ctx, "test-token", false, hashToken(fmt.Sprint(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = token.ID
+	}
+	add := func(tokenID, zoneID int64, recordType string) error {
+		_, err := s.AddPermissionForToken(ctx, tokenID, &Permission{ZoneID: zoneID,
+			AllowedActions: []string{"add_record"}, RecordTypes: []string{recordType}})
+		return err
+	}
+	if err := errors.Join(add(ids[0], 1, "TXT"), add(ids[0], 2, "TXT"), add(ids[1], 1, "TXT")); err != nil {
+		t.Fatalf("other zone or other token: %v", err)
+	}
+	if err := add(ids[0], 1, "A"); !errors.Is(err, ErrDuplicate) {
+		t.Errorf("second permission for zone 1: %v, want ErrDuplicate", err)
+	}
+	perms, err := s.GetPermissionsForToken(ctx, ids[0])
+	if err != nil || len(perms) != 2 || perms[0].RecordTypes[0] != "TXT" {
+		t.Errorf("permissions %+v (%v), want the two from before", perms, err)
+	}
+}
+
 // TestAddPermissionWithCancelledContext tests AddPermissionForToken with cancelled context.
 func TestAddPermissionWithCancelledContext(t *testing.T) {
 	t.Parallel()
@@ -1044,8 +1023,8 @@ func TestAddPermissionWithCancelledContext(t *testing.T) {
 	}
 }
 
-// TestRemovePermissionWithCancelledContext tests RemovePermission with cancelled context.
-func TestRemovePermissionWithCancelledContext(t *testing.T) {
+// TestRemovePermissionForTokenWithCancelledContext tests RemovePermissionForToken with cancelled context.
+func TestRemovePermissionForTokenWithCancelledContext(t *testing.T) {
 	t.Parallel()
 
 	s, err := New(":memory:")
@@ -1057,7 +1036,7 @@ func TestRemovePermissionWithCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err = s.RemovePermission(ctx, 999)
+	err = s.RemovePermissionForToken(ctx, 1, 999)
 	if err == nil {
 		t.Errorf("expected error with cancelled context, got nil")
 	}
@@ -1149,7 +1128,7 @@ func TestRemovePermissionForToken(t *testing.T) {
 	// Attempt to delete permission 2 as if it belonged to token 1
 	// This should fail and return ErrNotFound
 	err = s.RemovePermissionForToken(ctx, token1.ID, addedPerm2.ID)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound when deleting permission from wrong token, got: %v", err)
 	}
 
@@ -1199,7 +1178,7 @@ func TestRemovePermissionForTokenNotFound(t *testing.T) {
 
 	// Try to delete non-existent permission
 	err = s.RemovePermissionForToken(ctx, token.ID, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound for non-existent permission, got: %v", err)
 	}
 }

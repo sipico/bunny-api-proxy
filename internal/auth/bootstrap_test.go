@@ -81,7 +81,7 @@ func TestGetState_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, "test-key")
 
 	state, err := bs.GetState(context.Background())
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 
@@ -183,7 +183,7 @@ func TestCanUseMasterKey_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, "test-key")
 
 	can, err := bs.CanUseMasterKey(context.Background())
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 
@@ -284,39 +284,12 @@ func TestValidateMasterKey_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, masterKey)
 
 	valid, err := bs.ValidateMasterKey(context.Background(), masterKey)
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 
 	if valid {
 		t.Error("expected ValidateMasterKey to return false on error")
-	}
-}
-
-func TestBootstrapStateString_Unconfigured(t *testing.T) {
-	t.Parallel()
-	s := StateUnconfigured
-	expected := "UNCONFIGURED"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
-	}
-}
-
-func TestBootstrapStateString_Configured(t *testing.T) {
-	t.Parallel()
-	s := StateConfigured
-	expected := "CONFIGURED"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
-	}
-}
-
-func TestBootstrapStateString_Unknown(t *testing.T) {
-	t.Parallel()
-	s := BootstrapState(999)
-	expected := "UNKNOWN"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
 	}
 }
 
@@ -381,8 +354,8 @@ func TestIsMasterKey_UsesConstantTimeComparison(t *testing.T) {
 
 	// Also verify that it doesn't use insecure comparison operators
 	// Check for == comparison on the hash (excluding comments)
-	lines := strings.Split(funcBody, "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(funcBody, "\n")
+	for line := range lines {
 		// Skip comments
 		if idx := strings.Index(line, "//"); idx >= 0 {
 			line = line[:idx]

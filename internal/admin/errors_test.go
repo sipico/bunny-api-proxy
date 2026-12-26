@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -190,7 +192,7 @@ func TestWriteErrorWithHintOmitsEmptyHint(t *testing.T) {
 
 	// Check that "hint" key is not present in the response when empty
 	body := rec.Body.String()
-	var rawResp map[string]interface{}
+	var rawResp map[string]any
 	if err := json.Unmarshal([]byte(body), &rawResp); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
@@ -228,6 +230,27 @@ func TestErrorCodeConstants(t *testing.T) {
 		expected := expectedValues[name]
 		if code != expected {
 			t.Errorf("%s = %q, want %q", name, code, expected)
+		}
+	}
+}
+
+// TestWriteBodyError checks both answers to a body that cannot be used.
+func TestWriteBodyError(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		err    error
+		status int
+		want   APIError
+	}{
+		{fmt.Errorf("read: %w", &http.MaxBytesError{Limit: 7}), http.StatusRequestEntityTooLarge,
+			APIError{Error: "request_too_large", Message: "the request body is larger than 7 bytes"}},
+		{io.ErrUnexpectedEOF, http.StatusBadRequest, APIError{Error: "invalid_request", Message: "Invalid JSON"}},
+	} {
+		w := httptest.NewRecorder()
+		writeBodyError(w, tt.err, "Invalid JSON")
+		var got APIError
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != tt.status || got != tt.want {
+			t.Errorf("%v: %d %s, want %d %+v", tt.err, w.Code, w.Body, tt.status, tt.want)
 		}
 	}
 }

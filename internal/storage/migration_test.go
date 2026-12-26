@@ -85,6 +85,9 @@ func schemaSignature(t *testing.T, db *sql.DB) []string {
 			}
 			out = append(out, vals)
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("failed to read rows: %v", err)
+		}
 		return out
 	}
 	for _, tbl := range query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name") {
@@ -358,6 +361,9 @@ func TestMigrate_SkipsManyVersionsInOneStart(t *testing.T) {
 		_ = rows.Scan(&v)
 		got = append(got, v)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("failed to read rows: %v", err)
+	}
 	if want := []int{2, 3, 4, 5, 6}; !reflect.DeepEqual(got, want) {
 		t.Errorf("applied steps = %v, want %v (each once, in order)", got, want)
 	}
@@ -541,7 +547,7 @@ func TestMigrate_ConcurrentStarts(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	stores := make([]*SQLiteStorage, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -549,7 +555,7 @@ func TestMigrate_ConcurrentStarts(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if errs[i] != nil {
 			t.Fatalf("open %d: %v", i, errs[i])
 		}

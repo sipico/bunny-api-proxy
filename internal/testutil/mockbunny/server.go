@@ -88,12 +88,19 @@ func New() *Server {
 		r.Put("/dnszone/{zoneId}/records", server.handleAddRecord)
 		r.Post("/dnszone/{zoneId}/records/{id}", server.handleUpdateRecord)
 		r.Delete("/dnszone/{zoneId}/records/{id}", server.handleDeleteRecord)
+
+		// Account key only: these routes are not in scopedPermissions.
+		r.Get("/apikey/scoped/permissions", server.handleScopedKeyPermissions)
+		r.Get("/apikey/scoped", server.handleListScopedKeys)
+		r.Post("/apikey/scoped", server.handleCreateScopedKey)
+		r.Delete("/apikey/scoped/{id}", server.handleDeleteScopedKey)
 	})
 
 	// Admin endpoints for test seeding (no authentication required)
 	r.Route("/admin", func(r chi.Router) {
 		r.Post("/zones", server.handleAdminCreateZone)
 		r.Post("/zones/{zoneId}/records", server.handleAdminCreateRecord)
+		r.Post("/zones/{zoneId}/delegated", server.handleAdminSetDelegated)
 		r.Delete("/reset", server.handleAdminReset)
 		r.Get("/state", server.handleAdminState)
 	})
@@ -140,7 +147,8 @@ func (s *Server) AddZone(domain string) int64 {
 }
 
 // AddZoneWithRecords adds a zone with the given pre-populated records.
-// Returns the zone ID. This method is thread-safe.
+// Returns the zone ID. The records get their IDs in the given order, also in
+// the caller's slice. This method is thread-safe.
 func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 	id := s.AddZone(domain)
 
@@ -153,15 +161,45 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		s.state.nextRecordID++
 		// Set defaults for new fields added to match real API behavior
 		if records[i].EnviromentalVariables == nil {
-			records[i].EnviromentalVariables = []interface{}{}
+			records[i].EnviromentalVariables = []RecordVariable{}
 		}
 		// AutoSslIssuance always defaults to true in real API
 		records[i].AutoSslIssuance = true
 	}
-	zone.Records = records
+	zone.insertRecords(records...)
+	for i := range zone.Records {
+		zone.Records[i].Name = recordName(zone.Records[i].Name)
+	}
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
 	return id
+}
+
+// SetDelegated says whether the zone's domain is delegated to bunny.net's
+// nameservers. Only then a certificate can be issued. New zones are not
+// delegated. It reports whether the zone exists. This method is thread-safe.
+func (s *Server) SetDelegated(id int64, delegated bool) bool {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+
+	zone, ok := s.state.zones[id]
+	if ok {
+		zone.delegated = delegated
+	}
+	return ok
+}
+
+// SetStatistics sets the statistics of a zone, which has no queries otherwise.
+// It reports whether the zone exists. This method is thread-safe.
+func (s *Server) SetStatistics(id int64, statistics ZoneStatistics) bool {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+
+	zone, ok := s.state.zones[id]
+	if ok {
+		zone.statistics = statistics
+	}
+	return ok
 }
 
 // GetZone returns a copy of a zone by ID, or nil if not found.
@@ -262,7 +300,7 @@ func (s *Server) newRecord(req addRecordRequestInput) Record {
 	return Record{
 		ID:                    s.state.nextRecordID,
 		Type:                  req.Type,
-		Name:                  req.Name,
+		Name:                  recordName(req.Name),
 		Value:                 req.Value,
 		TTL:                   req.TTL,
 		Priority:              req.Priority,
@@ -270,21 +308,20 @@ func (s *Server) newRecord(req addRecordRequestInput) Record {
 		Port:                  req.Port,
 		Flags:                 req.Flags,
 		Tag:                   req.Tag,
-		Disabled:              req.Disabled,
-		Comment:               req.Comment,
 		LinkName:              "",
 		IPGeoLocationInfo:     nil,
 		GeolocationInfo:       nil,
 		MonitorStatus:         0, // 0 = Unknown
 		MonitorType:           0, // 0 = None
-		EnviromentalVariables: []interface{}{},
+		EnviromentalVariables: []RecordVariable{},
 		SmartRoutingType:      0, // 0 = None
 		AutoSslIssuance:       true,
 		AccelerationStatus:    0,
 	}
 }
 
-// addRecordRequestInput contains the fields common to both admin and DNS API record creation requests.
+// addRecordRequestInput has the fields of a new record that an import and the
+// admin API can set.
 type addRecordRequestInput struct {
 	Type     int
 	Name     string
@@ -295,6 +332,4 @@ type addRecordRequestInput struct {
 	Port     int32
 	Flags    int
 	Tag      string
-	Disabled bool
-	Comment  string
 }

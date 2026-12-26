@@ -116,13 +116,19 @@ The proxy validates each request against the key's permissions:
 
 ```
 For each request:
-  1. Parse action (list_zones, get_zone, list_records, add_record, delete_record)
+  1. Parse action (list_zones, get_zone, list_records, add_record, update_record, delete_record)
   2. Extract zone_id (if applicable)
   3. Check if key has permission for this zone
   4. Check if action is in allowed_actions for that zone
-  5. For add_record: check if record type is in allowed_record_types
-  6. Deny if any check fails
+  5. For add_record and update_record: check if record type is in allowed_record_types
+  6. For add_record and update_record: check that the body has no admin-only field
+     (such as PullZoneId or ScriptId, see API.md)
+  7. For update_record and delete_record: check the type of the existing record too
+     (if it is not allowed: the same 404 as for a record that does not exist)
+  8. Deny if any check fails
 ```
+
+Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
 
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))
@@ -212,9 +218,9 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
    - Proxy detects TLS via `r.TLS != nil` in request context
 
    ```bash
-   # Example: Running behind Traefik on localhost
-   # Traefik handles TLS on 443, proxies to app on 8080
-   docker run -p 8080:8080 bunny-api-proxy
+   # Example: behind a reverse proxy on the same machine. It handles TLS on 443
+   # and forwards to port 8080, which other machines cannot reach.
+   docker run -p 127.0.0.1:8080:8080 bunny-api-proxy
    ```
 
 2. **Network Isolation**
@@ -224,7 +230,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 
 3. **DDoS & Rate Limiting**
    - Use reverse proxy or CDN (Cloudflare) for DDoS protection
-   - Implement rate limiting at reverse proxy level
+   - Limit `/admin` to your own addresses and set rate limits in the reverse proxy: [working examples](DEPLOYMENT.md#allow-list-and-rate-limiting)
    - Monitor for suspicious auth attempts
 
 #### Environment Configuration
@@ -323,18 +329,26 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 
 1. **Which key to use**
 
-   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Give the key these permissions, always for **all** DNS zones:
+   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Which permissions it needs:
 
-   | Use | Permissions |
-   |---|---|
-   | Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
-   | All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+   | bunny.net key | Admin tokens can | Scoped tokens can |
+   |---|---|---|
+   | `DnsZone.Update` | Do everything except create zones, delete zones and read statistics | Do everything they were granted |
+   | `DnsZone.Read` only | Only read, without statistics | Only read |
+   | plus `DnsZone.Create`, `DnsZone.Delete` or `DnsZone.Statistics` | Also create zones, delete zones or read statistics | No difference |
+   | Limited to selected zones | Use those zones by ID, and scan their domains. Not list or create zones, or check the availability of a domain | Do everything they were granted in those zones, also list them |
+
+   So use `DnsZone.Update` for ACME and other record changes, and `DnsZone.Read` for read-only use. bunny.net accepts `DnsZone.Update` wherever it accepts `DnsZone.Read`: having both does nothing extra, but is harmless.
+
+   These permissions are checked against the real bunny.net API: the end-to-end tests run with a DNS-only key, and a weekly check tries every combination.
 
    - Add no other products, and do not choose "Grant all permissions and resources".
-   - **Selected zones:** do not limit the key to selected zones. bunny.net then refuses to list zones, so `GET /dnszone` fails for every token, and the certbot hook uses it to find the zone. Limit the zones in the proxy's scoped tokens instead.
+   - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list or create zones or check the availability of a domain, so admin tokens get `502` for that (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log. **A zone that you make later is not covered** by such a key: create a new key that includes it.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
    - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
-   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used, with bunny.net's reason in the log.
+   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key` and `error_message`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
+   - When you create a token or add a permission, the answer has a warning for a zone that the key cannot reach or that does not exist.
+   - A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used. The log line `bunny.net refused the proxy's API key` has the zone and the permissions of which the key needs one (`needs_any_of`). An admin token gets the same information in the answer. A scoped token does not: it only learns that the proxy's key is the problem.
 
 2. **Storage**
    - Store in password manager or secrets management system
@@ -354,7 +368,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    What to expect:
    - Admin tokens and scoped tokens keep working, with the same permissions.
    - The proxy does not accept the old or the new bunny.net key from clients: bootstrap stays locked while an admin token exists. If there is no admin token yet, only the new key can create the first one.
-   - If the new key has fewer permissions, requests that need the missing ones get `502 Bad Gateway`; the others work.
+   - If the new key has fewer permissions or zones, requests that need the missing ones get `502 Bad Gateway`; the others work. The proxy does not change or limit your tokens because of its key.
    - **A key of a different bunny.net account:** scoped tokens refer to zone IDs, and that account does not have those zones. Create new scoped tokens.
 
 #### Monitoring & Logging
@@ -394,7 +408,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - Uses Google's Distroless static:nonroot image (~2-5MB)
    - No shell, package manager, or unnecessary binaries
    - Reduced attack surface and fewer CVE alerts
-   - Verify integrity of published images
+   - [Verify that the image was built by this repository](DEPLOYMENT.md#verify-where-a-download-came-from) before you deploy it
 
 2. **Multi-stage Build**
    - Reduces final image size
@@ -415,7 +429,9 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - The SQLite database contains token hashes: restrict access to it
    - The container runs as the distroless `nonroot` user (UID/GID 65532), which must own the data directory
    - **Bind mounts:** `chown 65532:65532` and `chmod 700` the host directory before the first start
-   - **Docker-managed volumes:** the image has no `/data` directory, so Docker creates a new volume owned by root. Give it to UID 65532 once, for example `docker run --rm -v <volume>:/data alpine chown 65532:65532 /data`
+   - **Docker-managed volumes:** nothing to do; Docker gives a new volume to this user. With an image up to release 2026.11.1 it belongs to root: give it to UID 65532 once, for example `docker run --rm -v <volume>:/data alpine chown 65532:65532 /data`
+   - **Another user (`--user`):** Docker also gives an empty volume that you prepared yourself to UID 65532. Prevent that with `-v <volume>:/data:nocopy`. This is also needed for root without capabilities (`--user 0 --cap-drop ALL`). If the proxy already failed on that volume, the owner has changed: set it again, or start with a new volume
+   - **tmpfs:** name the owner, `--tmpfs /data:uid=65532,mode=700` (with `--user`, that user's UID). A plain `--tmpfs /data` or `--mount type=tmpfs` takes over mode 700 from the image but belongs to root, so the proxy cannot start. All tokens are gone when the container stops
    - Never share the database volume between multiple containers
    - See the comments in `docker-compose.yml` for both setups
 
@@ -548,7 +564,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Threat**: High-volume traffic or brute-force attacks on authentication
 
 **Mitigation** (user's responsibility):
-- Deploy behind a reverse proxy with rate limiting enabled (see [DEPLOYMENT.md](DEPLOYMENT.md#rate-limiting))
+- Deploy behind a reverse proxy with rate limiting enabled (see [DEPLOYMENT.md](DEPLOYMENT.md#allow-list-and-rate-limiting))
 - Apply recommended limits: 10 req/s on `/admin/api/*`, 50 req/s on `/dnszone/*`
 - Use a CDN or WAF for additional DDoS protection if needed
 - Never expose port 8080 directly to the internet
@@ -770,9 +786,7 @@ Use this checklist when deploying Bunny API Proxy to production:
 
 ### Cryptography
 
-- **AES-256**: FIPS 197 standard
-- **GCM mode**: NIST SP 800-38D
-- **SHA-256**: FIPS 180-4
+- **SHA-256**: FIPS 180-4 (tokens are stored only as SHA-256 hashes)
 
 ### Go Security
 

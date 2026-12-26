@@ -1,7 +1,5 @@
-version: '3.9'
-
 # Bunny API Proxy - Production Docker Compose Configuration
-# Usage: cp .env.example .env && edit .env && docker-compose up -d
+# Usage: cp .env.example .env, edit .env, mkdir -p data, docker compose up -d
 # This configuration provides:
 # - Persistent volume for SQLite database (data survives container restarts)
 # - Health checks for monitoring and orchestration
@@ -24,12 +22,10 @@ services:
     env_file: .env
 
     # Port mapping: HOST:CONTAINER
-    # Expose 8080 from container to host on 8080
-    # For production behind reverse proxy, consider only exposing to localhost
+    # Only this machine can reach it. For other machines, put a reverse proxy
+    # with TLS in front of it: see examples/docker-compose.traefik.yml
     ports:
-      - "127.0.0.1:8080:8080"  # Localhost only (recommended with reverse proxy)
-      # OR for direct exposure:
-      # - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
     # Named volume for persistent data
     # SQLite database is stored here and survives container restarts
@@ -52,6 +48,10 @@ services:
     # 'unless-stopped': automatically restart unless explicitly stopped
     # Ensures proxy stays running after server reboots or unexpected crashes
     restart: unless-stopped
+
+    # The proxy may take 45 seconds to finish the requests in progress;
+    # without this, Docker kills it after 10 seconds.
+    stop_grace_period: 50s
 
     # Logging configuration
     logging:
@@ -78,13 +78,13 @@ services:
       - /run
 
     # Resource limits prevent container from consuming all host resources
-    # Requests: guaranteed resources
+    # Reservations: guaranteed resources
     # Limits: maximum resources (container killed if exceeded)
     deploy:
       resources:
-        requests:
-          cpus: '0.1'        # Request 100m CPU
-          memory: 128M       # Request 128MB RAM
+        reservations:
+          cpus: '0.1'        # Reserve 100m CPU
+          memory: 128M       # Reserve 128MB RAM
         limits:
           cpus: '0.5'        # Max 500m CPU
           memory: 256M       # Max 256MB RAM
@@ -103,12 +103,15 @@ services:
 # Option B (default below): host bind mount, for direct access to the file.
 # One-time setup, before the first `docker compose up`:
 #   mkdir -p ./data
-#   sudo chown 65532:65532 ./data   # nonroot user UID/GID from the distroless image
-#   chmod 700 ./data                # owner-only access
+# If the directory is empty, Docker gives it to UID 65532 with mode 700, as in
+# the image. With an image up to release 2026.11.1, do that yourself:
+#   sudo chown 65532:65532 ./data
+#   sudo chmod 700 ./data
 #
 # Option A: Docker-managed volume (no host directory to manage).
-# Remove the driver_opts block below. The image has no /data directory, so
-# Docker creates the new volume owned by root; give it to UID 65532 once:
+# Remove the driver_opts block below. An image up to release 2026.11.1 has no
+# /data directory, so Docker creates the new volume owned by root. Only with
+# such an image, give it to UID 65532 once:
 #   docker volume create bunny-api-proxy_bunny_data
 #   docker run --rm -v bunny-api-proxy_bunny_data:/data alpine chown 65532:65532 /data
 #   (the volume name is <project>_bunny_data; check with `docker volume ls`)

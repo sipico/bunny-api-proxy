@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -129,12 +130,7 @@ func (p scopeProfile) permits(t *testing.T, z, typ int) bool {
 		return true
 	}
 	name := specTypeName(t, typ)
-	for _, granted := range types {
-		if granted == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(types, name)
 }
 
 type typeEnv struct {
@@ -149,7 +145,7 @@ func newTypeEnv(t *testing.T, p scopeProfile) *typeEnv {
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
 	e := &typeEnv{matrixEnv: &matrixEnv{mock: mock, tokens: map[string]string{}}}
-	for z := 0; z < 2; z++ {
+	for z := range 2 {
 		recs := make([]mockbunny.Record, 0, len(recordTypeNumbers))
 		for _, typ := range recordTypeNumbers {
 			recs = append(recs, sampleRecord(typ))
@@ -257,7 +253,7 @@ func TestAuthzRecordTypes_Visibility(t *testing.T) {
 	for _, p := range scopeProfiles(t) {
 		t.Run(p.name, func(t *testing.T) {
 			e := newTypeEnv(t, p)
-			for z := 0; z < 2; z++ {
+			for z := range 2 {
 				want := p.expectedTypes(t, z)
 				_, inScope := p.types[z]
 				reads := []struct{ name, path string }{
@@ -302,12 +298,14 @@ func TestAuthzRecordTypes_Visibility(t *testing.T) {
 
 // TestAuthzRecordTypes_Changes checks add, update and delete for every
 // record type in both zones: allowed exactly when the profile permits the
-// type in that zone, refused with 403 otherwise, and a refused change must
-// leave the record untouched.
+// type in that zone. Otherwise a request that names the type, or is for a zone
+// outside the scope, gets 403. One that does not name it (a delete, an update
+// without a type) gets 404, as if the record did not exist. A refused change
+// must leave the record untouched.
 func TestAuthzRecordTypes_Changes(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	for _, p := range scopeProfiles(t) {
-		for z := 0; z < 2; z++ {
+		for z := range 2 {
 			for _, typ := range recordTypeNumbers {
 				name := fmt.Sprintf("%s/zone %d/%s", p.name, z, specTypeName(t, typ))
 				t.Run(name, func(t *testing.T) {
@@ -322,28 +320,38 @@ func checkRecordChanges(t *testing.T, p scopeProfile, z, typ int) {
 	permitted := p.permits(t, z, typ)
 	e := newTypeEnv(t, p)
 	rec := sampleRecord(typ)
-	body, _ := json.Marshal(map[string]any{"Type": typ, "Name": rec.Name + "-new", "Value": rec.Value, "Ttl": 300,
-		"Priority": rec.Priority, "Weight": rec.Weight, "Port": rec.Port, "Tag": rec.Tag})
+	fields := map[string]any{"Name": rec.Name + "-new", "Value": rec.Value, "Ttl": 300,
+		"Priority": rec.Priority, "Weight": rec.Weight, "Port": rec.Port, "Tag": rec.Tag}
+	bodyWithoutType, _ := json.Marshal(fields)
+	fields["Type"] = typ
+	body, _ := json.Marshal(fields)
 	recordsPath := fmt.Sprintf("/dnszone/%d/records", e.zones[z])
 	recordPath := fmt.Sprintf("%s/%d", recordsPath, e.records[z][typ])
 
-	check := func(op string, status int, resp []byte) {
+	hidden := http.StatusForbidden // for a request that does not name the type
+	if _, inScope := p.types[z]; inScope {
+		hidden = http.StatusNotFound
+	}
+
+	check := func(op string, status int, resp []byte, refused int) {
 		t.Helper()
 		switch {
 		case permitted && (status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500):
 			t.Errorf("%s: permitted type got %d (%s)", op, status, resp)
-		case !permitted && status != http.StatusForbidden:
-			t.Errorf("%s: type not permitted, got %d, want 403 (%s)", op, status, resp)
+		case !permitted && status != refused:
+			t.Errorf("%s: type not permitted, got %d, want %d (%s)", op, status, refused, resp)
 		}
 	}
 	for _, method := range []string{http.MethodPut, http.MethodPost} {
 		status, resp := e.do(roleScoped, method, recordsPath, string(body))
-		check(method+" add", status, resp)
+		check(method+" add", status, resp, http.StatusForbidden)
 	}
 	status, resp := e.do(roleScoped, http.MethodPost, recordPath, string(body))
-	check("update", status, resp)
+	check("update", status, resp, http.StatusForbidden)
+	status, resp = e.do(roleScoped, http.MethodPost, recordPath, string(bodyWithoutType))
+	check("update without a type", status, resp, hidden)
 	status, resp = e.do(roleScoped, http.MethodDelete, recordPath, "")
-	check("delete", status, resp)
+	check("delete", status, resp, hidden)
 
 	if !permitted {
 		// A refused change must not have touched the record.

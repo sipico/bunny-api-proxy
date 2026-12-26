@@ -10,18 +10,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
+
+// TokenStore is what Authenticator reads from the storage.
+type TokenStore interface {
+	// GetTokenByHash returns storage.ErrNotFound if no token has this hash.
+	GetTokenByHash(ctx context.Context, keyHash string) (*storage.Token, error)
+	GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
+}
 
 // Authenticator handles authentication for API requests.
 // It supports both master key authentication (during bootstrap) and token authentication.
 type Authenticator struct {
-	tokens    storage.TokenStore
+	tokens    TokenStore
 	bootstrap *BootstrapService
 }
 
 // NewAuthenticator creates a new authentication middleware.
-func NewAuthenticator(tokens storage.TokenStore, bootstrap *BootstrapService) *Authenticator {
+func NewAuthenticator(tokens TokenStore, bootstrap *BootstrapService) *Authenticator {
 	return &Authenticator{
 		tokens:    tokens,
 		bootstrap: bootstrap,
@@ -92,7 +100,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 
 		// Load permissions for scoped tokens
 		if !token.IsAdmin {
-			perms, err := m.loadPermissions(ctx, token.ID)
+			perms, err := m.tokens.GetPermissionsForToken(ctx, token.ID)
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "internal error")
 				return
@@ -101,35 +109,6 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-// loadPermissions loads permissions for a token.
-// Uses the PermissionStore interface if available on the tokens store.
-func (m *Authenticator) loadPermissions(ctx context.Context, tokenID int64) ([]*storage.Permission, error) {
-	// Check if the token store also implements GetPermissionsForToken
-	type permissionLoader interface {
-		GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
-	}
-
-	if loader, ok := m.tokens.(permissionLoader); ok {
-		return loader.GetPermissionsForToken(ctx, tokenID)
-	}
-
-	// No permission loading available - return empty slice
-	return []*storage.Permission{}, nil
-}
-
-// RequireAdmin is middleware that requires admin privileges.
-// It must be used after Authenticate middleware.
-// Returns 403 Forbidden if the request is not from an admin.
-func (m *Authenticator) RequireAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !IsAdminFromContext(r.Context()) {
-			writeJSONErrorWithCode(w, http.StatusForbidden, "admin_required", "This endpoint requires an admin token.")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
 }
 
@@ -155,6 +134,10 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 
 		// Parse the request to determine required permissions
 		req, err := ParseRequest(r)
+		if text, tooLarge := middleware.BodyTooLarge(err); tooLarge {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, text)
+			return
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -187,21 +170,32 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			return
 		}
 
+		// Refused, not dropped: a client must not believe that it set them.
+		if len(req.AdminOnlyFields) > 0 {
+			writeJSONErrorWithCode(w, http.StatusBadRequest, "admin_only_field",
+				"Only an admin token may set these fields: "+strings.Join(req.AdminOnlyFields, ", ")+". Leave them out.")
+			return
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
 
-// GetKeyInfo returns the scope of a scoped token: its permissions, which
-// handlers use to filter zones and records.
+// GetKeyInfo returns the scope of the request: the permissions of its scoped
+// token, which handlers use to filter zones and records.
 //
-// It returns nil for admin tokens and when no token is in the context; nil
-// means "not restricted". An admin token has no permissions of its own, so
-// a KeyInfo for it would have an empty scope and filter everything away
-// (admins saw no zones in GET /dnszone; caught by the authorization matrix).
+// It returns nil, which means "not restricted", only for an admin. A request
+// without a token has an empty scope: no zones and no record types. An admin
+// token has no permissions of its own, so a KeyInfo for it would have an empty
+// scope and filter everything away (admins saw no zones in GET /dnszone;
+// caught by the authorization matrix).
 func GetKeyInfo(ctx context.Context) *KeyInfo {
 	token := TokenFromContext(ctx)
-	if token == nil || token.IsAdmin || IsAdminFromContext(ctx) {
+	if IsAdminFromContext(ctx) || token != nil && token.IsAdmin {
 		return nil
+	}
+	if token == nil {
+		return &KeyInfo{}
 	}
 
 	perms := PermissionsFromContext(ctx)

@@ -11,11 +11,12 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// MockStorage is a configurable mock implementation of storage.Storage and storage.TokenStore.
+// MockStorage is a configurable mock of storage.SQLiteStorage. It implements the
+// storage interfaces of the packages that use it (admin and auth).
 // Each method can be customized by setting the corresponding function field.
 // If a function field is nil, the method returns a sensible default value.
 type MockStorage struct {
-	// Token operations (storage.TokenStore interface)
+	// Token operations
 	CreateTokenFunc func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error)
 	// CreateTokenWithExpiryFunc overrides CreateTokenWithExpiry. If nil,
 	// CreateTokenWithExpiry falls back to CreateToken and sets ExpiresAt.
@@ -29,7 +30,6 @@ type MockStorage struct {
 	// Unified token operations
 	CountAdminTokensFunc         func(ctx context.Context) (int, error)
 	AddPermissionForTokenFunc    func(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error)
-	RemovePermissionFunc         func(ctx context.Context, permID int64) error
 	RemovePermissionForTokenFunc func(ctx context.Context, tokenID, permID int64) error
 	GetPermissionsForTokenFunc   func(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
 
@@ -115,14 +115,6 @@ func (m *MockStorage) AddPermissionForToken(ctx context.Context, tokenID int64, 
 	perm.ID = 1
 	perm.TokenID = tokenID
 	return perm, nil
-}
-
-// RemovePermission removes a permission by ID.
-func (m *MockStorage) RemovePermission(ctx context.Context, permID int64) error {
-	if m.RemovePermissionFunc != nil {
-		return m.RemovePermissionFunc(ctx, permID)
-	}
-	return nil
 }
 
 // RemovePermissionForToken removes a permission by ID, verifying it belongs to the specified token.

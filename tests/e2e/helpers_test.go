@@ -77,7 +77,7 @@ func createScopedKeyInternal(t *testing.T, adminToken string, zoneID int64, acti
 	t.Helper()
 
 	// Create a scoped token with permission for this zone
-	tokenBody := map[string]interface{}{
+	tokenBody := map[string]any{
 		"name":         fmt.Sprintf("e2e-test-key-%d", time.Now().UnixNano()),
 		"is_admin":     false,
 		"zones":        []int64{zoneID},

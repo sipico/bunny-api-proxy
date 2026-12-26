@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,12 +25,14 @@ import (
 
 const (
 	readmeFile  = "../../README.md"
-	hookFile    = "../../examples/certbot/bunny-proxy-hook.sh"
 	quickStart  = "<!-- quickstart:begin -->"
 	quickEnd    = "<!-- quickstart:end -->"
 	docsZone    = "example.com"
 	docsBaseURL = "http://localhost:8080"
 )
+
+// hookFile is absolute, so that a test can run the hook in another directory.
+var hookFile, _ = filepath.Abs("../../examples/certbot/bunny-proxy-hook.sh")
 
 // requireTools skips locally when a tool is missing, but fails in CI, where
 // the tests must run.
@@ -49,13 +52,21 @@ func requireTools(t *testing.T, tools ...string) {
 // with the zone the docs use.
 func startDocsProxy(t *testing.T) (proxyURL string, mock *mockbunny.Server) {
 	t.Helper()
+	return startDocsProxyWithKey(t, matrixMasterKey, func(*mockbunny.Server, int64) {})
+}
+
+// startDocsProxyWithKey is startDocsProxy with another bunny.net key as the
+// proxy's own key; prepare can register it, given the ID of the docs' zone.
+func startDocsProxyWithKey(t *testing.T, key string, prepare func(mock *mockbunny.Server, zoneID int64)) (proxyURL string, mock *mockbunny.Server) {
+	t.Helper()
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey) // read by mockbunny.New
 	mock = mockbunny.New()
 	t.Cleanup(mock.Close)
-	mock.AddZone(docsZone)
+	zoneID := mock.AddZone(docsZone)
 	mock.AddZone("other.org")
+	prepare(mock, zoneID)
 	cfg := &config.Config{LogLevel: "error", ListenAddr: ":0", DatabasePath: filepath.Join(t.TempDir(), "proxy.db"),
-		BunnyAPIURL: mock.URL(), BunnyAPIKey: matrixMasterKey, MetricsListenAddr: "localhost:0"}
+		BunnyAPIURL: mock.URL(), BunnyAPIKey: key, MetricsListenAddr: "localhost:0"}
 	c, err := initializeComponents(cfg)
 	if err != nil {
 		t.Fatalf("initializeComponents: %v", err)
@@ -106,16 +117,50 @@ func readmeQuickstart(t *testing.T) string {
 func TestReadmeQuickstart(t *testing.T) {
 	requireTools(t, "bash", "curl", "jq")
 	proxyURL, mock := startDocsProxy(t)
-	script := strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL)
+	runQuickstart(t, strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL), matrixMasterKey, mock)
+}
 
+// TestReadmeQuickstart_LimitedKey runs the walkthrough with the key that the
+// README recommends, limited to the zone. The list to find the zone is
+// refused then, so ZONE_ID is filled in by hand, as the README says.
+func TestReadmeQuickstart_LimitedKey(t *testing.T) {
+	requireTools(t, "bash", "curl", "jq")
+	var zone int64
+	proxyURL, mock := startDocsProxyWithKey(t, scopedUpstreamKey, func(mock *mockbunny.Server, zoneID int64) {
+		zone = zoneID
+		key := upstreamKey(mockbunny.PermissionUpdate)
+		key.ZoneIDs = []int64{zoneID}
+		mock.AddScopedKey(*key)
+	})
+	raw, err := os.ReadFile(readmeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "set it yourself, for example `ZONE_ID=") {
+		t.Error("the README does not say how to go on with a limited key")
+	}
+	script := strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL)
+	start := strings.Index(script, "ZONE_ID=$(")
+	const lookupEnd = ".Id')\n"
+	end := strings.Index(script, lookupEnd)
+	if start < 0 || end < start {
+		t.Fatalf("no lookup of ZONE_ID in the walkthrough:\n%s", script)
+	}
+	runQuickstart(t, fmt.Sprintf("%sZONE_ID=%d\n%s", script[:start], zone, script[end+len(lookupEnd):]), scopedUpstreamKey, mock)
+}
+
+// runQuickstart runs the walkthrough and checks how it ends.
+func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
+	t.Helper()
 	cmd := exec.Command("bash", "-euo", "pipefail", "-c", script)
-	cmd.Env = append(os.Environ(), "BUNNY_API_KEY="+matrixMasterKey)
+	cmd.Env = append(os.Environ(), "BUNNY_API_KEY="+key)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("README quickstart failed: %v\n--- script ---\n%s\n--- output ---\n%s", err, script, out.String())
 	}
-	if !strings.Contains(out.String(), "403") {
+	// On a line of its own: the random tokens in the output can contain "403".
+	if !strings.HasSuffix(out.String(), "\n403\n") {
 		t.Errorf("the walkthrough should end with the A record refused (403); output:\n%s", out.String())
 	}
 	// The test record was removed again.
@@ -131,16 +176,22 @@ func TestReadmeQuickstart(t *testing.T) {
 func hookEnv(t *testing.T) (proxyURL, token string, mock *mockbunny.Server) {
 	t.Helper()
 	proxyURL, mock = startDocsProxy(t)
-	admin := postToken(t, proxyURL, matrixMasterKey, `{"name":"admin","is_admin":true}`)
+	return proxyURL, acmeToken(t, proxyURL, matrixMasterKey, mock), mock
+}
+
+// acmeToken creates the admin token with the proxy's bunny.net key, and with
+// that the token for hookEnv.
+func acmeToken(t *testing.T, proxyURL, key string, mock *mockbunny.Server) string {
+	t.Helper()
+	admin := postToken(t, proxyURL, key, `{"name":"admin","is_admin":true}`)
 	var zoneID int64
 	for id, z := range mock.GetState() {
 		if z.Domain == docsZone {
 			zoneID = id
 		}
 	}
-	token = postToken(t, proxyURL, admin, `{"name":"acme","is_admin":false,"zones":[`+strconv.FormatInt(zoneID, 10)+
+	return postToken(t, proxyURL, admin, `{"name":"acme","is_admin":false,"zones":[`+strconv.FormatInt(zoneID, 10)+
 		`],"actions":["add_record","delete_record"],"record_types":["TXT"]}`)
-	return proxyURL, token, mock
 }
 
 // postToken creates a token through the admin API and returns its value.
@@ -161,8 +212,15 @@ func postToken(t *testing.T, proxyURL, key, body string) string {
 	return created.Token
 }
 
+// runHook runs the hook once. In every case, what it prints must not hold the
+// token: certbot logs it.
 func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	// Go cannot see that bash reads the hook. This makes the hook an input of
+	// the test, so that a change to it alone does not give a cached result.
+	if _, err := os.Stat(hookFile); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("bash", hookFile, mode)
 	cmd.Env = append(os.Environ(),
 		"BUNNY_PROXY_URL="+proxyURL, "BUNNY_PROXY_TOKEN="+token, "BUNNY_PROXY_PROPAGATION_SECONDS=0")
@@ -170,6 +228,9 @@ func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout,
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()
+	if token != "" && strings.Contains(o.String()+e.String(), token) {
+		t.Errorf("%s hook printed the token:\nstdout: %s\nstderr: %s", mode, o.String(), e.String())
+	}
 	return o.String(), e.String(), err
 }
 
@@ -188,6 +249,27 @@ func txtRecords(mock *mockbunny.Server) map[string]string {
 	return recs
 }
 
+// checkHook runs the auth hook and then the cleanup hook for a domain, and
+// checks that the record is added and removed.
+func checkHook(t *testing.T, proxyURL, token string, mock *mockbunny.Server, domain, wantName string) {
+	t.Helper()
+	out, errOut, err := runHook(t, proxyURL, token, "auth",
+		"CERTBOT_DOMAIN="+domain, "CERTBOT_VALIDATION=challenge-"+wantName)
+	if err != nil {
+		t.Fatalf("auth hook: %v\nstderr: %s", err, errOut)
+	}
+	if got := txtRecords(mock)[wantName]; got != "challenge-"+wantName {
+		t.Fatalf("after auth: TXT %q = %q, records %v", wantName, got, txtRecords(mock))
+	}
+	if _, _, err := runHook(t, proxyURL, token, "cleanup", "CERTBOT_DOMAIN="+domain,
+		"CERTBOT_VALIDATION=challenge-"+wantName, "CERTBOT_AUTH_OUTPUT="+out); err != nil {
+		t.Fatalf("cleanup hook: %v", err)
+	}
+	if _, still := txtRecords(mock)[wantName]; still {
+		t.Errorf("cleanup left the record %q", wantName)
+	}
+}
+
 // TestCertbotHook runs the hook the way certbot does: the auth hook adds the
 // challenge record and prints its location, which certbot hands to the
 // cleanup hook as CERTBOT_AUTH_OUTPUT.
@@ -203,23 +285,20 @@ func TestCertbotHook(t *testing.T) {
 	} {
 		t.Run(tc.domain, func(t *testing.T) {
 			proxyURL, token, mock := hookEnv(t)
-			out, errOut, err := runHook(t, proxyURL, token, "auth",
-				"CERTBOT_DOMAIN="+tc.domain, "CERTBOT_VALIDATION=challenge-"+tc.wantName)
-			if err != nil {
-				t.Fatalf("auth hook: %v\nstderr: %s", err, errOut)
-			}
-			if got := txtRecords(mock)[tc.wantName]; got != "challenge-"+tc.wantName {
-				t.Fatalf("after auth: TXT %q = %q, records %v", tc.wantName, got, txtRecords(mock))
-			}
-			if _, _, err := runHook(t, proxyURL, token, "cleanup", "CERTBOT_DOMAIN="+tc.domain,
-				"CERTBOT_VALIDATION=challenge-"+tc.wantName, "CERTBOT_AUTH_OUTPUT="+out); err != nil {
-				t.Fatalf("cleanup hook: %v", err)
-			}
-			if _, still := txtRecords(mock)[tc.wantName]; still {
-				t.Errorf("cleanup left the record %q", tc.wantName)
-			}
+			checkHook(t, proxyURL, token, mock, tc.domain, tc.wantName)
 		})
 	}
+
+	// The safest setup: the proxy's own bunny.net key is limited to the zone
+	// too, so bunny.net does not let the proxy list zones.
+	t.Run("bunny.net key limited to the zone", func(t *testing.T) {
+		proxyURL, mock := startDocsProxyWithKey(t, scopedUpstreamKey, func(mock *mockbunny.Server, zoneID int64) {
+			key := upstreamKey(mockbunny.PermissionRead, mockbunny.PermissionUpdate)
+			key.ZoneIDs = []int64{zoneID}
+			mock.AddScopedKey(*key)
+		})
+		checkHook(t, proxyURL, acmeToken(t, proxyURL, scopedUpstreamKey, mock), mock, "www.example.com", "_acme-challenge.www")
+	})
 
 	t.Run("domain outside the token's zones", func(t *testing.T) {
 		proxyURL, token, mock := hookEnv(t)
@@ -233,6 +312,51 @@ func TestCertbotHook(t *testing.T) {
 		if len(txtRecords(mock)) != 0 {
 			t.Errorf("records were added: %v", txtRecords(mock))
 		}
+	})
+
+	// Every local user can read the arguments of a running command in the
+	// process list.
+	t.Run("token not in the arguments of a command", func(t *testing.T) {
+		proxyURL, token, mock := hookEnv(t)
+		dir := t.TempDir()
+		argsFile := filepath.Join(dir, "args")
+		for _, tool := range []string{"curl", "python3", "sleep"} {
+			path, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrapper := fmt.Sprintf("#!/bin/sh\necho %s \"$@\" >>'%s'\nexec '%s' \"$@\"\n", tool, argsFile, path)
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(wrapper), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		checkHook(t, proxyURL, token, mock, "www.example.com", "_acme-challenge.www")
+
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"curl ", "python3 ", "sleep ", "PUT", "DELETE"} {
+			if !strings.Contains(string(args), want) {
+				t.Errorf("the wrappers did not record %q:\n%s", want, args)
+			}
+		}
+		if strings.Contains(string(args), token) {
+			t.Errorf("the token is in the arguments of a command:\n%s", args)
+		}
+	})
+
+	// certbot runs hooks in the directory it was started in, where another
+	// user may be able to write.
+	t.Run("json.py in the current directory", func(t *testing.T) {
+		proxyURL, token, mock := hookEnv(t)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "json.py"), []byte("raise SystemExit('json.py of the current directory was run')\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		checkHook(t, proxyURL, token, mock, "www.example.com", "_acme-challenge.www")
 	})
 
 	t.Run("missing settings", func(t *testing.T) {

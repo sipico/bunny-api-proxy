@@ -4,8 +4,7 @@ package middleware
 import (
 	"context"
 	"net/http"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 type contextKey string
@@ -29,7 +28,7 @@ func RequestID(next http.Handler) http.Handler {
 
 		// If not present, empty, or invalid, generate a new UUID
 		if id == "" || !isValidRequestID(id) {
-			id = uuid.New().String()
+			id = uuid.NewV4().String()
 		}
 
 		// Store in request context
@@ -70,10 +69,4 @@ func GetRequestID(ctx context.Context) string {
 		return ""
 	}
 	return id
-}
-
-// GetRequestIDContextKey returns the context key used for storing request IDs.
-// This is primarily useful for testing purposes.
-func GetRequestIDContextKey() contextKey {
-	return requestIDKey
 }

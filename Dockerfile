@@ -15,16 +15,28 @@ RUN go mod download
 # Copy source code
 COPY . .
 
+# The version in the startup log. The build context has no .git, so Go cannot
+# find it: docker build --build-arg VERSION="$(git rev-parse --short HEAD)" .
+ARG VERSION=dev
+
 # Build the binary (CGO disabled - using pure Go SQLite driver)
-RUN CGO_ENABLED=0 GOOS=linux go build -a -ldflags '-s -w' -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN CGO_ENABLED=0 GOOS=linux go build -a -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+	-o bunny-api-proxy ./cmd/bunny-api-proxy
+
+# An empty directory for the database
+RUN mkdir /data
 
 # Final stage - distroless for minimal attack surface
-FROM gcr.io/distroless/static:nonroot
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /app/bunny-api-proxy .
+
+# A new Docker volume takes over the owner and mode of the directory it is
+# mounted on. Without this one it belongs to root, and the proxy cannot start.
+COPY --from=builder --chown=65532:65532 --chmod=700 /data /data
 
 # Expose port
 EXPOSE 8080

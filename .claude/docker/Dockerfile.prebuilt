@@ -1,8 +1,17 @@
 # Dockerfile for CI: Uses pre-built binary from Build job
 # This ensures Docker image contains the EXACT binary that was tested
-FROM gcr.io/distroless/static:nonroot
+
+# An empty directory for the database, without running a command
+FROM scratch AS data
+WORKDIR /data
+
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 WORKDIR /app
+
+# A new Docker volume takes over the owner and mode of the directory it is
+# mounted on. Without this one it belongs to root, and the proxy cannot start.
+COPY --from=data --chown=65532:65532 --chmod=700 /data /data
 
 # Copy the pre-built binary for the target platform. The build context holds
 # one directory per architecture: amd64/bunny-api-proxy, arm64/bunny-api-proxy.

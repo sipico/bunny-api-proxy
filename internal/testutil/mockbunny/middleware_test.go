@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -52,7 +53,7 @@ func TestLoggingMiddleware_RequestLogging(t *testing.T) {
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -66,7 +67,7 @@ func TestLoggingMiddleware_RequestLogging(t *testing.T) {
 	}
 
 	// Verify headers are logged
-	if headers, ok := requestLog["headers"].(map[string]interface{}); ok {
+	if headers, ok := requestLog["headers"].(map[string]any); ok {
 		if _, ok := headers["User-Agent"]; !ok {
 			t.Error("Expected User-Agent header in log")
 		}
@@ -95,13 +96,13 @@ func TestLoggingMiddleware_ResponseLogging(t *testing.T) {
 
 	// Parse logs - skip request log
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Get response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -152,7 +153,7 @@ func TestLoggingMiddleware_RequestBody(t *testing.T) {
 
 	// Parse logs and verify body is logged
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -182,12 +183,12 @@ func TestLoggingMiddleware_HeaderRedaction(t *testing.T) {
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
-	headers := requestLog["headers"].(map[string]interface{})
+	headers := requestLog["headers"].(map[string]any)
 
 	// Verify AccessKey is redacted
 	if accessKey, ok := headers["AccessKey"]; ok {
@@ -231,29 +232,22 @@ func TestLoggingMiddleware_DurationLogging(t *testing.T) {
 	req := httptest.NewRequest("GET", "/dnszone", nil)
 	w := httptest.NewRecorder()
 
-	handler.ServeHTTP(w, req)
+	synctest.Test(t, func(*testing.T) { handler.ServeHTTP(w, req) })
 
 	// Parse logs - skip request log
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
 
-	// Verify duration is logged and reasonable
-	durationMs, ok := responseLog["duration_ms"]
-	if !ok {
-		t.Fatal("Expected duration_ms in response log")
-	}
-
-	duration := durationMs.(float64)
-	if duration < 40 {
-		t.Errorf("Expected duration >= 40ms, got %.2fms", duration)
+	if responseLog["duration_ms"] != 50. {
+		t.Errorf("duration_ms = %v, want 50", responseLog["duration_ms"])
 	}
 }
 
@@ -299,12 +293,12 @@ func TestLoggingMiddleware_MultipleHeaders(t *testing.T) {
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
-	headers := requestLog["headers"].(map[string]interface{})
+	headers := requestLog["headers"].(map[string]any)
 	if acceptHeader, ok := headers["Accept"]; ok {
 		// Multiple values should be joined
 		if !strings.Contains(acceptHeader.(string), "application/json") {
@@ -343,10 +337,10 @@ func TestLoggingMiddleware_DifferentStatusCodes(t *testing.T) {
 
 			// Parse logs - skip request log
 			decoder := json.NewDecoder(&buf)
-			var requestLog map[string]interface{}
+			var requestLog map[string]any
 			decoder.Decode(&requestLog)
 
-			var responseLog map[string]interface{}
+			var responseLog map[string]any
 			if err := decoder.Decode(&responseLog); err != nil {
 				t.Fatalf("Failed to decode response log: %v", err)
 			}
@@ -375,7 +369,7 @@ func TestLoggingMiddleware_EmptyBody(t *testing.T) {
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -386,7 +380,7 @@ func TestLoggingMiddleware_EmptyBody(t *testing.T) {
 	}
 
 	// Skip to response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -493,7 +487,7 @@ func TestLoggingMiddleware_ConcurrentRequests(t *testing.T) {
 
 	// Run concurrent requests
 	done := make(chan bool, 5)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		go func() {
 			req := httptest.NewRequest("GET", "/dnszone", nil)
 			w := httptest.NewRecorder()
@@ -503,7 +497,7 @@ func TestLoggingMiddleware_ConcurrentRequests(t *testing.T) {
 	}
 
 	// Wait for all to complete
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		<-done
 	}
 
@@ -511,7 +505,7 @@ func TestLoggingMiddleware_ConcurrentRequests(t *testing.T) {
 	decoder := json.NewDecoder(strings.NewReader(buf.String()))
 	logCount := 0
 	for {
-		var log map[string]interface{}
+		var log map[string]any
 		if err := decoder.Decode(&log); err != nil {
 			break
 		}
@@ -544,7 +538,7 @@ func TestLoggingMiddleware_LargeBody(t *testing.T) {
 
 	// Parse logs and verify large body is logged
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -554,7 +548,7 @@ func TestLoggingMiddleware_LargeBody(t *testing.T) {
 	}
 
 	// Skip to response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}

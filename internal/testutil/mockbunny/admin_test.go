@@ -592,8 +592,8 @@ func TestAdminReset_ClearsScanState(t *testing.T) {
 	}
 	triggerResp1.Body.Close()
 
-	// Poll scan multiple times to increment the call count
-	for i := 0; i < 3; i++ {
+	// Poll until the scan is finished
+	for range 3 {
 		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/records/scan", s.URL(), zoneID1))
 		if err != nil {
 			t.Fatalf("failed to get scan result: %v", err)
@@ -601,7 +601,6 @@ func TestAdminReset_ClearsScanState(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// After 3 polls and 1 trigger, scanCallCount[1] should be 3
 	// Now reset state
 	req, _ := http.NewRequest(http.MethodDelete, s.URL()+"/admin/reset", nil)
 	client := &http.Client{}
@@ -623,26 +622,14 @@ func TestAdminReset_ClearsScanState(t *testing.T) {
 		t.Fatalf("expected zoneID2 to be 1, got %d", zoneID2)
 	}
 
-	// Now try to get scan result for the new zone WITHOUT triggering a scan first
-	// If scanTriggered was not cleared, it would still be true from the old zone,
-	// causing the handler to return Status 1+ (InProgress/Completed) instead of 0 (NotStarted)
+	// The new zone has the ID of the old one, but no scan was started for it.
 	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/records/scan", s.URL(), zoneID2))
 	if err != nil {
 		t.Fatalf("failed to get scan result for new zone: %v", err)
 	}
 	defer resp.Body.Close()
-
-	var result struct {
-		Status int `json:"Status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode scan result: %v", err)
-	}
-
-	// Expected: Status 0 (NotStarted) because we never triggered a scan on the new zone
-	// Bug: Status 1 or 2 (InProgress/Completed) if scanTriggered[1] was not cleared by reset
-	if result.Status != 0 {
-		t.Errorf("expected Status 0 (NotStarted) for new zone after reset, got %d (scan state from previous zone persisted)", result.Status)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("scan result of the new zone: status %d, want 404 (the old zone's scan is still there)", resp.StatusCode)
 	}
 }
 

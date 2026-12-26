@@ -30,12 +30,20 @@ Use the proxy when a client should get less than bunny.net's keys can express:
 
 ### Which bunny.net key to give the proxy
 
-The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only these permissions is safer. Give it access to **all** DNS zones:
+The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only the permissions you need is safer:
 
-| Use | Permissions |
-|---|---|
-| Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
-| All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+- **ACME and other record changes:** `DnsZone.Update`. It includes reading; adding `DnsZone.Read` does nothing extra, but is harmless.
+- **Reading only:** `DnsZone.Read`.
+- **All admin endpoints:** `DnsZone.Update`, `DnsZone.Create`, `DnsZone.Delete` and `DnsZone.Statistics`.
+
+Limit the key to the zones of your tokens. bunny.net does not let such a key list or create zones, so choose **all** DNS zones if admins must do that through the proxy. (Step 2 below lists zones once, to find a zone ID; with a limited key you look the ID up yourself.) A zone that you make later is not covered by a key limited to selected zones.
+
+| bunny.net key | Admin tokens can | Scoped tokens can |
+|---|---|---|
+| `DnsZone.Update` | Do everything except create zones, delete zones and read statistics | Do everything they were granted |
+| `DnsZone.Read` only | Only read, without statistics | Only read |
+| plus `DnsZone.Create`, `DnsZone.Delete` or `DnsZone.Statistics` | Also create zones, delete zones or read statistics | No difference |
+| Limited to selected zones | Use those zones by ID, and scan their domains. Not list or create zones, or check the availability of a domain | Do everything they were granted in those zones, also list them |
 
 See [docs/SECURITY.md](docs/SECURITY.md#bunnynet-master-api-key-management) for expiry, IP allow-list and how to replace the key.
 
@@ -48,11 +56,15 @@ You need a bunny.net API key ([which one](#which-bunnynet-key-to-give-the-proxy)
 ```bash
 export BUNNY_API_KEY=your-bunny-net-api-key
 docker run -d --name bunny-api-proxy \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e BUNNY_API_KEY \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
 ```
+
+Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
+
+Keep `-v bunny-proxy-data:/data`: without it, all tokens are lost when the container is replaced, for example by an update.
 
 The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
 
@@ -76,6 +88,8 @@ ZONE_ID=$(curl -sf "$PROXY/dnszone?search=example.com" -H "AccessKey: $ADMIN_TOK
   | jq -r '.Items[] | select(.Domain == "example.com") | .Id')
 echo "Zone ID: $ZONE_ID"
 ```
+
+If your bunny.net key is limited to selected zones, bunny.net refuses this list and `ZONE_ID` stays empty. Take the ID of the zone from the bunny.net dashboard and set it yourself, for example `ZONE_ID=123456`.
 
 Create a scoped token for an ACME client: it may only add and delete TXT records in this zone.
 
@@ -296,7 +310,7 @@ curl -X DELETE -H "AccessKey: YOUR_ADMIN_TOKEN" http://localhost:8080/admin/api/
 Returns `204 No Content` on success. You cannot delete the last admin token.
 
 #### POST /admin/api/tokens/{id}/permissions
-Add a permission to a scoped token (admin only).
+Add a permission for another zone to a scoped token (admin only).
 
 ```bash
 curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
@@ -316,6 +330,8 @@ curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
   "record_types": ["A", "AAAA"]
 }
 ```
+
+A token has at most one permission for a zone; a second one gets `409 Conflict`. To change a permission, delete it first, then add the new one. The token has no access to the zone in between.
 
 #### DELETE /admin/api/tokens/{id}/permissions/{pid}
 Remove a permission from a token (admin only).
@@ -394,7 +410,7 @@ curl -X PUT http://localhost:8080/dnszone/12345/records \
 ```
 
 #### POST /dnszone/{zoneID}/records/{recordID}
-Update a record (requires `update_record` and the record type).
+Update a record (requires `update_record` and the record type). Send `Comment` again if the record has one: bunny.net erases it otherwise.
 
 ```bash
 curl -X POST http://localhost:8080/dnszone/12345/records/67890 \
@@ -427,9 +443,12 @@ All errors return JSON with a consistent structure:
 
 Common error codes:
 - `invalid_request` - Malformed request body or invalid parameters
+- `request_too_large` - The request body is larger than 1 MiB (1,048,576 bytes)
 - `invalid_credentials` - Missing or invalid API key
 - `admin_required` - Endpoint requires an admin token
+- `admin_only_field` - The record has a field that only an admin token may set
 - `not_found` - Resource not found
+- `duplicate_permission` - The token already has a permission for this zone
 - `cannot_delete_last_admin` - Cannot delete the only admin token
 - `no_admin_token_exists` - Must create admin token first during bootstrap
 - `internal_error` - Server error
@@ -440,7 +459,8 @@ Common error codes:
 git clone https://github.com/sipico/bunny-api-proxy.git
 cd bunny-api-proxy
 go build -o bunny-api-proxy ./cmd/bunny-api-proxy
-./bunny-api-proxy
+export BUNNY_API_KEY=your-bunny-net-api-key
+LISTEN_ADDR=127.0.0.1:8080 DATABASE_PATH=./proxy.db ./bunny-api-proxy
 ```
 
 ### Development

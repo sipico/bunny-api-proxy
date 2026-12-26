@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
@@ -27,7 +28,7 @@ func testLogger() *slog.Logger {
 }
 
 // newMemoryStorage creates a new in-memory SQLite database for testing.
-func newMemoryStorage(t *testing.T) storage.Storage {
+func newMemoryStorage(t *testing.T) *storage.SQLiteStorage {
 	db, err := storage.New(":memory:")
 	if err != nil {
 		t.Fatalf("failed to create memory storage: %v", err)
@@ -389,12 +390,8 @@ func TestIntegration_ImportRecords_AdminOnly(t *testing.T) {
 	}
 
 	// Verify response
-	var result bunny.ImportRecordsResponse
-	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if result.Created != 2 {
-		t.Errorf("expected 2 created records, got %d", result.Created)
+	if got, want := strings.TrimSpace(w.Body.String()), `{"RecordsSuccessful":2,"RecordsFailed":0,"RecordsSkipped":0}`; got != want {
+		t.Errorf("import answer = %s, want %s", got, want)
 	}
 
 	// Test 2: Non-admin token should fail with 403
@@ -596,6 +593,7 @@ func TestIntegration_IssueCertificate_AdminOnly(t *testing.T) {
 	defer mockServer.Close()
 
 	zoneID := mockServer.AddZone("example.com")
+	mockServer.SetDelegated(zoneID, true) // or the certificate is refused
 
 	db, err := storage.New(":memory:")
 	if err != nil {
@@ -764,6 +762,8 @@ func TestIntegration_GetDNSScanResult_AdminOnly(t *testing.T) {
 	defer mockServer.Close()
 
 	zoneID := mockServer.AddZone("example.com")
+
+	mockServer.StartScan(zoneID) // or there is no scan result to get
 
 	db, err := storage.New(":memory:")
 	if err != nil {
@@ -1111,23 +1111,26 @@ func TestIntegration_DeleteZone_AdminOnly(t *testing.T) {
 // and sends the PUT only once (writes are never retried).
 func TestIntegration_UpstreamTimeout_AddRecord(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testUpstreamTimeoutAddRecord)
+}
+
+func testUpstreamTimeoutAddRecord(t *testing.T) {
 	var puts atomic.Int32
-	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	slow := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			puts.Add(1)
 		}
 		time.Sleep(300 * time.Millisecond) // bunny.net does the work, the answer is late
 		w.WriteHeader(http.StatusCreated)
 	}))
-	defer slow.Close()
-
 	httpClient := &http.Client{
 		Timeout:   100 * time.Millisecond,
-		Transport: &bunny.RetryTransport{Transport: http.DefaultTransport, Logger: testLogger()},
+		Transport: &bunny.RetryTransport{Transport: slow.Client().Transport, Logger: testLogger()},
 	}
-	client := bunny.NewClient("test-key", bunny.WithBaseURL(slow.URL), bunny.WithHTTPClient(httpClient))
+	client := bunny.NewClient("test-key", bunny.WithBaseURL("http://bunny.example"), bunny.WithHTTPClient(httpClient))
 	handler := NewHandler(client, testLogger())
 	db := newMemoryStorage(t)
+	defer func() { _ = db.Close() }()
 	authenticator := auth.NewAuthenticator(db, auth.NewBootstrapService(db, "master-key"))
 	testToken := "test-key-timeout"
 	if _, err := db.CreateToken(context.Background(), "Admin", true, hashTokenForTest(testToken)); err != nil {

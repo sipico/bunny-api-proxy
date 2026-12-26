@@ -40,7 +40,7 @@ func newTestServer(t *testing.T) *testServer {
 
 	// Create handler
 	logLevel := new(slog.LevelVar)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.DiscardHandler)
 	h := NewHandler(store, logLevel, logger)
 
 	// Create bootstrap service and set it on handler
@@ -66,7 +66,7 @@ func (ts *testServer) close() {
 }
 
 // doRequest makes a request to the test server
-func (ts *testServer) doRequest(t *testing.T, method, path string, body interface{}, accessKey string) *http.Response {
+func (ts *testServer) doRequest(t *testing.T, method, path string, body any, accessKey string) *http.Response {
 	t.Helper()
 
 	var reqBody io.Reader
@@ -103,7 +103,7 @@ func (ts *testServer) doRequest(t *testing.T, method, path string, body interfac
 }
 
 // parseJSON parses a JSON response body
-func parseJSON(t *testing.T, resp *http.Response, v interface{}) {
+func parseJSON(t *testing.T, resp *http.Response, v any) {
 	t.Helper()
 	defer func() { _ = resp.Body.Close() }()
 

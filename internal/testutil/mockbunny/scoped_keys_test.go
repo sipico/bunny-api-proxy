@@ -35,7 +35,7 @@ var scopedRequests = []struct{ route, path, body string }{
 	{"DELETE /dnszone/{id}/dnssec", "/dnszone/ZONE/dnssec", ""},
 	{"POST /dnszone/{id}/certificate/issue", "/dnszone/ZONE/certificate/issue", `{"Domain":"*.one.example"}`},
 	{"GET /dnszone/{id}/statistics", "/dnszone/ZONE/statistics", ""},
-	{"POST /dnszone/records/scan", "/dnszone/records/scan", `{"ZoneId":ZONE,"Domain":"one.example"}`},
+	{"POST /dnszone/records/scan", "/dnszone/records/scan", `{"ZoneId":ZONE}`},
 	{"GET /dnszone/{id}/records/scan", "/dnszone/ZONE/records/scan", ""},
 	{"GET /dnszone/{zoneId}/records", "/dnszone/ZONE/records", ""},
 	{"PUT /dnszone/{zoneId}/records", "/dnszone/ZONE/records", `{"Type":3,"Name":"new","Value":"v","Ttl":300}`},
@@ -65,6 +65,8 @@ func newScopedEnv(t *testing.T) *scopedEnv {
 	recs = []Record{{Type: 3, Name: "txt", Value: "v", TTL: 300}}
 	e.other = s.AddZoneWithRecords("two.example", recs)
 	e.oRec = recs[0].ID
+	s.StartScan(e.zone)          // or there is no scan result to get
+	s.SetDelegated(e.zone, true) // or bunny.net refuses a certificate for it
 	return e
 }
 
@@ -152,18 +154,38 @@ func TestScopedKey_Zones(t *testing.T) {
 	}
 }
 
-// TestScopedKey_ScanByDomain: without a zone ID a scan needs all zones.
+// TestScopedKey_ScanByDomain: a domain counts as the zone with that domain.
 func TestScopedKey_ScanByDomain(t *testing.T) {
 	e := newScopedEnv(t)
 	e.s.AddScopedKey(ScopedKey{Key: "limited", Permissions: allPermissions, ZoneIDs: []int64{e.zone}})
 	e.s.AddScopedKey(ScopedKey{Key: "all", Permissions: []string{PermissionUpdate}})
 	const path = "/dnszone/records/scan"
-	for _, body := range []string{`{"Domain":"one.example"}`, `not json`} {
+	for _, body := range []string{`{"Domain":"one.example"}`, `{"Domain":"two.example"}`, `{"Domain":"unknown.example"}`} {
+		if status, resp := e.do(t, "all", http.MethodPost, path, body); status != http.StatusOK {
+			t.Errorf("key for all zones, %s: got %d %s", body, status, resp)
+		}
+	}
+	if status, resp := e.do(t, "limited", http.MethodPost, path, `{"Domain":"One.example"}`); status != http.StatusOK {
+		t.Errorf("own zone: got %d %s", status, resp)
+	}
+	for _, body := range []string{`{"Domain":"two.example"}`, `{"Domain":"unknown.example"}`, `not json`} {
 		status, resp := e.do(t, "limited", http.MethodPost, path, body)
 		wantForbidden(t, status, resp)
 	}
-	if status, resp := e.do(t, "all", http.MethodPost, path, `{"Domain":"one.example"}`); status != http.StatusOK {
-		t.Errorf("key for all zones: got %d %s", status, resp)
+}
+
+// TestScopedKey_ForbiddenBody: the two spellings of the real API.
+func TestScopedKey_ForbiddenBody(t *testing.T) {
+	e := newScopedEnv(t)
+	e.s.AddScopedKey(ScopedKey{Key: testScopedKey, Permissions: []string{PermissionCreate}})
+	for path, want := range map[string]string{
+		"/dnszone":              `{"errorKey":"scopedApiKey.forbidden","message":"The scoped API key does not have permission to perform this action.","field":"ScopedApiKey"}`,
+		"/dnszone/1/export":     `{"errorKey":"scopedApiKey.forbidden","message":"The scoped API key does not have permission to perform this action.","field":"ScopedApiKey"}`,
+		"/dnszone/1/statistics": `{"ErrorKey":"scopedApiKey.forbidden","Field":"ScopedApiKey","Message":"The scoped API key does not have permission to perform this action."}`,
+	} {
+		if status, body := e.do(t, testScopedKey, http.MethodGet, path, ""); status != http.StatusForbidden || body != want {
+			t.Errorf("GET %s: %d %s", path, status, body)
+		}
 	}
 }
 

@@ -2,7 +2,6 @@ package admin
 
 import (
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	internalMiddleware "github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
@@ -16,11 +15,10 @@ func (h *Handler) NewRouter() chi.Router {
 		"allowed_actions", "record_types", "level", "is_admin",
 	}
 
-	// Middleware (order matters)
+	// Middleware (order matters). Panics are handled by the main router.
 	r.Use(internalMiddleware.RequestID)                // Request ID first
 	r.Use(internalMiddleware.MaxBodySize(1 << 20))     // 1MB limit, before anything reads the body
 	r.Use(internalMiddleware.RequestLogging(h.logger)) // Method, path and size only
-	r.Use(middleware.Recoverer)                        // Panic recovery
 
 	// Public endpoints (no auth)
 	r.Get("/health", h.HandleHealth)

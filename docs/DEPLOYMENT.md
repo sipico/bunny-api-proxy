@@ -28,7 +28,7 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 4. [Initial Setup](#initial-setup)
 5. [Configuration Reference](#configuration-reference)
 6. [Security Recommendations](#security-recommendations)
-7. [Rate Limiting](#rate-limiting)
+7. [Allow List and Rate Limiting](#allow-list-and-rate-limiting)
 8. [Production Deployment Patterns](#production-deployment-patterns)
 9. [Backup and Recovery](#backup-and-recovery)
 10. [Upgrading](#upgrading)
@@ -59,7 +59,7 @@ Before deployment, you'll need:
 
 1. **bunny.net API Key** (called the master key in this guide)
    - Used for every request to bunny.net, and once to create the first admin token
-   - Recommended: a scoped bunny.net key with only `DnsZone` permissions, for all DNS zones. See [which key to use](SECURITY.md#bunnynet-master-api-key-management). The account key works too, but gives access to your whole bunny.net account
+   - Recommended: a scoped bunny.net key with only the `DnsZone` permissions and zones you need. See [which key to use](SECURITY.md#bunnynet-master-api-key-management). The account key works too, but gives access to your whole bunny.net account
 
 ## Quick Start (Docker)
 
@@ -72,7 +72,7 @@ docker run -d \
   --name bunny-api-proxy \
   -e BUNNY_API_KEY="your-bunny-net-api-key" \
   -e LOG_LEVEL="info" \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
 ```
@@ -85,8 +85,33 @@ docker run -d \
 | `--name bunny-api-proxy` | Assign a container name for easier management |
 | `-e BUNNY_API_KEY` | **Required**: Your bunny.net API key |
 | `-e LOG_LEVEL` | Optional: info (default), debug, warn, or error |
-| `-p 8080:8080` | Map container port 8080 to host port 8080 |
-| `-v bunny-proxy-data:/data` | Mount Docker volume for persistent database storage |
+| `-p 127.0.0.1:8080:8080` | Make the API reachable on port 8080 of this machine only |
+| `-v bunny-proxy-data:/data` | Keep the database in a Docker volume. Without it, all tokens are lost when the container is replaced |
+
+Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([example](#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
+
+### Verify where a download came from
+
+Images and binaries have a signed attestation: proof that a workflow on this repository's `main` branch built them, and from which commit. **Release 2026.11.1 and older, and images built before attestations were added, have none:** for those the commands below fail with `HTTP 404`.
+
+You need the [GitHub CLI](https://cli.github.com/) (`gh`, logged in).
+
+**Image.** Check the exact image you pulled, by its digest. A tag such as `latest` can move to another image in the meantime.
+
+```bash
+docker pull ghcr.io/sipico/bunny-api-proxy:latest
+IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/sipico/bunny-api-proxy:latest)
+gh attestation verify "oci://$IMAGE" --repo sipico/bunny-api-proxy --source-ref refs/heads/main
+echo "$IMAGE"   # run this one: ghcr.io/sipico/bunny-api-proxy@sha256:...
+```
+
+**Downloaded release binary.** `VERSION` and `ARCH` as in [the download](#pattern-2-systemd-service-bare-metal):
+
+```bash
+gh attestation verify "bunny-api-proxy-$VERSION-linux-$ARCH" --repo sipico/bunny-api-proxy --source-ref refs/heads/main
+```
+
+If the command fails for a newer version, do not use that image or binary.
 
 ### Verify Deployment
 
@@ -115,13 +140,12 @@ For easier multi-container deployments and configuration management, use Docker 
 Create a file named `docker-compose.yml`:
 
 ```yaml
-version: '3.8'
-
 services:
   bunny-api-proxy:
     image: ghcr.io/sipico/bunny-api-proxy:latest
     container_name: bunny-api-proxy
     restart: unless-stopped
+    stop_grace_period: 50s
 
     environment:
       BUNNY_API_KEY: ${BUNNY_API_KEY}  # Required
@@ -130,13 +154,13 @@ services:
       DATABASE_PATH: /data/proxy.db
 
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"  # only this machine; use a reverse proxy with TLS for others
 
     volumes:
       - bunny-proxy-data:/data
 
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "/app/bunny-api-proxy", "health"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -147,12 +171,15 @@ volumes:
     driver: local
 ```
 
+When stopped, the proxy first finishes the requests in progress, for at most 45 seconds. A second signal (Ctrl-C again) stops it at once. By default, Docker kills it after 10 seconds and Kubernetes after 30. So the examples in this guide give it 50 seconds: `stop_grace_period: 50s` in Docker Compose, `terminationGracePeriodSeconds: 50` in Kubernetes and `TimeoutStopSec=50s` in systemd. With `docker run`, add `--stop-timeout 50`.
+
 ### Environment File
 
 Create a `.env` file in the same directory:
 
 ```bash
-BUNNY_API_KEY=your-bunny-net-api-key  # Required
+# Required
+BUNNY_API_KEY=your-bunny-net-api-key
 LOG_LEVEL=info
 ```
 
@@ -178,88 +205,30 @@ docker compose up -d
 
 ### Production Docker Compose with Reverse Proxy
 
-For production deployments, use a reverse proxy with TLS termination. Below is an example with Traefik:
-
-```yaml
-version: '3.8'
-
-services:
-  bunny-api-proxy:
-    image: ghcr.io/sipico/bunny-api-proxy:latest
-    container_name: bunny-api-proxy
-    restart: unless-stopped
-
-    environment:
-      BUNNY_API_KEY: ${BUNNY_API_KEY}  # Required
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-      LISTEN_ADDR: ":8080"
-      DATABASE_PATH: /data/proxy.db
-
-    volumes:
-      - bunny-proxy-data:/data
-
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.bunny-api-proxy.rule=Host(`${PROXY_HOSTNAME}`)"
-      - "traefik.http.routers.bunny-api-proxy.entrypoints=websecure"
-      - "traefik.http.routers.bunny-api-proxy.tls.certresolver=letsencrypt"
-      - "traefik.http.services.bunny-api-proxy.loadbalancer.server.port=8080"
-
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
-
-    networks:
-      - traefik-network
-
-  traefik:
-    image: traefik:v2.10
-    container_name: traefik
-    restart: unless-stopped
-
-    environment:
-      TRAEFIK_API_INSECURE: "false"
-      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
-      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
-      TRAEFIK_PROVIDERS_DOCKER: "true"
-      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
-      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE_ENTRYPOINT: web
-      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ACME_EMAIL}
-      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /acme.json
-
-    ports:
-      - "80:80"
-      - "443:443"
-
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - traefik-acme:/acme.json
-
-    networks:
-      - traefik-network
-
-volumes:
-  bunny-proxy-data:
-    driver: local
-  traefik-acme:
-    driver: local
-
-networks:
-  traefik-network:
-    driver: bridge
-```
-
-For this setup, update your `.env` file:
+For production deployments, use a reverse proxy with TLS termination. [`examples/docker-compose.traefik.yml`](../examples/docker-compose.traefik.yml) is a complete example with Traefik: a certificate from Let's Encrypt, `/admin` only for your own addresses, and rate limits. Get the files and prepare them:
 
 ```bash
-BUNNY_API_KEY=your-bunny-net-api-key  # Required
-LOG_LEVEL=info
+git clone https://github.com/sipico/bunny-api-proxy.git
+cd bunny-api-proxy
+cp .env.example .env
+mkdir -p examples/data examples/traefik/certs
+```
+
+Set `BUNNY_API_KEY` in `.env` and add:
+
+```bash
 PROXY_HOSTNAME=api-proxy.example.com
 ACME_EMAIL=admin@example.com
+ADMIN_ALLOWED_IPS=192.0.2.10/32
 ```
+
+`ADMIN_ALLOWED_IPS` is the address or network from which you manage tokens; separate more than one with commas. Then start it:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.traefik.yml up -d
+```
+
+For nginx, see [Pattern 3](#pattern-3-nginx-reverse-proxy).
 
 ## Initial Setup
 
@@ -443,15 +412,23 @@ LOG_LEVEL=debug
     - Never backup credentials alongside unencrypted database files
     - Consider using encrypted volumes (LUKS, BitLocker, etc.)
 
-## Rate Limiting
+## Allow List and Rate Limiting
 
-Rate limiting **must be configured at your reverse proxy** (nginx, Traefik, HAProxy, etc.) using these minimum recommended values:
+Both **must be configured at your reverse proxy**. The examples in this repository do: [Traefik with Docker Compose](../examples/docker-compose.traefik.yml), [Traefik on Kubernetes](../examples/kubernetes/ingress.yaml.example) and [nginx](#pattern-3-nginx-reverse-proxy).
 
-| Endpoint | Limit | Notes |
-|----------|-------|-------|
-| `/admin/api/*` | 10 req/s per IP | Protects against brute-force attacks |
-| `/dnszone/*` | 50 req/s per IP | Allows normal ACME client usage |
-| `/health`, `/ready` | Unlimited | Must not be rate limited |
+| Endpoint | Who | Limit per address | At once (burst) |
+|----------|-----|-------------------|-----------------|
+| `/admin` | Only your own addresses | 10 req/s | 20 |
+| `/dnszone` | Everyone with a token | 50 req/s | 100 |
+| `/health`, `/ready` | Everyone | None | |
+
+More requests get `429 Too Many Requests`. An ACME client needs only a few requests per domain, one after the other, so it stays far below these limits.
+
+**The address must be the real one.** The examples use the address of the connection. They ignore the `X-Forwarded-For` header, because a client can put any address in it.
+
+- **Behind another load balancer or CDN**, every connection comes from there. Tell your reverse proxy to take the client's address from the header, but only for connections from that load balancer: [`depth`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/#ipstrategy) in Traefik (for the allow list and the rate limits), [`set_real_ip_from`](https://nginx.org/en/docs/http/ngx_http_realip_module.html) in nginx. Nobody may be able to go around the load balancer.
+- **In Docker**, Traefik can see the gateway of the Docker network instead of the client: for connections from the same machine, and for IPv6 if the Docker network has no IPv6. Never put that gateway (such as `172.18.0.1`) in the allow list: then everyone who connects over IPv6 may use `/admin`.
+- **With rootless Docker**, the reverse proxy may see one address for all clients. Allow list and rate limits per address do not work then. We did not test this setup.
 
 **Why not in the application?** Rate limiting belongs at the reverse proxy layer for:
 - Consistent protection across all endpoints without code duplication
@@ -459,7 +436,7 @@ Rate limiting **must be configured at your reverse proxy** (nginx, Traefik, HAPr
 - Separation of concerns: proxy handles logic, reverse proxy handles infrastructure
 - Per-IP tracking is more accurate at the edge (before load balancers)
 
-Refer to your reverse proxy's documentation for implementation (e.g., nginx `limit_req`, Traefik `ratelimit` middleware). See [SECURITY.md](SECURITY.md#41-rate-limiting) for additional security rationale.
+See [SECURITY.md](SECURITY.md#ddos-attacks--rate-limiting) for additional security rationale.
 
 ## Production Deployment Patterns
 
@@ -505,6 +482,8 @@ metadata:
   name: bunny-api-proxy
 spec:
   replicas: 1  # SQLite doesn't support concurrent writes
+  strategy:
+    type: Recreate  # never two pods on the same database
   selector:
     matchLabels:
       app: bunny-api-proxy
@@ -513,6 +492,9 @@ spec:
       labels:
         app: bunny-api-proxy
     spec:
+      terminationGracePeriodSeconds: 50
+      securityContext:
+        fsGroup: 65532  # the image's user must be able to write to the volume
       containers:
       - name: bunny-api-proxy
         image: ghcr.io/sipico/bunny-api-proxy:latest
@@ -593,11 +575,14 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" ;;
 esac
 BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH"
-curl -fLO "$BASE/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
-sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
+# Installs only if the checksum is right (OK)
+curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH" &&
+  curl -fLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 ```
+
+`SHA256SUMS` only shows that the download is complete. To check where a release after 2026.11.1 came from, see [Verify where a download came from](#verify-where-a-download-came-from).
 
 **Or build from source:**
 ```bash
@@ -621,9 +606,11 @@ Group=bunny
 WorkingDirectory=/var/lib/bunny-api-proxy
 
 # Environment variables
-EnvironmentFile=/etc/bunny-api-proxy/env  # Contains BUNNY_API_KEY
+# The file contains BUNNY_API_KEY
+EnvironmentFile=/etc/bunny-api-proxy/env
 Environment="LOG_LEVEL=info"
-Environment="LISTEN_ADDR=:8080"
+# Only for this machine: put a reverse proxy with TLS in front (Pattern 3)
+Environment="LISTEN_ADDR=127.0.0.1:8080"
 Environment="DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db"
 
 # Security hardening
@@ -637,6 +624,7 @@ ReadWritePaths=/var/lib/bunny-api-proxy
 ExecStart=/usr/local/bin/bunny-api-proxy
 Restart=on-failure
 RestartSec=10
+TimeoutStopSec=50s
 
 # Logging
 StandardOutput=journal
@@ -675,21 +663,34 @@ sudo journalctl -u bunny-api-proxy -f
 
 ### Pattern 3: nginx Reverse Proxy
 
-For TLS termination and load balancing:
+For TLS termination, the allow list and the rate limits. First get a certificate (this uses port 80):
+
+```bash
+sudo apt-get install -y nginx certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d api-proxy.example.com
+```
+
+Then create `/etc/nginx/sites-available/bunny-api-proxy`:
 
 ```nginx
+# Per client address: 10 MB remembers about 160,000 addresses
+limit_req_zone $binary_remote_addr zone=bunny_admin:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=bunny_api:10m rate=50r/s;
+
 upstream bunny_api_proxy {
-    server localhost:8080;
+    server 127.0.0.1:8080;
 }
 
 server {
     listen 80;
+    listen [::]:80;  # IPv6; leave out both [::] lines if the machine has none
     server_name api-proxy.example.com;
     return 301 https://$server_name$request_uri;
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
     server_name api-proxy.example.com;
 
     # SSL configuration
@@ -703,39 +704,65 @@ server {
 
     # Security headers
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Frame-Options "DENY" always;
     add_header X-Content-Type-Options "nosniff" always;
+    # The proxy sends these two as well: do not send them twice
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header X-Content-Type-Options;
     add_header X-XSS-Protection "1; mode=block" always;
 
     # Proxy configuration
-    location / {
-        proxy_pass http://bunny_api_proxy;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 15s;
+    proxy_send_timeout 15s;
+    # Longer than the 40s after which the proxy itself gives up
+    proxy_read_timeout 45s;
 
-        # Timeouts
-        proxy_connect_timeout 15s;
-        proxy_send_timeout 15s;
-        proxy_read_timeout 15s;
+    # nginx decodes and shortens a path (%2f, //, /../) before it chooses a
+    # location below, but passes on the original. With such a path, someone
+    # could go around the allow list and the rate limits. The API needs none of
+    # these, so only plain paths are accepted.
+    if ($request_uri !~ "^(/[A-Za-z0-9_-]+)*/?([?]|$)") {
+        return 404;
     }
 
-    # Health check endpoint (no proxy needed)
-    location /health {
+    # Too many requests: 429 instead of nginx's default 503
+    limit_req_status 429;
+
+    # The DNS API
+    location / {
+        limit_req zone=bunny_api burst=100 nodelay;
+        proxy_pass http://bunny_api_proxy;
+    }
+
+    # The admin API: only for these addresses
+    location /admin {
+        allow 192.0.2.10;  # CHANGE THIS to your own address or network (also IPv6)
+        deny all;
+        limit_req zone=bunny_admin burst=20 nodelay;
+        proxy_pass http://bunny_api_proxy;
+    }
+
+    # Health checks: no rate limit
+    location = /health {
+        access_log off;
+        proxy_pass http://bunny_api_proxy;
+    }
+    location = /ready {
         access_log off;
         proxy_pass http://bunny_api_proxy;
     }
 }
 ```
 
-Enable with Certbot:
+Enable it:
 ```bash
-sudo certbot --nginx -d api-proxy.example.com
-sudo systemctl reload nginx
+sudo ln -s /etc/nginx/sites-available/bunny-api-proxy /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ## Backup and Recovery
@@ -881,7 +908,7 @@ docker rm bunny-api-proxy
 docker run -d \
   --name bunny-api-proxy \
   -e BUNNY_API_KEY="your-bunny-net-api-key" \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
 
@@ -947,8 +974,10 @@ Already included in Dockerfile:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+  CMD ["/app/bunny-api-proxy", "health"]
 ```
+
+The image has no shell, `wget` or `curl`, so a health check of your own must use this command too.
 
 ### Monitoring with Prometheus
 
@@ -963,33 +992,23 @@ The proxy exports Prometheus metrics on an internal-only listener for security (
 scrape_configs:
   - job_name: 'bunny-api-proxy'
     static_configs:
-      - targets: ['localhost:9090']  # Internal metrics listener
+      - targets: ['localhost:9090']  # In Docker Compose: bunny-api-proxy:9090
     metrics_path: '/metrics'
 ```
 
-**For Docker Compose** (expose internal listener for monitoring):
+**For Docker Compose**, add this in `docker-compose.override.yml`. Prometheus reads the metrics over the network that both containers share, so the proxy publishes no port for them:
 ```yaml
 services:
   bunny-api-proxy:
-    image: ghcr.io/sipico/bunny-api-proxy:latest
     environment:
-      METRICS_LISTEN_ADDR: ":9090"  # Expose on all interfaces in container
-    ports:
-      - "8080:8080"   # Public API
-      - "9090:9090"   # Internal metrics (restrict access in production)
-    # ... other config ...
+      METRICS_LISTEN_ADDR: ":9090"  # Reachable in the Docker network, not outside
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
     ports:
-      - "9090:9090"
-    # Only expose prometheus on localhost in production
-    networks:
-      - monitoring
+      - "127.0.0.1:9091:9090"  # Prometheus itself, only on this machine
 ```
 
 **Security note**: In production, restrict access to the metrics listener (port 9090) to authorized monitoring systems only. Do not expose it to the public internet.
@@ -1004,6 +1023,7 @@ services:
 4. **Request latency**: Time to respond to requests
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
+7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
 
 ### Sample Monitoring Setup (ELK Stack)
 
@@ -1113,9 +1133,9 @@ docker logs bunny-api-proxy
 |-------|----------|
 | `BUNNY_API_KEY environment variable is required` | Add `-e BUNNY_API_KEY=...` to docker run with your bunny.net API key |
 | `bunny.net key is invalid, expired or deleted` (the proxy runs, but every request to bunny.net fails) | [Replace the key](SECURITY.md#bunnynet-master-api-key-management) |
-| `bunny.net key cannot list all zones` | Check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
+| `bunny.net key is limited: it cannot list all zones` | Fine if you limited the key to the zones of your tokens and the same line has empty `zones_refused` and `zones_not_found`, and no `zones_not_checked` or `error`. Otherwise check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
 | `address already in use` | Change port or stop existing container |
-| `permission denied` | Run with `--user 1000:1000` or ensure volume permissions |
+| `permission denied` or `unable to open database file` | The container runs as UID 65532, which must own the data directory; see [Volume Permissions](SECURITY.md#44-container-security) |
 
 ### Database Errors
 

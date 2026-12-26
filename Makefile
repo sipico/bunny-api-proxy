@@ -1,4 +1,4 @@
-.PHONY: test coverage lint tidy build setup install-hooks fmt fmt-check pre-commit-check
+.PHONY: test coverage lint tidy build setup install-hooks fmt fmt-check fix-check pre-commit-check
 
 # Run tests with coverage
 test:
@@ -34,8 +34,16 @@ fmt-check:
 	fi
 	@echo "✅ All code is properly formatted!"
 
-# Run all pre-commit checks (format, lint, tidy, test)
-pre-commit-check: fmt-check
+# Check that go fix has nothing to modernise. The tag adds the E2E tests.
+fix-check:
+	@echo "Checking go fix..."
+	@if ! go fix -diff -tags e2e ./...; then \
+		echo "Run 'go fix -tags e2e ./...' and commit the changes shown above"; \
+		exit 1; \
+	fi
+
+# Run all pre-commit checks (format, go fix, lint, tidy, test)
+pre-commit-check: fmt-check fix-check
 	@echo "Running linter..."
 	@golangci-lint run
 	@echo "Checking go.mod/go.sum..."
@@ -46,17 +54,18 @@ pre-commit-check: fmt-check
 	@echo "✅ All pre-commit checks passed! Safe to commit."
 
 # Build binary
+BINARY ?= bunny-api-proxy
 build:
-	go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+	go build -o $(BINARY) ./cmd/bunny-api-proxy
 
 # Setup development environment (run once after cloning)
 setup: install-hooks
 	@echo "Development environment ready!"
 
-# Install git hooks via lefthook
+# Install git hooks via lefthook. tools/go.mod pins its version.
 install-hooks:
 	@echo "Installing lefthook..."
-	@go install github.com/evilmartians/lefthook@latest
+	@cd tools && GOBIN=$(shell go env GOPATH)/bin go install tool
 	@echo "Installing git hooks..."
 	@$(shell go env GOPATH)/bin/lefthook install
 	@echo "Git hooks installed successfully!"

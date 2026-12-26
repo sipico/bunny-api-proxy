@@ -25,16 +25,15 @@ type Handler struct {
 	logger    *slog.Logger
 	logLevel  *slog.LevelVar
 	bootstrap *auth.BootstrapService
+	zones     ZoneGetter // nil: zones of new tokens are not checked
 }
 
-// Storage interface for admin operations
+// Storage is what the admin API reads and writes.
 type Storage interface {
 	// Health check
 	Ping(ctx context.Context) error
-	Close() error
 
 	// Unified token operations
-	CreateToken(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error)
 	CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error)
 	GetTokenByID(ctx context.Context, id int64) (*storage.Token, error)
 	GetTokenByHash(ctx context.Context, keyHash string) (*storage.Token, error)
@@ -44,7 +43,6 @@ type Storage interface {
 
 	// Unified permission operations
 	AddPermissionForToken(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error)
-	RemovePermission(ctx context.Context, permID int64) error
 	RemovePermissionForToken(ctx context.Context, tokenID, permID int64) error
 	GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
 }

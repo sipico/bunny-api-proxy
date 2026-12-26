@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,34 @@ func TestMaxBodySizeAllowsSmallBodies(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("expected status OK, got %d", w.Code)
+	}
+}
+
+// TestDecodeJSON checks that a body over the limit is always reported, also
+// when the JSON value itself is not over it, and is not confused with a body
+// that is not valid.
+func TestDecodeJSON(t *testing.T) {
+	t.Parallel()
+	const value = `{"a":1}`
+	for _, tt := range []struct {
+		name, body, text string
+		wantErr          bool
+	}{
+		{"at the limit", value + strings.Repeat(" ", 3), "", false},
+		{"rest over the limit", value + strings.Repeat(" ", 4), "the request body is larger than 10 bytes", true},
+		{"value over the limit", `{"a":"12345"}`, "the request body is larger than 10 bytes", true},
+		{"not JSON", "{", "", true},
+		{"empty", "", "", true},
+	} {
+		var err error
+		handler := MaxBodySize(10)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			var v map[string]any
+			err = DecodeJSON(r, &v)
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body)))
+		text, tooLarge := BodyTooLarge(err)
+		if (err != nil) != tt.wantErr || text != tt.text || tooLarge != (tt.text != "") {
+			t.Errorf("%s: error %v, too large %v %q; want error %v, %q", tt.name, err, tooLarge, text, tt.wantErr, tt.text)
+		}
 	}
 }

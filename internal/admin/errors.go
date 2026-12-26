@@ -3,12 +3,17 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // Standard error codes for API responses.
 const (
 	// ErrCodeInvalidRequest indicates a malformed request body.
 	ErrCodeInvalidRequest = "invalid_request"
+
+	// ErrCodeRequestTooLarge indicates a request body over the size limit.
+	ErrCodeRequestTooLarge = "request_too_large"
 
 	// ErrCodeInvalidCredentials indicates invalid or missing API key.
 	ErrCodeInvalidCredentials = "invalid_credentials"
@@ -21,6 +26,9 @@ const (
 
 	// ErrCodeCannotDeleteLastAdmin indicates last admin protection.
 	ErrCodeCannotDeleteLastAdmin = "cannot_delete_last_admin"
+
+	// ErrCodeDuplicatePermission indicates a second permission for a zone.
+	ErrCodeDuplicatePermission = "duplicate_permission"
 
 	// ErrCodeNoAdminTokenExists indicates first token must be admin.
 	ErrCodeNoAdminTokenExists = "no_admin_token_exists"
@@ -39,6 +47,16 @@ type APIError struct {
 // WriteError writes a JSON error response with the given status code, error code, and message.
 func WriteError(w http.ResponseWriter, status int, code, message string) {
 	WriteErrorWithHint(w, status, code, message, "")
+}
+
+// writeBodyError answers a request whose body is too large (413) or not
+// usable (400 with the given message).
+func writeBodyError(w http.ResponseWriter, err error, message string) {
+	if text, tooLarge := middleware.BodyTooLarge(err); tooLarge {
+		WriteError(w, http.StatusRequestEntityTooLarge, ErrCodeRequestTooLarge, text)
+		return
+	}
+	WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, message)
 }
 
 // WriteErrorWithHint writes a JSON error response with an optional hint for resolving the error.

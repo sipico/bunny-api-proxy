@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,6 +29,11 @@ type ScopedKey struct {
 	Permissions []string
 	ZoneIDs     []int64   // the only zones the key may use; empty = all zones
 	ExpiresAt   time.Time // zero = never
+
+	// Set for keys made through POST /apikey/scoped.
+	id, name  string
+	resources map[string][]string
+	noZones   bool // Resources has no DNS zone: the key covers none
 }
 
 // scopedPermissions lists, per route, the permissions bunny.net accepts from
@@ -99,15 +105,29 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			writeUnauthorized(w)
 			return
 		}
-		if !scoped.hasAnyPermission(accepted) || !scoped.coversZone(requestZoneID(r)) {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusForbidden)
-			//nolint:errcheck // Error responses are best effort
-			w.Write([]byte(`{"ErrorKey":"scopedApiKey.forbidden","Message":"The scoped API key does not have permission to perform this action."}`))
+		if !scoped.hasAnyPermission(accepted) || !scoped.coversZone(s.requestZoneID(r)) {
+			writeForbidden(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// writeForbidden refuses a scoped key like the real API (measured on
+// 2026-12-25 with cmd/scopedkeys): the fields start with a capital on some
+// endpoints and with a small letter on the others.
+func writeForbidden(w http.ResponseWriter, r *http.Request) {
+	const message = "The scoped API key does not have permission to perform this action."
+	body := `{"errorKey":"scopedApiKey.forbidden","message":"` + message + `","field":"ScopedApiKey"}`
+	for _, end := range []string{"/dnssec", "/statistics", "/records/scan"} {
+		if strings.HasSuffix(r.URL.Path, end) {
+			body = `{"ErrorKey":"scopedApiKey.forbidden","Field":"ScopedApiKey","Message":"` + message + `"}`
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	//nolint:errcheck // Error responses are best effort
+	w.Write([]byte(body))
 }
 
 func writeUnauthorized(w http.ResponseWriter) {
@@ -125,11 +145,11 @@ func (k *ScopedKey) hasAnyPermission(accepted []string) bool {
 // request without a zone ID (list, create, check availability), which
 // bunny.net always counts as a request for all zones.
 func (k *ScopedKey) coversZone(id int64) bool {
-	return len(k.ZoneIDs) == 0 || slices.Contains(k.ZoneIDs, id)
+	return !k.noZones && len(k.ZoneIDs) == 0 || slices.Contains(k.ZoneIDs, id)
 }
 
-// requestZoneID returns the zone ID a request names, or 0.
-func requestZoneID(r *http.Request) int64 {
+// requestZoneID returns the ID of the zone a request is about, or 0.
+func (s *Server) requestZoneID(r *http.Request) int64 {
 	param := chi.URLParam(r, "zoneId")
 	if param == "" {
 		param = chi.URLParam(r, "id")
@@ -142,15 +162,18 @@ func requestZoneID(r *http.Request) int64 {
 		return id
 	}
 	if chi.RouteContext(r.Context()).RoutePattern() == "/dnszone/records/scan" {
-		return scanZoneID(r)
+		return s.scanZoneID(r)
 	}
 	return 0
 }
 
-// scanZoneID returns the zone ID in the body of POST /dnszone/records/scan,
-// or 0. That a scan with only a domain needs a key for all zones is our
-// assumption: bunny.net does not document it.
-func scanZoneID(r *http.Request) int64 {
+// scanZoneID returns the zone of a POST /dnszone/records/scan, or 0. A scan
+// names a zone ID or a domain; like the real API, a domain counts as the zone
+// with that domain. That a domain without a zone needs a key for all zones is
+// our assumption; cmd/scopedkeys checks it. That invalid JSON and an empty
+// body count as a request without a zone, so that a key limited to zones gets
+// 403 and not 400, is also an assumption, and nothing checks that one.
+func (s *Server) scanZoneID(r *http.Request) int64 {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return 0
@@ -158,9 +181,20 @@ func scanZoneID(r *http.Request) int64 {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	var req struct {
 		ZoneID int64 `json:"ZoneId"`
+		Domain string
 	}
 	if json.Unmarshal(body, &req) != nil {
 		return 0
 	}
-	return req.ZoneID
+	if req.ZoneID != 0 {
+		return req.ZoneID
+	}
+	s.state.mu.RLock()
+	defer s.state.mu.RUnlock()
+	for id, zone := range s.state.zones {
+		if strings.EqualFold(zone.Domain, req.Domain) {
+			return id
+		}
+	}
+	return 0
 }

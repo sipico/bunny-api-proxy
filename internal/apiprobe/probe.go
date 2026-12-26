@@ -18,11 +18,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
 // ZoneSuffix marks zones created by the probe.
@@ -65,6 +68,7 @@ func New(cfg Config) *Prober {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 30 * time.Second}
 	}
+	cfg.Client = bunny.NoRedirects(cfg.Client) // the key goes only to BaseURL
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	return &Prober{cfg: cfg}
 }
@@ -146,9 +150,7 @@ type recordSample struct {
 func recordSamples() []recordSample {
 	rec := func(typ int, name, value string, extra map[string]any) recordSample {
 		b := map[string]any{"Type": typ, "Name": name, "Value": value, "Ttl": 300}
-		for k, v := range extra {
-			b[k] = v
-		}
+		maps.Copy(b, extra)
 		return recordSample{typ: typ, name: name, body: b}
 	}
 	return []recordSample{
@@ -204,6 +206,18 @@ func (p *Prober) Run(ctx context.Context) {
 
 	// The real API answers 400 dnszone.name_taken; the spec documents 400.
 	p.do(ctx, "create zone again", http.MethodPost, "/dnszone", nil, map[string]any{"Domain": p.Domain()}, "")
+	// How the list searches is not documented; see the recordings.
+	name, _, _ := strings.Cut(p.Domain(), ".")
+	for _, search := range [][2]string{
+		{"exact", p.Domain()},
+		{"uppercase", strings.ToUpper(p.Domain())},
+		{"start", name[:len(name)-1]},
+		{"middle", name[1 : len(name)-1]},
+		{"end", "probe.xyz"},
+		{"subdomain", "www." + p.Domain()},
+	} {
+		p.do(ctx, "search zones: "+search[0], http.MethodGet, "/dnszone", url.Values{"search": {search[1]}}, nil, "")
+	}
 	p.do(ctx, "get zone", http.MethodGet, zone, nil, nil, "")
 	p.do(ctx, "get zone (view=Lite)", http.MethodGet, zone, url.Values{"view": {"1"}}, nil, "")
 
@@ -240,14 +254,54 @@ func (p *Prober) Run(ctx context.Context) {
 	p.do(ctx, "zone statistics", http.MethodGet, zone+"/statistics", nil, nil, "")
 	p.do(ctx, "enable DNSSEC", http.MethodPost, zone+"/dnssec", nil, nil, "")
 	p.do(ctx, "disable DNSSEC", http.MethodDelete, zone+"/dnssec", nil, nil, "")
+	// The spec documents 404 "No scan found"; mockbunny relies on it.
+	p.do(ctx, "get record scan result before a scan", http.MethodGet, zone+"/records/scan", nil, nil, "")
 	p.do(ctx, "trigger record scan", http.MethodPost, "/dnszone/records/scan", nil, map[string]any{"ZoneId": zoneID}, "")
 	p.do(ctx, "get record scan result", http.MethodGet, zone+"/records/scan", nil, nil, "")
+
+	if txtID != 0 {
+		p.partialUpdates(ctx, zone, txtID)
+	}
+	// Which defaults bunny.net uses.
+	minimal := p.do(ctx, "add record with only Type, Name and Value", http.MethodPut, zone+"/records", nil,
+		map[string]any{"Type": 3, "Name": "minimal", "Value": "probe-minimal"}, "")
+	if id := idOf(minimal); id != 0 {
+		recordIDs = append(recordIDs, id)
+	}
 
 	for i, id := range recordIDs {
 		rec := fmt.Sprintf("%s/records/%d", zone, id)
 		p.do(ctx, "delete record", http.MethodDelete, rec, nil, nil, "")
 		if i == 0 {
 			p.do(ctx, "delete record again", http.MethodDelete, rec, nil, nil, "")
+		}
+	}
+}
+
+// partialUpdates shows what an update does to the fields that are not in the
+// request, or null in it: the list after each update has the record. Before
+// each of them, an update with many fields gives those fields values that are
+// not the default, so that a reset by one step does not hide the next.
+func (p *Prober) partialUpdates(ctx context.Context, zone string, txtID int64) {
+	for _, u := range []struct {
+		step string
+		body map[string]any
+	}{
+		{"only Type and Value", map[string]any{"Type": 3, "Value": "probe-partial"}},
+		{"only Value", map[string]any{"Value": "probe-no-type"}},
+		{"null values", map[string]any{"Type": 3, "Value": "probe-null", "Ttl": nil, "Comment": nil, "Disabled": nil, "AutoSslIssuance": nil}},
+		{"no fields", map[string]any{}},
+	} {
+		for _, update := range []struct {
+			step string
+			body map[string]any
+		}{
+			{"many fields before " + u.step, map[string]any{"Type": 3, "Name": "_acme-challenge", "Value": "probe-many", "Ttl": 120,
+				"Weight": 5, "Priority": 6, "Comment": "probe comment", "Disabled": true, "AutoSslIssuance": false}},
+			u,
+		} {
+			p.do(ctx, "update with "+update.step, http.MethodPost, fmt.Sprintf("%s/records/%d", zone, txtID), nil, update.body, "")
+			p.do(ctx, "list records after the update with "+update.step, http.MethodGet, zone+"/records", url.Values{"type": {"3"}}, nil, "")
 		}
 	}
 }
@@ -319,7 +373,7 @@ func sortedIDs(m map[int64]bool) []int64 {
 	for id := range m {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	return ids
 }
 

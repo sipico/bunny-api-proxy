@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,70 +34,59 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	// Post-test analysis: verify proxy health and check for anomalies
-	analyzeTestLogs()
+	// Whatever the tests saw, the proxy must still be healthy
+	if err := checkProxyAfterTests(); err != nil {
+		fmt.Fprintf(os.Stderr, "Post-test analysis: HIDDEN PROBLEM - %v\n", err)
+		code = 1
+	}
 
 	os.Exit(code)
 }
 
-// analyzeTestLogs runs after all tests and checks for hidden problems in the proxy.
-// It verifies the proxy is still healthy and checks metrics for anomalies.
-func analyzeTestLogs() {
-	// 1. Verify the proxy is still healthy after all tests
-	resp, err := http.Get(proxyURL + "/health")
+// checkProxyAfterTests looks for problems that the tests did not notice: a
+// proxy that is no longer healthy or ready, and answers with status 500.
+//
+// No test expects a 500, with mockbunny or bunny.net. The proxy only sends one
+// for a fault of its own: a panic or a database error. Errors of bunny.net and
+// answers that the proxy cannot read become 502 or 504.
+func checkProxyAfterTests() error {
+	for _, path := range []string{"/health", "/ready"} {
+		resp, err := http.Get(proxyURL + path)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET %s answers %d", path, resp.StatusCode)
+		}
+	}
+
+	metrics, err := getMetricsBodyDirect()
+	if err == nil && countRequests(metrics, "") == 0 {
+		err = fmt.Errorf("no requests in the metrics")
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: failed to check proxy health: %v\n", err)
-		return
+		if os.Getenv("METRICS_URL") != "" {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "Post-test analysis: metrics not checked (set METRICS_URL to require them): %v\n", err)
+		return nil
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: proxy health check failed with status %d\n", resp.StatusCode)
-		return
+	failed := ""
+	for line := range strings.Lines(metrics) {
+		if countRequests(line, `status="Internal Server Error"`) > 0 {
+			failed += line
+		}
 	}
-
-	// 2. Verify the readiness endpoint is still OK (database not corrupted)
-	resp2, err := http.Get(proxyURL + "/ready")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: failed to check proxy readiness: %v\n", err)
-		return
+	if failed != "" {
+		return fmt.Errorf("the proxy answered with status 500:\n%s", failed)
 	}
-	defer resp2.Body.Close()
-
-	if resp2.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: proxy readiness check failed with status %d (database may be corrupted)\n", resp2.StatusCode)
-		return
-	}
-
-	// 3. Check metrics for error counts and anomalies
-	metricsBody, err := getMetricsBodyDirect()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: failed to fetch metrics: %v\n", err)
-		return
-	}
-
-	// Check for 5xx error rate in metrics
-	// If the proxy recorded a high number of 500 errors, something is wrong
-	if strings.Contains(metricsBody, `code="500"`) {
-		// A few 500s might be expected from error-path tests, but log it
-		fmt.Fprintf(os.Stderr, "Post-test analysis: note - 500-status responses detected in metrics (may be expected from error-path tests)\n")
-	}
-
-	// 4. Check for panic recovery metrics or indicators
-	if strings.Contains(metricsBody, "panic") {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: HIDDEN PROBLEM - Panic recovery detected in metrics: a handler panicked during testing\n")
-	}
-
-	// 5. Verify the proxy handled at least some requests (sanity check)
-	if !strings.Contains(metricsBody, "bunny_proxy_") {
-		fmt.Fprintf(os.Stderr, "Post-test analysis: WARNING - metrics do not contain proxy request data after e2e test suite\n")
-	}
-
-	fmt.Fprintf(os.Stderr, "Post-test analysis: complete (proxy remains healthy)\n")
+	fmt.Fprintf(os.Stderr, "Post-test analysis: complete (proxy healthy, no answers with status 500)\n")
+	return nil
 }
 
 // getMetricsBodyDirect fetches the /metrics endpoint from the internal metrics listener.
-// This is used by post-test analysis and does not fail the test if metrics are unavailable.
+// This is used by the check after all tests, which has no testing.T.
 func getMetricsBodyDirect() (string, error) {
 	metricsURL := getEnv("METRICS_URL", "http://localhost:9090")
 	resp, err := http.Get(metricsURL + "/metrics")
@@ -250,7 +240,7 @@ func TestE2E_AddAndDeleteRecord(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Add a TXT record via proxy
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme-challenge",
 		"Value": "test-challenge-token",
@@ -288,7 +278,7 @@ func TestE2E_ListRecords(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Add test records via proxy (using the scoped key)
-	addRecord1 := map[string]interface{}{
+	addRecord1 := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme",
 		"Value": "acme-value-1",
@@ -299,7 +289,7 @@ func TestE2E_ListRecords(t *testing.T) {
 	resp1.Body.Close()
 	require.Equal(t, http.StatusCreated, resp1.StatusCode)
 
-	addRecord2 := map[string]interface{}{
+	addRecord2 := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_verify",
 		"Value": "acme-value-2",
@@ -390,7 +380,7 @@ func TestE2E_ForbiddenWrongRecordType(t *testing.T) {
 	apiKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT"})
 
 	// Try to add an A record (not allowed)
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  0, // A
 		"Name":  "www",
 		"Value": "1.2.3.4",
@@ -484,7 +474,7 @@ func TestE2E_AdminTokenLifecycle(t *testing.T) {
 	zone := zones[0]
 
 	// Step 1: Create a scoped token
-	tokenBody := map[string]interface{}{
+	tokenBody := map[string]any{
 		"name":         "lifecycle-test-key",
 		"is_admin":     false,
 		"zones":        []int64{zone.ID},
@@ -681,7 +671,7 @@ func TestE2E_ForbiddenWrongZone_AllEndpoints(t *testing.T) {
 
 	// Test: AddRecord to unauthorized zone should be forbidden
 	t.Run("AddRecord to wrong zone", func(t *testing.T) {
-		recordBody := map[string]interface{}{
+		recordBody := map[string]any{
 			"Type":  3, // TXT
 			"Name":  "_acme-challenge",
 			"Value": "should-not-be-added",
@@ -778,7 +768,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key can add TXT records
 	t.Run("TXT-only key can add TXT records", func(t *testing.T) {
-		addTXT := map[string]interface{}{"Type": 3, "Name": "_acme", "Value": "acme-token"}
+		addTXT := map[string]any{"Type": 3, "Name": "_acme", "Value": "acme-token"}
 		body, _ := json.Marshal(addTXT)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -787,7 +777,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key cannot add A records
 	t.Run("TXT-only key cannot add A records", func(t *testing.T) {
-		addA := map[string]interface{}{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
+		addA := map[string]any{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
 		body, _ := json.Marshal(addA)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -797,7 +787,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key cannot add CNAME records
 	t.Run("TXT-only key cannot add CNAME records", func(t *testing.T) {
-		addCNAME := map[string]interface{}{"Type": 2, "Name": "alias", "Value": "target.example.com"}
+		addCNAME := map[string]any{"Type": 2, "Name": "alias", "Value": "target.example.com"}
 		body, _ := json.Marshal(addCNAME)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -865,7 +855,7 @@ func TestE2E_MissingRecordFields(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Send record with missing required fields
-	emptyRecord := map[string]interface{}{
+	emptyRecord := map[string]any{
 		"Type": 3,
 		// Missing Name and Value
 	}
@@ -947,33 +937,22 @@ func TestE2E_ResponseContentType(t *testing.T) {
 // TestE2E_MetricsIncrementAfterOperations verifies that Prometheus metrics actually
 // track operations (not just that the endpoint exists).
 func TestE2E_MetricsIncrementAfterOperations(t *testing.T) {
-	// Capture metrics baseline
-	baselineBody := getMetricsBody(t)
-
-	// Perform some operations to generate metrics
 	env := testenv.Setup(t)
 	zones := env.CreateTestZones(t, 1)
-	zone := zones[0]
-	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
+	apiKey := createScopedKey(t, env.AdminToken, zones[0].ID)
 
-	// Make several requests
+	const listZones = `method="GET",path="/dnszone",status="OK"`
+	before := countRequests(getMetricsBody(t), listZones)
 	for range 3 {
 		resp := proxyRequest(t, "GET", "/dnszone", apiKey, nil)
 		resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
 	}
 
-	// Poll for metrics to be recorded with a timeout
-	// The metrics recording is asynchronous, so we retry until the metrics change
-	var afterBody string
+	// A request is counted just after its answer was sent.
 	require.Eventually(t, func() bool {
-		afterBody = getMetricsBody(t)
-		return afterBody != baselineBody
-	}, 5*time.Second, 50*time.Millisecond,
-		"metrics should change after performing operations")
-
-	// Verify specific metric names exist
-	require.Contains(t, afterBody, "bunny_proxy_",
-		"metrics should contain bunny_proxy_ prefix")
+		return countRequests(getMetricsBody(t), listZones) >= before+3
+	}, 5*time.Second, 50*time.Millisecond, "the metrics should count the 3 requests")
 }
 
 // =============================================================================
@@ -997,7 +976,7 @@ func TestE2E_ACMEWorkflowSimulation(t *testing.T) {
 
 	// Step 1: Add the ACME challenge record
 	challengeToken := fmt.Sprintf("challenge-token-%d", time.Now().UnixNano())
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme-challenge",
 		"Value": challengeToken,
@@ -1102,7 +1081,7 @@ func TestE2E_PermissionScopeEnforcement(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp4.StatusCode, "should NOT list records in zone2")
 
 	// Can add record to zone1
-	addBody := map[string]interface{}{"Type": 3, "Name": "_test", "Value": "test-val"}
+	addBody := map[string]any{"Type": 3, "Name": "_test", "Value": "test-val"}
 	body, _ := json.Marshal(addBody)
 	resp5 := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone1.ID), apiKey, body)
 	resp5.Body.Close()
@@ -1133,7 +1112,7 @@ func TestE2E_ScopedTokenAdminAPIRestrictions(t *testing.T) {
 
 	// Scoped token CANNOT create tokens (admin-only operation)
 	t.Run("Cannot create tokens", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "evil-token",
 			"is_admin": true,
 		}
@@ -1248,7 +1227,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 	// Step 2: Bootstrap first admin token
 	var adminToken string
 	t.Run("Step 2: Master key creates first admin token", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "bootstrap-admin",
 			"is_admin": true,
 		}
@@ -1273,7 +1252,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 
 	// Step 3: Verify master key is locked out
 	t.Run("Step 3: Master key is locked out after admin token created", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "should-fail",
 			"is_admin": true,
 		}
@@ -1298,7 +1277,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 	// Step 5: Admin token can create scoped tokens
 	var scopedToken string
 	t.Run("Step 4: Admin token can create scoped tokens", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":         "bootstrap-scoped",
 			"is_admin":     false,
 			"zones":        []int64{zone.ID},
@@ -1355,7 +1334,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 			"scoped token should be able to get zone details")
 
 		// 5c: Add a TXT record
-		recordBody := map[string]interface{}{
+		recordBody := map[string]any{
 			"Type":  3, // TXT
 			"Name":  "_bootstrap-test",
 			"Value": "bootstrap-verification-token",
@@ -1438,4 +1417,21 @@ func getMetricsBody(t *testing.T) string {
 	bodyBytes, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return string(bodyBytes)
+}
+
+// countRequests returns how many requests the metrics count with these labels,
+// written as in the metrics; "" counts all.
+func countRequests(metrics, labels string) int {
+	total := 0
+	for line := range strings.Lines(metrics) {
+		rest, found := strings.CutPrefix(line, "bunny_proxy_requests_total{")
+		if have, count, ok := strings.Cut(rest, "} "); found && ok && strings.Contains(have, labels) {
+			n, err := strconv.ParseFloat(strings.TrimSpace(count), 64) // large counts are written as 1e+06
+			if err != nil {
+				panic(fmt.Sprintf("metrics line %q: %v", line, err))
+			}
+			total += int(n)
+		}
+	}
+	return total
 }
