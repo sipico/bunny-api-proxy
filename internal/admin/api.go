@@ -88,11 +88,11 @@ func formatExpiry(expiresAt *time.Time) *string {
 // debugLogWarning is returned by POST /api/loglevel when debug is enabled.
 const debugLogWarning = "Debug logging will expose request/response bodies. Not recommended for production."
 
-// validatePermissionValues rejects actions and record types that the
+// validatePermissionValues rejects actions, record types and names that the
 // permission check would never match, so a typo fails loudly at creation
 // instead of producing a token that silently cannot do anything (issue #392).
 // It writes a 400 response and returns false if a value is invalid.
-func validatePermissionValues(w http.ResponseWriter, actions, recordTypes []string) bool {
+func validatePermissionValues(w http.ResponseWriter, actions, recordTypes, recordNames []string) bool {
 	if invalid, ok := auth.ValidateActions(actions); !ok {
 		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			fmt.Sprintf("Invalid action: %q", invalid),
@@ -108,6 +108,15 @@ func validatePermissionValues(w http.ResponseWriter, actions, recordTypes []stri
 		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			fmt.Sprintf("Invalid record type: %q", invalid),
 			"Valid record types are: "+strings.Join(auth.ValidRecordTypesList(), ", "))
+		return false
+	}
+	if recordNames != nil && len(recordNames) == 0 {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"record_names must not be empty", "Leave it out for all names.")
+		return false
+	}
+	if invalid, problem := auth.ValidateRecordNames(recordNames); problem != "" {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest, fmt.Sprintf("Invalid record name: %q", invalid), problem)
 		return false
 	}
 	return true
@@ -276,6 +285,9 @@ type CreateUnifiedTokenRequest struct {
 	Zones       []int64  `json:"zones,omitempty"`
 	Actions     []string `json:"actions,omitempty"`
 	RecordTypes []string `json:"record_types,omitempty"`
+	// RecordNames is an optional limit to records with these names, scoped
+	// tokens only. Left out or null means all names.
+	RecordNames []string `json:"record_names,omitzero"`
 	// ExpiresAt is an optional expiry time (RFC 3339), scoped tokens only.
 	// Omit it for a token that never expires; it must lie in the future (issue #400).
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -288,13 +300,17 @@ type CreateUnifiedTokenResponse struct {
 	Token     string  `json:"token"` // Plain token, shown once
 	IsAdmin   bool    `json:"is_admin"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
-	// Warnings names zones the token will not work for (see zoneWarnings).
+	// RecordNames is the limit to names, if there is one. A release that does
+	// not have the limit ignores it in the request, and has no such field here.
+	RecordNames []string `json:"record_names,omitzero"`
+	// Warnings names zones and record names the token will not work for (see
+	// zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
 // HandleCreateUnifiedToken creates a new token (admin or scoped).
 // POST /api/tokens
-// Body: {"name": "...", "is_admin": true/false, "zones": [...], "actions": [...], "record_types": [...]}
+// Body: {"name": "...", "is_admin": true/false, "zones": [...], "actions": [...], "record_types": [...], "record_names": [...]}
 //
 // Bootstrap logic:
 //   - During UNCONFIGURED state: only allow creating admin tokens (is_admin: true)
@@ -304,8 +320,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 
 	var req CreateUnifiedTokenRequest
-	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err, "Invalid JSON in request body")
+	if !decodeStrict(w, r, &req) {
 		return
 	}
 
@@ -321,6 +336,13 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"expires_at is only supported for scoped tokens",
 			"Omit expires_at for admin tokens; revoke them by deleting them instead.")
+		return
+	}
+
+	// Not ignored: a limit that has no effect must not look like one.
+	if req.RecordNames != nil && req.IsAdmin {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"record_names is only supported for scoped tokens", "Admin tokens have full access.")
 		return
 	}
 
@@ -384,7 +406,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one record type")
 			return
 		}
-		if !validatePermissionValues(w, req.Actions, req.RecordTypes) {
+		if !validatePermissionValues(w, req.Actions, req.RecordTypes, req.RecordNames) {
 			return
 		}
 		seen := make(map[int64]bool, len(req.Zones))
@@ -400,7 +422,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 	var warnings []string
 	if !req.IsAdmin {
-		warnings = h.zoneWarnings(ctx, req.Zones)
+		warnings = h.zoneWarnings(ctx, req.Zones, req.RecordNames)
 	}
 
 	// Generate secure token
@@ -431,6 +453,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 					ZoneID:         zoneID,
 					AllowedActions: req.Actions,
 					RecordTypes:    req.RecordTypes,
+					RecordNames:    req.RecordNames,
 				})
 			}
 		}
@@ -455,12 +478,13 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	encErr := json.NewEncoder(w).Encode(CreateUnifiedTokenResponse{
-		ID:        token.ID,
-		Name:      req.Name,
-		Token:     plainToken, // Return plaintext once
-		IsAdmin:   req.IsAdmin,
-		ExpiresAt: formatExpiry(token.ExpiresAt),
-		Warnings:  warnings,
+		ID:          token.ID,
+		Name:        req.Name,
+		Token:       plainToken, // Return plaintext once
+		IsAdmin:     req.IsAdmin,
+		ExpiresAt:   formatExpiry(token.ExpiresAt),
+		RecordNames: req.RecordNames,
+		Warnings:    warnings,
 	})
 	if encErr != nil {
 		_ = encErr
@@ -565,6 +589,7 @@ type AddPermissionRequest struct {
 	ZoneID         int64    `json:"zone_id"`
 	AllowedActions []string `json:"allowed_actions"`
 	RecordTypes    []string `json:"record_types"`
+	RecordNames    []string `json:"record_names,omitzero"` // left out: all names
 }
 
 // PermissionResponse represents a permission in every API response that has one.
@@ -573,6 +598,7 @@ type PermissionResponse struct {
 	ZoneID         int64    `json:"zone_id"`
 	AllowedActions []string `json:"allowed_actions"`
 	RecordTypes    []string `json:"record_types"`
+	RecordNames    []string `json:"record_names,omitzero"` // left out: all names
 	// Warnings says why a new permission will not work (see zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -583,6 +609,7 @@ func newPermissionResponse(p *storage.Permission) PermissionResponse {
 		ZoneID:         p.ZoneID,
 		AllowedActions: p.AllowedActions,
 		RecordTypes:    p.RecordTypes,
+		RecordNames:    p.RecordNames,
 	}
 }
 
@@ -596,7 +623,7 @@ func permissionResponses(perms []*storage.Permission) []PermissionResponse {
 
 // HandleAddTokenPermission adds a permission to a token.
 // POST /api/tokens/{id}/permissions
-// Body: {"zone_id": 123, "allowed_actions": [...], "record_types": [...]}
+// Body: {"zone_id": 123, "allowed_actions": [...], "record_types": [...], "record_names": [...]}
 func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	tokenID, err := strconv.ParseInt(idStr, 10, 64)
@@ -627,8 +654,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req AddPermissionRequest
-	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err, "Invalid JSON in request body")
+	if !decodeStrict(w, r, &req) {
 		return
 	}
 
@@ -645,7 +671,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "At least one record type is required")
 		return
 	}
-	if !validatePermissionValues(w, req.AllowedActions, req.RecordTypes) {
+	if !validatePermissionValues(w, req.AllowedActions, req.RecordTypes, req.RecordNames) {
 		return
 	}
 
@@ -661,12 +687,13 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID})
+	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID}, req.RecordNames)
 
 	perm := &storage.Permission{
 		ZoneID:         req.ZoneID,
 		AllowedActions: req.AllowedActions,
 		RecordTypes:    req.RecordTypes,
+		RecordNames:    req.RecordNames,
 	}
 
 	changeCtx, ok := h.changeContext(w, r)

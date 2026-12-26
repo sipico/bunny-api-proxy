@@ -271,7 +271,8 @@ curl -X POST http://localhost:8080/admin/api/tokens \
     "is_admin": false,
     "zones": [123456],
     "actions": ["list_zones", "list_records", "add_record", "delete_record"],
-    "record_types": ["TXT"]
+    "record_types": ["TXT"],
+    "record_names": ["_acme-challenge", "_acme-challenge.*"]
   }'
 
 # Response:
@@ -906,7 +907,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 - **All or nothing.** All pending steps run in one SQLite transaction. If a step fails, the proxy does not start and the database is left exactly as it was.
 - **Automatic backup.** Before migrating an existing database, the proxy writes a copy next to it, for example `/data/proxy.db.v2-backup-20261105T061846.480914501Z` (the old schema version and the UTC time). If the backup cannot be written, nothing is migrated. Backups are not deleted automatically, so remove old ones once the upgrade is confirmed.
 - **Downgrades are refused.** A release started on a database written by a newer release stops with `database schema is newer than this version of bunny-api-proxy supports`. Releases before version tracking (2026.02.1 and 2026.02.2) cannot detect this, so do not start them on a migrated database.
-- The log shows what happened: `database schema migrated from_version=2 to_version=4 backup=...`.
+- The log shows what happened: `database schema migrated from_version=4 to_version=5 backup=...`.
 - **Leftover permissions are removed.** On start, the proxy deletes permissions whose token no longer exists. Versions up to 2026.11.1 could leave them behind when a token was deleted; they grant nothing. The log says how many: `removed permissions of tokens that no longer exist count=2`. If they cannot be removed, for example because the database is read-only, the proxy logs a warning and starts anyway, unless the schema must be migrated. When the schema is migrated too, the backup is made first and still contains them.
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
@@ -1164,9 +1165,9 @@ The log goes to standard output. Every line is one JSON object:
 - At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
 - Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
 
-**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type.
+**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. `name` in `add record` is the name in the request; bunny.net can store the record under a slightly different one (see [API.md](API.md#put-dnszonezoneidrecords)). In `update record`, `name` is the name that the record has, also if the request has another one, because an update cannot change it. For an admin token the proxy only knows the name in the request, and `name` is missing if there is none. `delete record` has no `name`. An empty `name` is the zone itself.
 
-**Changes with an unknown result:** if the client disconnects, bunny.net does not answer in time, the connection breaks or bunny.net answers with an error of its own (5xx), a change may have been made all the same. For records, there is then a line `change not confirmed` (level `WARN`) with `action`, `zone_id`, `name`, and `record_id` and `record_type` if they are known. There is none if bunny.net refused the change, or if there was no connection to bunny.net. For other changes of zones, which only admin tokens can make, look for `Request completed` with a `status` of `499` or above. Tokens and permissions are in the proxy's own database: their changes are completed also if the client disconnects, so each one has its own line.
+**Changes with an unknown result:** if the client disconnects, bunny.net does not answer in time, the connection breaks or bunny.net answers with an error of its own (5xx), a change may have been made all the same. For records, there is then a line `change not confirmed` (level `WARN`) with `action` and `zone_id`, and with `record_id`, `record_type` and `name` as in the lines above, if they are known. There is none if bunny.net refused the change, or if there was no connection to bunny.net. For other changes of zones, which only admin tokens can make, look for `Request completed` with a `status` of `499` or above. Tokens and permissions are in the proxy's own database: their changes are completed also if the client disconnects, so each one has its own line.
 
 ```bash
 # Every record that the token acme-client changed, or may have changed
@@ -1184,7 +1185,7 @@ Every request that is refused because of its key or its permissions has one line
 | `missing` | No key | |
 | `invalid` | Unknown or deleted key, or the bunny.net key after the first setup | |
 | `expired` | The token has expired | `token_id`, `token_name`, `expired_at` |
-| `permission_denied` | The token may not do this | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type` and `fields` where they apply |
+| `permission_denied` | The token may not do this | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type`, `name` and `fields` where they apply |
 
 All of them have `method`, `path` and `remote_addr`.
 

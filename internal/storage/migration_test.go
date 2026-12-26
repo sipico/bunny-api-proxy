@@ -26,10 +26,11 @@ import (
 //	schema-v3-pre-versioning.db     the same from main at d628efd (token
 //	                                expiry, before user_version was stored),
 //	                                plus one token with an expiry
+//	schema-v4-release-2026.12.1.db  the same as v3, from tag 2026.12.1
 //
-// Both contain: admin token "fixture-admin", scoped token "fixture-acme"
-// with two permissions (zone 12345 TXT records, zone 67890 A/AAAA), and v3
-// also "fixture-expiring" (expires 2030-01-02T03:04:05Z). Key hashes are
+// All contain: admin token "fixture-admin", scoped token "fixture-acme"
+// with two permissions (zone 12345 TXT records, zone 67890 A/AAAA), and v3 and
+// v4 also "fixture-expiring" (expires 2030-01-02T03:04:05Z). Key hashes are
 // SHA-256 of "<name>-secret". To regenerate, check out the version, run a
 // small program calling those functions, and close the storage cleanly so
 // the WAL is checkpointed into the .db file.
@@ -37,6 +38,7 @@ import (
 const (
 	fixtureV2 = "testdata/schema-v2-release-2026.02.2.db"
 	fixtureV3 = "testdata/schema-v3-pre-versioning.db"
+	fixtureV4 = "testdata/schema-v4-release-2026.12.1.db"
 )
 
 // copyFixture copies a fixture into a temporary directory and returns its path.
@@ -195,6 +197,13 @@ func TestMigrate_FromEveryVersion(t *testing.T) {
 			hasExpiring: true,
 		},
 		{
+			name:        "v4 written by release 2026.12.1",
+			setup:       func(t *testing.T) string { return copyFixture(t, fixtureV4) },
+			fromVersion: 4,
+			hasData:     true,
+			hasExpiring: true,
+		},
+		{
 			name: "current version",
 			setup: func(t *testing.T) string {
 				path := filepath.Join(t.TempDir(), "proxy.db")
@@ -248,8 +257,12 @@ func TestMigrate_FromEveryVersion(t *testing.T) {
 				if err := bdb.QueryRow("SELECT COUNT(*) FROM tokens").Scan(&n); err != nil || n == 0 {
 					t.Errorf("backup has no tokens (n=%d, err=%v)", n, err)
 				}
-				if userVersion(t, bdb) != 0 {
-					t.Error("backup must keep the old (unversioned) schema")
+				wantVersion := tt.fromVersion
+				if wantVersion < 4 {
+					wantVersion = 0 // not stored yet
+				}
+				if got := userVersion(t, bdb); got != wantVersion {
+					t.Errorf("backup has user_version %d, want the old %d", got, wantVersion)
 				}
 			}
 
@@ -273,6 +286,11 @@ func TestMigrate_FromEveryVersion(t *testing.T) {
 				}
 				if perms[1].ZoneID != 67890 || !reflect.DeepEqual(perms[1].RecordTypes, []string{"A", "AAAA"}) {
 					t.Errorf("permission 2 changed: %+v", perms[1])
+				}
+				for _, p := range perms {
+					if p.RecordNames != nil { // nil: no limit, as before
+						t.Errorf("permission for zone %d now has a limit to record names: %q", p.ZoneID, p.RecordNames)
+					}
 				}
 
 				// Foreign keys are on again after the migration: cascade works ...

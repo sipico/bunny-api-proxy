@@ -30,7 +30,7 @@ func spfPermission() *storage.Permission {
 func TestValidatePermissionValues_RejectsSPFWithExplanation(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	if validatePermissionValues(w, []string{"add_record"}, []string{"TXT", "SPF"}) {
+	if validatePermissionValues(w, []string{"add_record"}, []string{"TXT", "SPF"}, nil) {
 		t.Fatal("SPF must be rejected")
 	}
 	if w.Code != http.StatusBadRequest {
@@ -44,7 +44,7 @@ func TestValidatePermissionValues_RejectsSPFWithExplanation(t *testing.T) {
 	}
 
 	ok := httptest.NewRecorder()
-	if !validatePermissionValues(ok, []string{"add_record"}, []string{"Redirect", "SVCB", "HTTPS", "TLSA"}) {
+	if !validatePermissionValues(ok, []string{"add_record"}, []string{"Redirect", "SVCB", "HTTPS", "TLSA"}, nil) {
 		t.Errorf("new spec record types must be accepted: %s", ok.Body.String())
 	}
 }

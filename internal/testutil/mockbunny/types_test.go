@@ -461,3 +461,23 @@ func TestRecordJSONFieldOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordName: the names that the mock stores, see recordName.
+func TestRecordName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"@": "", "": "", "www": "www", "*": "*", "*.dev": "*.dev", "a.*.b": "a.*.b", "WWW": "www", "www.": "www", " www ": "www", "a b": "ab",
+		"xn--bcher-kva": "xn--bcher-kva", "b\u00fccher": "b\u00fccher", "a. b": "a.b",
+		"example.com": "", "Example.com.": "", "www.example.com": "www", "www.EXAMPLE.com.": "www",
+		"wwwexample.com": "wwwexample.com", "www.example.com.x": "www.example.com.x",
+	} {
+		if got, ok := recordName(name, "example.com"); got != want || !ok {
+			t.Errorf("recordName(%q) = %q, %v, want %q", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"a..b", "a..", ".", ".a", ".example.com", "a. .b"} {
+		if got, ok := recordName(name, "example.com"); ok {
+			t.Errorf("recordName(%q) = %q, want it refused", name, got)
+		}
+	}
+}

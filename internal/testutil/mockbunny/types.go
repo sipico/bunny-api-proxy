@@ -206,32 +206,43 @@ func (r *Record) setGeolocationInfo() {
 
 // insertRecords adds records and keeps the zone in order.
 func (z *Zone) insertRecords(records ...Record) {
-	for _, rec := range records {
-		rec.Name = recordName(rec.Name)
-		z.Records = append(z.Records, rec)
-	}
+	z.Records = append(z.Records, records...)
 	z.sortRecords()
 }
 
 // sortRecords puts the records in the order in which the real API lists them:
-// by type number (measured for every type the API probe can add), and by name
-// within a type (measured in CI runs 51879940128 and 51881562339).
-// Assumed, not measured: equal names are in the order of creation, and names
-// are compared byte by byte. The lists measured so far have only names in lower
-// case, and no empty name beside another one of the same type.
+// by type number (measured for every type the API probe can add), by name
+// within a type, and equal names in the order of creation. The order of names
+// was measured with 18 TXT records in a zone that begins with a digit (CI run
+// 51928068420). It fits a comparison of the full names with the zone, in
+// capitals, byte by byte: "full-dot" is before "full", and "_" after all
+// letters. That this is the rule is a conclusion from this list.
 func (z *Zone) sortRecords() {
+	fullName := func(r Record) string {
+		return strings.ToUpper(strings.TrimPrefix(r.Name+"."+z.Domain, "."))
+	}
 	slices.SortFunc(z.Records, func(a, b Record) int {
-		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(fullName(a), fullName(b)), cmp.Compare(a.ID, b.ID))
 	})
 }
 
-// recordName returns a record name as the real API stores it: "@", the zone
-// itself, becomes an empty name.
-func recordName(name string) string {
-	if name == "@" {
-		return ""
+// recordName returns the name under which the real API stores a new record,
+// relative to the zone, or false if it refuses the name. Measured in CI run
+// 51922731871: "@" and the name of the zone become an empty name; upper case
+// becomes lower case; spaces are removed, also inside; a dot at the end and
+// the name of the zone at the end are removed; a name with an empty part is
+// refused ("a..b"); punycode, letters such as u umlaut, and "*" in the middle
+// stay as they are. Assumed: a dot at the start is refused too.
+func recordName(name, domain string) (stored string, ok bool) {
+	name = strings.ToLower(strings.ReplaceAll(name, " ", ""))
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
+		return "", false
 	}
-	return name
+	name = strings.TrimSuffix(name, ".")
+	if name == "@" || name == strings.ToLower(domain) {
+		return "", true
+	}
+	return strings.TrimSuffix(name, "."+strings.ToLower(domain)), true
 }
 
 // ZoneShortTime returns a copy of the zone with timestamps formatted using MockBunnyTimeShort

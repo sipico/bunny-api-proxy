@@ -151,7 +151,7 @@ Every push runs:
 
 - **Allowlist-based**: Deny by default, explicitly allow
 - **Explicit zone IDs**: No wildcards or patterns
-- **Scoped by**: Zone ID, allowed actions, record types
+- **Scoped by**: Zone ID, allowed actions, record types, and optionally record names (exact, or a prefix that ends with `.*`; no regular expressions, because a small mistake in one silently gives too much access)
 
 ```json
 {

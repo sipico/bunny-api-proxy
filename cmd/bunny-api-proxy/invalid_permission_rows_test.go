@@ -2,7 +2,8 @@ package main
 
 // Permissions that the API and the storage refuse, but that somebody could
 // have written into the database with another program: for zone 0, without
-// record types or without actions (issue #486). Through the real stack: such
+// record types, without actions (issue #486) or with a limit to names that
+// cannot be read (issue #537). Through the real stack: such
 // a permission allows nothing that is not written in it.
 
 import (
@@ -27,6 +28,7 @@ import (
 type permissionRow struct {
 	zone           int
 	actions, types string // JSON, as stored
+	names          any    // the same, or nil for NULL: no limit
 }
 
 // tokenAnswers is what a token gets: for the reads the status, or the names
@@ -74,8 +76,8 @@ func answersForRows(t *testing.T, rows []permissionRow) tokenAnswers {
 		t.Fatal(err)
 	}
 	for _, row := range rows {
-		if _, err := db.ExecContext(t.Context(), `INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types)
-			VALUES (?, ?, ?, ?)`, token.ID, zones[row.zone], row.actions, row.types); err != nil {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types, record_names)
+			VALUES (?, ?, ?, ?, ?)`, token.ID, zones[row.zone], row.actions, row.types, row.names); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -167,34 +169,49 @@ func TestInvalidPermissionRows(t *testing.T) {
 	// TXT records in zone 1, with every action.
 	normal := tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "txt1", "403", "403", 201, 403, 204, 404, 204, 404, 403, 403, 404, 404}
 
+	// The zone, but no record in it. A change that names no record name gets
+	// as far as the search for the record.
+	noNames := tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 404, 404, 404, 404, 403, 403, 404, 404}
+
 	for _, tc := range []struct {
 		name string
 		rows []permissionRow
 		want tokenAnswers
 	}{
-		{"valid row", []permissionRow{{1, all, txt}}, normal},
+		{"valid row", []permissionRow{{1, all, txt, nil}}, normal},
 		{"no row", nil, nothing},
 		// Was: GET /dnszone listed every zone of the account, with the
 		// records of these types, or of all types without one.
-		{"zone 0", []permissionRow{{0, all, txt}}, nothing},
-		{"zone 0 without types", []permissionRow{{0, all, `[]`}}, nothing},
-		{"zone 0 next to a valid row", []permissionRow{{0, all, `["A"]`}, {1, all, txt}}, normal},
+		{"zone 0", []permissionRow{{0, all, txt, nil}}, nothing},
+		{"zone 0 without types", []permissionRow{{0, all, `[]`, nil}}, nothing},
+		{"zone 0 next to a valid row", []permissionRow{{0, all, `["A"]`, nil}, {1, all, txt, nil}}, normal},
 		// Was: the token saw all records of the zone and could delete them.
-		{"no types", []permissionRow{{1, all, `[]`}},
+		{"no types", []permissionRow{{1, all, `[]`, nil}},
 			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
-		{"types null", []permissionRow{{1, all, `null`}},
+		{"types null", []permissionRow{{1, all, `null`, nil}},
 			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
 		// Accepted by versions up to 2026.11.1. Was: the token saw, changed
 		// and deleted records of a type that the proxy does not know, whose
 		// name is empty too.
-		{"empty type", []permissionRow{{1, all, `[""]`}},
+		{"empty type", []permissionRow{{1, all, `[""]`, nil}},
 			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
-		{"empty type next to a valid one", []permissionRow{{1, all, `["","TXT"]`}}, normal},
+		{"empty type next to a valid one", []permissionRow{{1, all, `["","TXT"]`, nil}}, normal},
 		// As before: every permission lets the token read the zone itself.
-		{"no actions", []permissionRow{{1, `[]`, txt}},
+		{"no actions", []permissionRow{{1, `[]`, txt, nil}},
 			tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403, 403, 403, 403}},
-		{"no actions and no types", []permissionRow{{1, `[]`, `[]`}},
+		{"no actions and no types", []permissionRow{{1, `[]`, `[]`, nil}},
 			tokenAnswers{"zone1.example", "zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403, 403, 403, 403}},
+		{"names empty", []permissionRow{{1, all, txt, `[]`}}, noNames},
+		{"names null", []permissionRow{{1, all, txt, `null`}}, noNames},
+		{"names empty text", []permissionRow{{1, all, txt, ``}}, noNames},
+		{"names broken", []permissionRow{{1, all, txt, `["txt1","new"`}}, noNames},
+		{"names with a number", []permissionRow{{1, all, txt, `["txt1","new",1]`}}, noNames},
+		{"names as one text", []permissionRow{{1, all, txt, `"txt1"`}}, noNames},
+		{"names that the API refuses", []permissionRow{{1, all, txt, `["","*.*",".*","txt1 "," new","*new"]`}}, noNames},
+		{"valid names", []permissionRow{{1, all, txt, `["txt1","new"]`}}, normal},
+		{"valid names next to others", []permissionRow{{1, all, txt, `["","txt1","new"]`}}, normal},
+		{"names do not open other types", []permissionRow{{1, all, txt, `["txt1","new","a1","unknown1"]`}}, normal},
+		{"names of a second permission do not count", []permissionRow{{1, all, txt, `["other"]`}, {1, all, txt, nil}}, noNames},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := answersForRows(t, tc.rows); got != tc.want {

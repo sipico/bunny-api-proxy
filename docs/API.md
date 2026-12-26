@@ -191,6 +191,8 @@ Create a new admin or scoped token.
 }
 ```
 
+**Optional limit to record names (scoped tokens only):** add `"record_names": ["_acme-challenge", "_acme-challenge.*"]` to a scoped token request. See [Record names](#record-names).
+
 **Optional expiry (scoped tokens only):** add `"expires_at": "2027-01-01T00:00:00Z"` (RFC 3339) to a scoped token request. The token is rejected with `401 Token expired` after that time. Omit it for a token that never expires (the default). An `expires_at` that is not in the future, or one on an admin token, gets `400 invalid_request`. Admin tokens cannot expire: if the last admin token expired, nobody could manage tokens, because the master key stays locked while an admin token exists. Revoke admin tokens by deleting them. Token list, detail and creation responses include `expires_at` when it is set.
 
 **Example Request (Create Admin Token):**
@@ -236,7 +238,11 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 "warnings": ["zone 789012: bunny.net has no zone with this ID. Check the ID."]
 ```
 
+There is also a warning for each entry in `record_names` that has the name of the zone in it, such as `www.example.com`: names are [relative to the zone](#record-names), so the token cannot add a record for it.
+
 `POST /admin/api/tokens/{id}/permissions` does the same for its zone. If bunny.net does not answer within 5 seconds, the zones that are not checked by then get no warning (the proxy's log says so). A missing warning is no proof that changes work: the proxy only reads.
+
+**Unknown fields:** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, a field that does not exist, or that is there twice, gets `400 invalid_request` with its name. So a typo such as `record_name` cannot make a token without the limit that you wanted.
 
 **One permission per zone:** a token has at most one permission for a zone.
 - `POST /admin/api/tokens` with the same zone twice in `zones` gets `400 invalid_request`, and no token is created.
@@ -373,6 +379,7 @@ Each scoped API key has associated permissions that define:
 - **Allowed zones** - Which DNS zones can be accessed
 - **Allowed actions** - Which operations are permitted (see available actions below)
 - **Record types** - Which DNS record types can be modified (A, AAAA, CNAME, TXT, MX, etc.)
+- **Record names** (optional) - Which records can be seen and modified, by name; see [Record names](#record-names)
 
 **Available Actions:**
 - `list_zones` - List all zones
@@ -390,6 +397,38 @@ Each scoped API key has associated permissions that define:
 
 Both lists are validated when a token or permission is created: an unknown value, a different spelling or case, or an admin-only action gets `400 invalid_request`. The error message names the invalid value, and the hint lists the valid ones.
 
+#### Record names
+
+A permission can have an optional list `record_names`, in `POST /admin/api/tokens` and in `POST /admin/api/tokens/{id}/permissions`. The token can then only see, add, change and delete records with these names. For example, an ACME client that cannot touch the SPF, DKIM and DMARC records of the zone:
+
+```json
+{
+  "name": "acme-client",
+  "is_admin": false,
+  "zones": [123456],
+  "actions": ["add_record", "delete_record"],
+  "record_types": ["TXT"],
+  "record_names": ["_acme-challenge", "_acme-challenge.*"]
+}
+```
+
+Names are relative to the zone, as in bunny.net's `Name`:
+
+| Entry | Records |
+|-------|---------|
+| `_acme-challenge` | exactly that name |
+| `_acme-challenge.*` | every name that starts with `_acme-challenge.`, such as `_acme-challenge.www` and `_acme-challenge.a.b`, but not `_acme-challenge` itself |
+| `@` | the zone itself |
+| `*`, `*.dev` | exactly the wildcard record with that name, not "everything" |
+
+- Without `record_names`, or with `null`, all names are allowed. An empty list gets `400`.
+- **Check that the answer has your `record_names`.** Releases up to 2026.12.1 do not have this limit and ignore the field: the token can then use all names.
+- The type **and** the name must be allowed. A token has one permission per zone, so "`TXT` for `_acme-challenge` and `A` for `home`" needs two tokens.
+- Upper and lower case are the same. Only letters (a-z), digits, `-`, `_` and dots are possible. Write other letters in punycode (`xn--...`).
+- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
+- **Send names relative to the zone.** bunny.net stores some spellings as another name: it removes the zone (`www.example.com` becomes `www`), a dot at the end and all spaces. So a token with a limit gets `403` for them.
+- Adding a record costs one more request to bunny.net, to read the zone.
+
 ### Implemented Endpoints
 
 The proxy implements 18 of the 19 DNS zone endpoints of bunny.net's API, at the same paths (`GET /dnszone/resolve` is not proxied). Scoped tokens can use the endpoints marked **scoped**, within their permissions (zone, action and record type). The others need an admin token. For the full request and response specifications, see the [Official bunny.net API Documentation](bunny-api-official-docs/).
@@ -399,8 +438,8 @@ The proxy implements 18 of the 19 DNS zone endpoints of bunny.net's API, at the 
 | List DNS Zones | GET | `/dnszone` | scoped (any scoped token; lists only zones it has a permission for) |
 | Get DNS Zone Details | GET | `/dnszone/{zoneID}` | scoped (any permission for that zone) |
 | List DNS Records | GET | `/dnszone/{zoneID}/records` | scoped (`list_records`) |
-| Add DNS Record | PUT (POST also accepted) | `/dnszone/{zoneID}/records` | scoped (`add_record` + record type) |
-| Update DNS Record | POST | `/dnszone/{zoneID}/records/{recordID}` | scoped (`update_record` + record type) |
+| Add DNS Record | PUT (POST also accepted) | `/dnszone/{zoneID}/records` | scoped (`add_record` + record type and name) |
+| Update DNS Record | POST | `/dnszone/{zoneID}/records/{recordID}` | scoped (`update_record` + record type and name) |
 | Delete DNS Record | DELETE | `/dnszone/{zoneID}/records/{recordID}` | scoped (`delete_record`) |
 | Create DNS Zone | POST | `/dnszone` | admin |
 | Update DNS Zone | POST | `/dnszone/{zoneID}` | admin |
@@ -435,7 +474,7 @@ List all accessible DNS zones with optional filtering and pagination.
 
 **Admin tokens** get bunny.net's own list. If the proxy's bunny.net key is limited to selected zones, bunny.net refuses the list and the answer is `502`; the zones can still be opened by ID.
 
-**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that leaves no zone at all, the answer is `502`. Each list costs one request to bunny.net per zone of the token. A `perPage` below 5, bunny.net's minimum, is accepted.
+**Scoped tokens** only see their own zones, sorted by ID, with the records they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that leaves no zone at all, the answer is `502`. Each list costs one request to bunny.net per zone of the token. A `perPage` below 5, bunny.net's minimum, is accepted.
 
 **Example Request:**
 ```bash
@@ -526,7 +565,7 @@ List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/
 
 Invalid values get `400`.
 
-**Scoped tokens** only see the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list.
+**Scoped tokens** only see the records they may access, by type and by [name](#record-names). `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list.
 
 **Example Request:**
 ```bash
@@ -559,12 +598,12 @@ curl "http://localhost:8080/dnszone/123456/records?type=3&perPage=50" \
 Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POST` to the same path works too, for clients of older proxy versions.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `add_record` action, and the type of the new record must be among the token's record types
+**Permissions Required:** `add_record` action, and the type of the new record must be among the token's record types. With a limit to [names](#record-names), its name must be allowed too
 **Path Parameters:** `zoneID` - The zone ID
 
 **Required Fields:**
 - `Type` - DNS record type (A, AAAA, CNAME, TXT, MX, NS, SRV, CAA, etc.)
-- `Name` - Subdomain name (e.g., "www" or "_acme-challenge")
+- `Name` - Subdomain name (e.g., "www" or "_acme-challenge"), relative to the zone; `@` is the zone itself. bunny.net stores it in lower case, without spaces, without a dot at the end and without the name of the zone (measured). The answer has the stored name
 - `Value` - Record value (IP address, domain, text, etc.)
 
 **Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
@@ -615,9 +654,11 @@ See [Official Documentation](bunny-api-official-docs/dnszone-add-record.md) for 
 Update an existing DNS record, like bunny.net's endpoint of the same path.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type of a record
+**Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type or the name of a record. With a limit to [names](#record-names), the name in the body, if there is one, and the name of the existing record must be allowed too
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Type`, `Name` and `Value`, so a disabled record stays disabled. This was measured (`Type` only with the body `{}`), but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Value`, so a disabled record stays disabled. This was measured, but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
+
+**An update cannot change the name of a record.** bunny.net answers `204` for another `Name` in the body, also for an invalid one, but the record keeps its name and gets the other new values. This was measured, but bunny.net does not document it. The proxy sends the name on as it is. To rename a record, add a new one and delete the old one.
 
 **Example Request (rotate an ACME challenge value):**
 ```bash
@@ -627,7 +668,7 @@ curl -X POST http://localhost:8080/dnszone/123456/records/789012 \
   -d '{"Type": 3, "Name": "_acme-challenge", "Value": "new-validation-token", "Ttl": 300}'
 ```
 
-**Response:** `204 No Content` on success. `403` if the token lacks `update_record` or the record type in the request body. `404` if the zone or record does not exist, or if the record has a type the token may not use: the answer is the same, so a token cannot find out which hidden records exist. The proxy's log has the reason (`record type not permitted for this token`).
+**Response:** `204 No Content` on success. `403` if the token lacks `update_record`, or the record type or name in the request body. `404` if the zone or record does not exist, or if the record has a type or name the token may not use: the answer is the same, so a token cannot find out which hidden records exist. The proxy's log has the reason (`record type not permitted for this token` or `record name not permitted for this token`).
 
 ---
 
@@ -636,7 +677,7 @@ curl -X POST http://localhost:8080/dnszone/123456/records/789012 \
 Delete a DNS record from the specified zone.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `delete_record` action, and the type of the record must be among the token's record types (a TXT-only token cannot delete an A record). The proxy looks the record up first. A record of another type gets the same `404` as one that is not in the zone; the proxy's log has the reason (`record type not permitted for this token`).
+**Permissions Required:** `delete_record` action, and the type of the record must be among the token's record types (a TXT-only token cannot delete an A record); with a limit to [names](#record-names), its name must be allowed too. The proxy looks the record up first. A record that the token may not use gets the same `404` as one that is not in the zone; the proxy's log has the reason, as for an update.
 **Path Parameters:**
 - `zoneID` - The zone ID
 - `recordID` - The record ID to delete
@@ -779,6 +820,8 @@ When the proxy receives an error from the bunny.net API:
 }
 ```
 
+For a scoped token, the proxy reads the zone first, before it changes or deletes a record, or adds one with a limit to names. If that fails, the message says `Nothing was changed.` instead.
+
 The proxy retries reads and deletes itself when bunny.net answers with 5xx: up to 3 times, after 1, 2 and 4 seconds, as far as the 30 seconds allow. It never retries after a timeout, and never retries writes (adding a record twice creates two records). It does not retry after a `429` either: that would hold your request and add load. Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
 
 ---
@@ -790,8 +833,9 @@ The proxy retries reads and deletes itself when bunny.net answers with 5xx: up t
 3. **Limit zones** - Restrict keys to only the zones that need access
 4. **Limit actions** - Use only required actions (e.g., just `add_record` and `delete_record` for ACME)
 5. **Limit record types** - Restrict to needed types (e.g., just `TXT` for ACME DNS-01)
-6. **Rotate regularly** - Delete and recreate keys periodically
-7. **Monitor usage** - The log says which token did what, see [Audit Logging](#audit-logging)
+6. **Limit record names** - For ACME DNS-01, `_acme-challenge` and `_acme-challenge.*`, see [Record names](#record-names)
+7. **Rotate regularly** - Delete and recreate keys periodically
+8. **Monitor usage** - The log says which token did what, see [Audit Logging](#audit-logging)
 
 ---
 
@@ -814,7 +858,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 #   "is_admin": true
 # }
 
-# 2. Create a scoped token restricted to TXT record management for DNS-01
+# 2. Create a scoped token restricted to TXT records for ACME challenges
 curl -X POST http://localhost:8080/admin/api/tokens \
   -H "AccessKey: admin-token-value" \
   -H "Content-Type: application/json" \
@@ -823,7 +867,8 @@ curl -X POST http://localhost:8080/admin/api/tokens \
     "is_admin": false,
     "zones": [123456],
     "actions": ["list_zones", "list_records", "add_record", "delete_record"],
-    "record_types": ["TXT"]
+    "record_types": ["TXT"],
+    "record_names": ["_acme-challenge", "_acme-challenge.*"]
   }'
 
 # Response:
@@ -883,7 +928,7 @@ For complete specifications of all bunny.net DNS Zone API endpoints (both implem
 The proxy implements the DNS zone endpoints shown above. Other bunny.net APIs (pull zones, storage, ...) are out of scope. A new bunny.net DNS endpoint can be integrated by:
 
 1. Adding the endpoint to the proxy's routing configuration
-2. Applying permission checks (zone access, allowed actions, record types)
+2. Applying permission checks (zone access, allowed actions, record types and names)
 3. Forwarding the request to bunny.net's API
 4. Returning the scoped response to the client
 

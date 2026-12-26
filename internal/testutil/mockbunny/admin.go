@@ -79,10 +79,16 @@ func (s *Server) handleAdminCreateRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	name, ok := recordName(req.Name, zone.Domain)
+	if !ok {
+		s.writeError(w, http.StatusBadRequest, "INVALID_NAME", "name", "Invalid name")
+		return
+	}
+
 	// Create record with sensible defaults using shared helper
 	record := s.newRecord(addRecordRequestInput{
 		Type:  req.Type,
-		Name:  req.Name,
+		Name:  name,
 		Value: req.Value,
 		TTL:   req.TTL,
 	})

@@ -148,7 +148,8 @@ func (s *Server) AddZone(domain string) int64 {
 
 // AddZoneWithRecords adds a zone with the given pre-populated records.
 // Returns the zone ID. The records get their IDs in the given order, also in
-// the caller's slice. This method is thread-safe.
+// the caller's slice. Their names are not checked or changed, except "@". This
+// method is thread-safe.
 func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 	id := s.AddZone(domain)
 
@@ -166,6 +167,9 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		// AutoSslIssuance always defaults to true in real API
 		records[i].AutoSslIssuance = true
 		records[i].setGeolocationInfo()
+		if records[i].Name == "@" {
+			records[i].Name = ""
+		}
 	}
 	zone.insertRecords(records...)
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
@@ -298,7 +302,7 @@ func (s *Server) newRecord(req addRecordRequestInput) Record {
 	return Record{
 		ID:                    s.state.nextRecordID,
 		Type:                  req.Type,
-		Name:                  recordName(req.Name),
+		Name:                  req.Name,
 		Value:                 req.Value,
 		TTL:                   req.TTL,
 		Priority:              req.Priority,

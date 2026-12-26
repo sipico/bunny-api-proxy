@@ -261,11 +261,12 @@ type AddRecordRequest struct {
 }
 
 // applyTo sets the fields of a record that are in the request. Not here:
-//   - Type, which the real API does not change in an update
+//   - Type and Name, which the real API does not change in an update. It answers
+//     204 for another name, also for an invalid one (CI run 51922731871)
 //   - PullZoneId and ScriptId: a record in an answer has no such fields. What
 //     the real API does with them is not measured.
 //
-// An update without a Comment erases it, and one without Name, Value, Ttl,
+// An update without a Comment erases it, and one without Value, Ttl,
 // Weight, Priority, Flags, Tag, Port, Disabled or the routing fields keeps
 // them (measured, CI runs 51874372360 and 51879940128), and so does one without
 // AutoSslIssuance (CI run 51918530983, TXT record). Assumed, not measured:
@@ -274,9 +275,6 @@ type AddRecordRequest struct {
 func (req *AddRecordRequest) applyTo(rec *Record) {
 	set(&rec.TTL, req.TTL)
 	set(&rec.Value, req.Value)
-	if req.Name != nil {
-		rec.Name = recordName(*req.Name)
-	}
 	set(&rec.Weight, req.Weight)
 	set(&rec.Priority, req.Priority)
 	set(&rec.Flags, req.Flags)
@@ -336,7 +334,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Note: the real bunny.net API does NOT validate required fields on update.
-	// It accepts an empty Name or Value and returns 204.
+	// It accepts an empty or invalid Name and an empty Value and returns 204.
 	// We match this lenient behavior in the mock.
 
 	s.state.mu.Lock()
@@ -353,7 +351,6 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	for i, record := range zone.Records {
 		if record.ID == recordID {
 			req.applyTo(&zone.Records[i])
-			zone.sortRecords() // the name can be a new one
 
 			// Update zone's DateModified
 			zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
@@ -419,7 +416,13 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create record with defaults using shared helper
-	record := s.newRecord(addRecordRequestInput{Type: typ})
+	name, ok := recordName(orZero(req.Name), zone.Domain)
+	if !ok {
+		// Measured in CI runs 51922731871 and 51928068420.
+		s.writeError(w, http.StatusBadRequest, "validation_error", "Name", "The domain name is not valid")
+		return
+	}
+	record := s.newRecord(addRecordRequestInput{Type: typ, Name: name})
 	req.applyTo(&record)
 	s.state.nextRecordID++
 

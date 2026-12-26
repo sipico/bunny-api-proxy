@@ -534,8 +534,9 @@ func TestRecordFields_GeolocationInfo(t *testing.T) {
 	e.tokens["scoped to A"] = e.createToken(t, e.tokens[roleAdmin], fmt.Sprintf(
 		`{"name":"a","is_admin":false,"zones":[%d],"actions":["list_records","add_record"],"record_types":["A"]}`, e.allowedZone)).Token
 	zone := fmt.Sprintf("/dnszone/%d", e.allowedZone)
-	for _, role := range []string{roleAdmin, "scoped to A"} {
-		body := fmt.Sprintf(`{"Type":0,"Name":"geo %s","Value":"192.0.2.1","SmartRoutingType":2,"GeolocationLatitude":52.5,"GeolocationLongitude":13.25}`, role)
+	for i, role := range []string{roleAdmin, "scoped to A"} {
+		name := fmt.Sprintf("geo-%d", i)
+		body := fmt.Sprintf(`{"Type":0,"Name":%q,"Value":"192.0.2.1","SmartRoutingType":2,"GeolocationLatitude":52.5,"GeolocationLongitude":13.25}`, name)
 		for _, rq := range []struct{ method, path, body string }{
 			{http.MethodPut, zone + "/records", body},
 			{http.MethodGet, zone + "/records", ""},
@@ -552,7 +553,7 @@ func TestRecordFields_GeolocationInfo(t *testing.T) {
 				if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 					t.Fatal(err)
 				}
-				if rec.Name != "geo "+role {
+				if rec.Name != name {
 					continue
 				}
 				found = true

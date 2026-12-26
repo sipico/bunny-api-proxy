@@ -24,7 +24,8 @@ import (
 //	    refused with instructions.
 //	v2  unified tokens + permissions tables. Releases 2026.02.1, 2026.02.2.
 //	v3  tokens.expires_at (issue #400).
-//	v4  unused config table dropped.
+//	v4  unused config table dropped. Release 2026.12.1.
+//	v5  permissions.record_names (issue #537).
 //
 // Databases created before version tracking have user_version 0. Their
 // version is detected from the tables and columns present (see
@@ -39,7 +40,7 @@ import (
 //     foreign key check runs before commit.
 
 // SchemaVersion is the current version of the database schema.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // ErrSchemaTooNew is returned when the database was migrated by a newer
 // release than this binary. Running older code on a newer schema could
@@ -105,6 +106,14 @@ var migrations = []migration{
 			// Never written by any release: the master key is only compared
 			// in memory (see auth.BootstrapService).
 			`DROP TABLE config`,
+		},
+	},
+	{
+		version:     5,
+		description: "optional limit to record names (issue #537)",
+		statements: []string{
+			// NULL = no limit, so existing permissions stay as they are.
+			`ALTER TABLE permissions ADD COLUMN record_names TEXT DEFAULT NULL`,
 		},
 	},
 }

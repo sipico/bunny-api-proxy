@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -171,6 +172,14 @@ type Request struct {
 	// checks that one for every update, see authorizeExistingRecord.
 	NoRecordType bool
 
+	// RecordName is the name in an add_record or update_record, relative to
+	// the zone; "" is the zone itself. nil means that there is none: a new
+	// record is then for the zone itself. An update never changes the name at
+	// bunny.net, but the name in it is checked all the same. The handler also
+	// checks the name of the existing record, and this one against the domain
+	// of the zone, see NewNameAllowed.
+	RecordName *string
+
 	// AdminOnlyFields are the fields in the body of an add_record or
 	// update_record that a scoped token may not send with this value. For an
 	// update the handler checks the rest, see ChangedAdminOnlyFields.
@@ -208,7 +217,7 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 		return ErrForbidden
 	}
 
-	// add_record and update_record: also check record type
+	// add_record and update_record: also check record type and name
 	if req.Action == ActionAddRecord || req.Action == ActionUpdateRecord {
 		types := usableRecordTypes(zonePerm)
 		if req.NoRecordType {
@@ -216,6 +225,13 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 				return ErrForbidden
 			}
 		} else if !slices.Contains(types, req.RecordType) {
+			return ErrForbidden
+		}
+		name := req.RecordName
+		if name == nil && req.Action == ActionAddRecord {
+			name = new("")
+		}
+		if name != nil && !nameAllowed(zonePerm, *name) {
 			return ErrForbidden
 		}
 	}
@@ -255,18 +271,22 @@ func findZonePermission(keyInfo *KeyInfo, zoneID int64) *storage.Permission {
 	return nil
 }
 
-// GetPermittedRecordTypes returns the record types that the key may use in a
-// zone. unrestricted is true only for an admin (keyInfo nil, see GetKeyInfo),
-// who may use all of them. For every other key exactly the returned types are
-// allowed: none, if it has no permission for the zone or one without types.
-func GetPermittedRecordTypes(keyInfo *KeyInfo, zoneID int64) (types []string, unrestricted bool) {
+// RecordRefusal answers the question "may this key use this record?" for a
+// record that exists in a zone: it returns "" if it may, else the reason for
+// the log. Both the type and the name must be allowed. An admin (keyInfo nil,
+// see GetKeyInfo) may use all records.
+func RecordRefusal(keyInfo *KeyInfo, zoneID int64, record *bunny.Record) string {
 	if keyInfo == nil {
-		return nil, true
+		return ""
 	}
-	if perm := findZonePermission(keyInfo, zoneID); perm != nil {
-		return usableRecordTypes(perm), false
+	perm := findZonePermission(keyInfo, zoneID)
+	switch {
+	case perm == nil || !slices.Contains(usableRecordTypes(perm), MapRecordTypeToString(record.Type)):
+		return "record type not permitted for this token"
+	case perm.RecordNames != nil && (record.Name == nil || !nameAllowed(perm, *record.Name)):
+		return "record name not permitted for this token"
 	}
-	return nil, false
+	return ""
 }
 
 // usableRecordTypes returns the record types of a permission without empty
