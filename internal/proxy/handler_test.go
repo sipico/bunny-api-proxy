@@ -774,6 +774,28 @@ func TestHandleDeleteZone_Success(t *testing.T) {
 	}
 }
 
+// TestIDs_OnlyDecimal: an ID is a decimal number, 0x1 is not zone or record 1.
+func TestIDs_OnlyDecimal(t *testing.T) {
+	t.Parallel()
+	// A request that gets this far gives a 502.
+	h := NewHandler(bunny.NewClient("key", bunny.WithBaseURL("http://127.0.0.1:1")), nil)
+	for name, tc := range map[string]struct {
+		handle           http.HandlerFunc
+		zoneID, recordID string
+		want             string
+	}{
+		"zone":            {h.HandleGetZone, "0x1", "", "invalid zone ID"},
+		"list of records": {h.HandleListRecords, "0x1", "", "invalid zone ID"},
+		"record":          {h.HandleDeleteRecord, "1", "0x1", "invalid record ID"},
+	} {
+		w := httptest.NewRecorder()
+		tc.handle(w, newTestRequest(http.MethodGet, "/", nil, map[string]string{"zoneID": tc.zoneID, "recordID": tc.recordID}))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%s: %d %s, want 400 %q", name, w.Code, w.Body, tc.want)
+		}
+	}
+}
+
 // TestHandleDeleteZone_InvalidID tests handling of invalid zone ID
 func TestHandleDeleteZone_InvalidID(t *testing.T) {
 	t.Parallel()
