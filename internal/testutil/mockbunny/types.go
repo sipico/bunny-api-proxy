@@ -3,7 +3,6 @@
 package mockbunny
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -204,7 +203,7 @@ func (r *Record) setGeolocationInfo() {
 	}
 }
 
-// insertRecords adds records and keeps the zone in order.
+// insertRecords adds records and keeps them in the order of the record list.
 func (z *Zone) insertRecords(records ...Record) {
 	z.Records = append(z.Records, records...)
 	z.sortRecords()
@@ -222,22 +221,6 @@ func (z *Zone) cnameConflict(recordType int, name string) bool {
 	const cname = 2
 	return name != "" && slices.ContainsFunc(z.Records, func(r Record) bool {
 		return r.Name == name && (r.Type == cname) != (recordType == cname)
-	})
-}
-
-// sortRecords puts the records in the order in which the real API lists them:
-// by type number (measured for every type the API probe can add), by name
-// within a type, and equal names in the order of creation. The order of names
-// was measured with 18 TXT records in a zone that begins with a digit (CI run
-// 51928068420). It fits a comparison of the full names with the zone, in
-// capitals, byte by byte: "full-dot" is before "full", and "_" after all
-// letters. That this is the rule is a conclusion from this list.
-func (z *Zone) sortRecords() {
-	fullName := func(r Record) string {
-		return strings.ToUpper(strings.TrimPrefix(r.Name+"."+z.Domain, "."))
-	}
-	slices.SortFunc(z.Records, func(a, b Record) int {
-		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(fullName(a), fullName(b)), cmp.Compare(a.ID, b.ID))
 	})
 }
 
@@ -267,7 +250,7 @@ func (z *Zone) ZoneShortTime() *ZoneShortTime {
 	return &ZoneShortTime{
 		ID:                       z.ID,
 		Domain:                   z.Domain,
-		Records:                  z.Records,
+		Records:                  z.recordsInZone(),
 		DateModified:             MockBunnyTimeShort{Time: z.DateModified.Time},
 		DateCreated:              MockBunnyTimeShort{Time: z.DateCreated.Time},
 		NameserversDetected:      z.NameserversDetected,

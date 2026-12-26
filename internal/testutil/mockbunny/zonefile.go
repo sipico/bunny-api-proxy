@@ -6,15 +6,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // exportRecords writes the zone file of a zone, one block per record type. An
 // empty zone gives an empty file.
 //
-// The format and the order of the blocks are measured for A, AAAA, CNAME, TXT,
-// MX, SRV, CAA, PTR, NS and TLSA, and that a Redirect record is left out (API
-// probe). Not known, so assumed here:
-//   - within a block the records are in the order of the lists, so by name
+// The format is measured for A, AAAA, CNAME, TXT, MX, SRV, CAA, PTR, NS and
+// TLSA, and that a Redirect record is left out (API probe). Measured in CI run
+// 52023767990: records are in the order of creation, not by name, the block of
+// the type that was added first comes first, and a letter in a name that is not
+// ASCII is written as "?". Not known, so assumed here:
+//   - the same "?" in a value, and one for a character outside the BMP
 //   - a TTL that is not whole minutes is written in seconds, and one of an
 //     hour or more in minutes
 //   - SVCB and HTTPS records are written with their value as it is
@@ -22,15 +25,12 @@ import (
 //     types
 //   - quotes inside a value are not escaped
 func exportRecords(zone *Zone) string {
-	var sb strings.Builder
-	for i, rec := range zone.Records { // sorted by type, see sortRecords
+	var types []int              // in the order of their first record
+	blocks := map[int][]string{} // the lines of each type
+	for _, rec := range zone.recordsByAge() {
 		data, ok := exportData(rec)
 		if !ok {
 			continue
-		}
-		typeName := recordTypeName(rec.Type)
-		if i == 0 || zone.Records[i-1].Type != rec.Type {
-			fmt.Fprintf(&sb, ";%s records\r\n", typeName)
 		}
 		name := withDot(zone.Domain)
 		if rec.Name != "" {
@@ -40,12 +40,22 @@ func exportRecords(zone *Zone) string {
 		if rec.TTL > 0 && rec.TTL%60 == 0 {
 			ttl = strconv.Itoa(int(rec.TTL/60)) + "m"
 		}
-		fmt.Fprintf(&sb, "%s\tIN\t%s\t%s\t%s\t\r\n", name, ttl, typeName, data)
-		if i == len(zone.Records)-1 || zone.Records[i+1].Type != rec.Type {
-			sb.WriteString("\r\n")
+		if blocks[rec.Type] == nil {
+			types = append(types, rec.Type)
 		}
+		blocks[rec.Type] = append(blocks[rec.Type],
+			fmt.Sprintf("%s\tIN\t%s\t%s\t%s\t\r\n", name, ttl, recordTypeName(rec.Type), data))
 	}
-	return sb.String()
+	var sb strings.Builder
+	for _, t := range types {
+		fmt.Fprintf(&sb, ";%s records\r\n%s\r\n", recordTypeName(t), strings.Join(blocks[t], ""))
+	}
+	return strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII {
+			return '?'
+		}
+		return r
+	}, sb.String())
 }
 
 // exportData returns what follows the type in a line of the zone file, or

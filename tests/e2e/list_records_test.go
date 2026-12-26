@@ -167,11 +167,6 @@ func TestE2E_ListRecords_Search(t *testing.T) {
 		require.Equal(t, http.StatusCreated, resp.StatusCode, "%v: %s", record, answer)
 	}
 
-	// Only measured: the zone has its records in another order than the list.
-	var single struct{ Records []recordItem }
-	getJSON(t, env.AdminToken, fmt.Sprintf("/dnszone/%d", zone.ID), &single)
-	t.Logf("order in the zone: %+v", single.Records)
-
 	search := func(key, text string) (status int, names []string, body string) {
 		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records?search=%s", zone.ID, url.QueryEscape(text)), key, nil)
 		defer resp.Body.Close()

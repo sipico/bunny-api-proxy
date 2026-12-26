@@ -92,15 +92,6 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 		assert.Equal(t, "update-me", now.Name, "update with %q does not change the name", tc.name)
 	}
 
-	// Only measured: the zone has its records in another order than the list.
-	var single struct{ Records []recordItem }
-	getJSON(t, env.AdminToken, fmt.Sprintf("/dnszone/%d", zone.ID), &single)
-	order := make([]string, 0, len(single.Records))
-	for _, r := range single.Records {
-		order = append(order, r.Name)
-	}
-	t.Logf("order in the zone: %q", order)
-
 	listed := map[int64]string{}
 	for _, r := range getRecordPage(t, env.AdminToken, zone.ID, "").Items {
 		if r.ID != update.ID {
