@@ -69,6 +69,7 @@ New messages: `bunny.net key used for something other than the first setup`, `au
 
 ### Fixes
 - **`/ready` answers `503` if the proxy cannot read the tokens in its database**, for example because the file is damaged. It said `ok`, while every request with a token failed.
+- **A list of more than 100,000 records is no longer cut off without an error** (`GET /dnszone/{zoneID}/records`). Now the list is complete, or the answer is `504` if reading it takes longer than 30 seconds. This only concerns accounts with a higher limit than bunny.net's default of 5,000 records per zone.
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
 - **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
 - **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.

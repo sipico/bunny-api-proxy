@@ -179,6 +179,14 @@ func TestTimeouts_SlowUpstream(t *testing.T) {
 		{name: "many pages share one deadline", upstream: answerAfter(4*time.Second, http.StatusOK, page),
 			method: http.MethodGet, path: records,
 			wantStatus: http.StatusGatewayTimeout, wantAfter: requestDeadline, wantBody: "did not answer in time"},
+		// More than 100 pages in time. A list that never ends must not give 200 with a
+		// part of the records (issue #561).
+		{name: "endless list, admin", upstream: answerAfter(200*time.Millisecond, http.StatusOK, page),
+			method: http.MethodGet, path: records,
+			wantStatus: http.StatusGatewayTimeout, wantAfter: requestDeadline, wantBody: "did not answer in time"},
+		{name: "endless list, scoped", upstream: answerAfter(200*time.Millisecond, http.StatusOK, page), scoped: true,
+			method: http.MethodGet, path: records,
+			wantStatus: http.StatusGatewayTimeout, wantAfter: requestDeadline, wantBody: "did not answer in time"},
 		{name: "lookup and delete share one deadline", upstream: answerAfter(20*time.Second, http.StatusOK, zone), scoped: true,
 			method: http.MethodDelete, path: records + "/10",
 			wantStatus: http.StatusGatewayTimeout, wantAfter: requestDeadline, wantBody: "may have been applied"},

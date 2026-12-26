@@ -628,6 +628,8 @@ Invalid values get `400`.
 
 **Scoped tokens** only see the records they may access, by type and by [name](#record-names). `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list.
 
+**Large zones:** for each request, the proxy reads all matching records from bunny.net, 1000 at a time, also if you ask for one page. There is no maximum number of records, but everything together must be done within 30 seconds. If not, the answer is `504`, never a part of the list. `search` and `type` make the list shorter. bunny.net's [default limit](https://docs.bunny.net/dns/limits) is 5,000 records per zone.
+
 **Example Request:**
 ```bash
 curl "http://localhost:8080/dnszone/123456/records?type=3&perPage=50" \
