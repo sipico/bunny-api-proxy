@@ -1029,6 +1029,7 @@ services:
 4. **Request latency**: Time to respond to requests
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
+7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
 
 ### Sample Monitoring Setup (ELK Stack)
 

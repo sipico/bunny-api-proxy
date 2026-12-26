@@ -39,7 +39,7 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // It tracks:
 // - Request count by method, path, and status code
 // - Request duration (latency)
-// - Panics are recorded as 500 status codes
+// - Panics, as status code 500; they are passed on to the caller
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Wrap the response writer to capture the status code
@@ -51,14 +51,16 @@ func Middleware(next http.Handler) http.Handler {
 		// Record start time for duration measurement
 		startTime := time.Now()
 
-		// Recover from any panics to record metrics before re-panicking
+		// Stays true when the handler panics. The panic is not recovered here:
+		// middleware.Recoverer, further out, logs it and answers.
+		panicked := true
 		defer func() {
 			// Calculate request duration in seconds
 			duration := time.Since(startTime).Seconds()
 
-			// Get the status code (default to 500 if a panic occurred)
+			// A panic counts as 500, whatever status was sent before it
 			statusCode := recorder.statusCode
-			if statusCode == 0 {
+			if panicked {
 				statusCode = http.StatusInternalServerError
 			}
 
@@ -74,21 +76,11 @@ func Middleware(next http.Handler) http.Handler {
 
 			RecordRequest(r.Method, normalizedPath, statusStr)
 			RecordRequestDuration(r.Method, normalizedPath, statusStr, duration)
-
-			// If a panic occurred, recover it temporarily to log metrics
-			// Note: we don't re-panic here - let the handler deal with panic recovery
-			if err := recover(); err != nil {
-				// If a panic occurred, try to write 500 status if not already written
-				if !recorder.written {
-					recorder.statusCode = http.StatusInternalServerError
-					recorder.WriteHeader(http.StatusInternalServerError)
-				}
-				// Don't re-panic - middleware should handle it gracefully
-			}
 		}()
 
 		// Call the next handler
 		next.ServeHTTP(recorder, r)
+		panicked = false
 	})
 }
 
