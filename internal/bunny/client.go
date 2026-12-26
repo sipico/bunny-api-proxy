@@ -135,7 +135,9 @@ type request struct {
 	contentType string
 
 	// action is what the log says when the request cannot be sent: "failed to
-	// <action>". Without it, no error of do gets such a text in front.
+	// <action>". With it, errors about encoding or creating the request and
+	// about reading the answer get such a text in front too ("failed to read
+	// response"). Without it, no error of do gets one.
 	action string
 	// plain404 is for an endpoint without a zone: a 404 is an error like any
 	// other, with bunny.net's own text, not ErrNotFound.
