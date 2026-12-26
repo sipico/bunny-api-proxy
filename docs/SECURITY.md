@@ -424,7 +424,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - The container runs as the distroless `nonroot` user (UID/GID 65532), which must own the data directory
    - **Bind mounts:** `chown 65532:65532` and `chmod 700` the host directory before the first start
    - **Docker-managed volumes:** nothing to do; Docker gives a new volume to this user. With an image up to release 2026.11.1 it belongs to root: give it to UID 65532 once, for example `docker run --rm -v <volume>:/data alpine chown 65532:65532 /data`
-   - **Another user (`--user`):** Docker also gives an empty volume that you prepared yourself to UID 65532. Prevent that with `-v <volume>:/data:nocopy`
+   - **Another user (`--user`):** Docker also gives an empty volume that you prepared yourself to UID 65532. Prevent that with `-v <volume>:/data:nocopy`. This is also needed for root without capabilities (`--user 0 --cap-drop ALL`). If the proxy already failed on that volume, the owner has changed: set it again, or start with a new volume
+   - **tmpfs:** name the owner, `--tmpfs /data:uid=65532,mode=700` (with `--user`, that user's UID). A plain `--tmpfs /data` or `--mount type=tmpfs` takes over mode 700 from the image but belongs to root, so the proxy cannot start. All tokens are gone when the container stops
    - Never share the database volume between multiple containers
    - See the comments in `docker-compose.yml` for both setups
 

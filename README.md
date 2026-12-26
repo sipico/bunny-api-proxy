@@ -62,6 +62,8 @@ docker run -d --name bunny-api-proxy \
   ghcr.io/sipico/bunny-api-proxy:latest
 ```
 
+Keep `-v bunny-proxy-data:/data`: without it, all tokens are lost when the container is replaced, for example by an update.
+
 The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
 
 ### 2. First steps
