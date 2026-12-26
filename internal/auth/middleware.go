@@ -176,17 +176,20 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 	})
 }
 
-// GetKeyInfo returns the scope of a scoped token: its permissions, which
-// handlers use to filter zones and records.
+// GetKeyInfo returns the scope of the request: the permissions of its scoped
+// token, which handlers use to filter zones and records.
 //
-// It returns nil for admin tokens and when no token is in the context; nil
-// means "not restricted". An admin token has no permissions of its own, so
+// It returns nil, which means "not restricted", only for an admin. A request
+// without a token has an empty scope: it may see and change nothing. An admin token has no permissions of its own, so
 // a KeyInfo for it would have an empty scope and filter everything away
 // (admins saw no zones in GET /dnszone; caught by the authorization matrix).
 func GetKeyInfo(ctx context.Context) *KeyInfo {
 	token := TokenFromContext(ctx)
-	if token == nil || token.IsAdmin || IsAdminFromContext(ctx) {
+	if IsAdminFromContext(ctx) || token != nil && token.IsAdmin {
 		return nil
+	}
+	if token == nil {
+		return &KeyInfo{}
 	}
 
 	perms := PermissionsFromContext(ctx)

@@ -1289,12 +1289,15 @@ func TestAuthenticate_TokenExpiry(t *testing.T) {
 // authorization matrix found: an admin token has no permissions of its own,
 // so a KeyInfo for it filtered away every zone in GET /dnszone. Admins get
 // nil (not restricted); scoped tokens get their permissions, also when they
-// have none.
+// have none. A context without a token is not an admin and allows nothing.
 func TestGetKeyInfo_AdminIsUnrestricted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if GetKeyInfo(ctx) != nil {
-		t.Error("no token: want nil")
+	if ki := GetKeyInfo(ctx); ki == nil || len(ki.Permissions) != 0 {
+		t.Errorf("no token: got %+v, want an empty scope", ki)
+	}
+	if GetKeyInfo(WithAdmin(WithMasterKey(ctx, true), true)) != nil {
+		t.Error("master key: want nil (unrestricted)")
 	}
 	admin := WithToken(ctx, &storage.Token{ID: 1, IsAdmin: true})
 	if GetKeyInfo(admin) != nil {

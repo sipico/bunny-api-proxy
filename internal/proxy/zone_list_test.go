@@ -162,3 +162,49 @@ func TestHandleListZones_MaxPerPage(t *testing.T) {
 		t.Errorf("%d zones, total %d, more %v (%v); want 1000 of 1001 and more", len(got.Items), got.TotalItems, got.HasMoreItems, err)
 	}
 }
+
+// TestHandlers_WithoutToken: a request that no authentication has seen, which
+// no route allows today, is not an admin. It sees no zones and no records,
+// and cannot change or delete one.
+func TestHandlers_WithoutToken(t *testing.T) {
+	t.Parallel()
+	client := &mockBunnyClient{
+		getZoneFunc: func(context.Context, int64) (*bunny.Zone, error) { return zoneWithTXTAndA(), nil },
+		listRecordsFunc: func(context.Context, int64, *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
+			return &bunny.ListRecordsResponse{Items: zoneWithTXTAndA().Records}, nil
+		},
+		listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
+			return &bunny.ListZonesResponse{Items: []bunny.Zone{*zoneWithTXTAndA()}}, nil
+		},
+		updateRecordFunc: func(context.Context, int64, int64, *bunny.AddRecordRequest) (*bunny.Record, error) {
+			t.Error("the record was updated")
+			return &bunny.Record{}, nil
+		},
+		deleteRecordFunc: func(context.Context, int64, int64) error {
+			t.Error("the record was deleted")
+			return nil
+		},
+	}
+	noAuth := func(next http.Handler) http.Handler { return next }
+	logger := slog.New(slog.DiscardHandler)
+	router := NewRouter(NewHandler(client, logger), noAuth, logger)
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/dnszone", "", http.StatusOK},
+		{http.MethodGet, "/dnszone/1", "", http.StatusOK},
+		{http.MethodGet, "/dnszone/1/records", "", http.StatusOK},
+		{http.MethodPost, "/dnszone/1/records/10", `{"Value":"w"}`, http.StatusNotFound},
+		{http.MethodDelete, "/dnszone/1/records/10", "", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		if w.Code != tc.want || strings.Contains(w.Body.String(), "_acme-challenge") || strings.Contains(w.Body.String(), "www") {
+			t.Errorf("%s %s: %d %s, want %d without records", tc.method, tc.path, w.Code, w.Body, tc.want)
+		}
+		if tc.path == "/dnszone" && strings.Contains(w.Body.String(), "example.com") {
+			t.Errorf("a zone is listed: %s", w.Body)
+		}
+	}
+}
