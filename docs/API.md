@@ -372,7 +372,7 @@ List all accessible DNS zones with optional filtering and pagination.
 
 **Admin tokens** get bunny.net's own list. If the proxy's bunny.net key is limited to selected zones, bunny.net refuses the list and the answer is `502`; the zones can still be opened by ID.
 
-**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that is true for all zones of the token, the answer is `502`.
+**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that leaves no zone at all, the answer is `502`. Each list costs one request to bunny.net per zone of the token. A `perPage` below 5, bunny.net's minimum, is accepted.
 
 **Example Request:**
 ```bash
@@ -502,7 +502,7 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 - `Name` - Subdomain name (e.g., "www" or "_acme-challenge")
 - `Value` - Record value (IP address, domain, text, etc.)
 
-**Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net chooses the value of a field that you leave out. `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
+**Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
 
 **Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them, whatever its value, gets `400` and nothing is changed:
 
@@ -513,7 +513,7 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 }
 ```
 
-**In answers**, a scoped token always gets `null` for `LinkName` and `EnviromentalVariables`, because they can show names and settings of other resources in the account.
+**In answers**, a scoped token always gets `null` for `LinkName` and `EnviromentalVariables`, because they can show names and settings of other resources in the account. `AcceleratedPullZoneId` is shown on purpose: it is only a number that says how this record is served.
 
 **Example Request (ACME DNS-01):**
 ```bash
@@ -541,7 +541,7 @@ Update an existing DNS record, like bunny.net's endpoint of the same path.
 **Authentication:** AccessKey required
 **Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type of a record
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. Send every field that must keep its value: bunny.net does not document what happens to a field that you leave out.
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. Send every field that must keep its value: bunny.net does not document what happens to a field that you leave out. A scoped token cannot send the six fields for admin tokens; if a record has special values in them, update it with an admin token.
 
 **Example Request (rotate an ACME challenge value):**
 ```bash
@@ -671,13 +671,13 @@ All endpoints that return JSON will include error information in the response bo
 
 When the proxy receives an error from the bunny.net API:
 - **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
-- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. A `403` always comes from the proxy itself and is about the client's token.
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **429 Too Many Requests** (from bunny) → Returns `429 Too Many Requests` with `bunny.net limits the number of requests. Wait before you try again.` The request was not carried out (a delete that the proxy repeated after a 5xx may have been, the first time). The answer has a `Retry-After` header if bunny.net sent a valid one of at most one day: a number of seconds or an HTTP date.
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message. Without a message: `400`, `409`, `413`, `415` and `422` stay, with `bunny.net refused the request (HTTP 400).` and so on; the others become `502 Bad Gateway`
 - **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. A status below 400 that the endpoint should not have also becomes `502`.
 - **3xx** (from bunny) → Returns `502 Bad Gateway`. bunny.net's API does not redirect, and the proxy never follows a redirect, because its bunny.net key would go along. If you see this, check `BUNNY_API_URL`.
-- **An answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. If a list of zones is too large, ask for fewer zones at a time with `perPage`.
+- **A single answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. The limit is for each answer from bunny.net, not for the whole request to the proxy, which can need several (such as all pages of a record list). If a list of zones is too large, ask for fewer zones at a time with `perPage`.
 - **A success status, but an answer that is not readable** (from bunny, for example no JSON) → Returns `502 Bad Gateway`. A change was probably applied.
 - **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
 - **Other errors** → Returns `500 Internal Server Error`

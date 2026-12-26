@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -317,6 +318,22 @@ func TestRecordFields_Answers(t *testing.T) {
 						t.Errorf("%s: %s %s:\n got %s\nwant %s", tc.name, rq.method, rq.path, got[i], want[i])
 					}
 				}
+			}
+		}
+	})
+}
+
+// TestRecordFields_AcmeSh: acme.sh (dnsapi/dns_bunny.sh) finds the record to
+// remove with a text pattern on the zone, so the order of the fields matters.
+// If it finds nothing, it reports no error and the record stays.
+func TestRecordFields_AcmeSh(t *testing.T) {
+	// The pattern of dns_bunny_rm for the value "v" and the name "n".
+	find := regexp.MustCompile(`"Id"\s*:\s*"*([0-9]+)"*,\s*"Type"[^}]*"Value"\s*:\s*"v"[^}]*"Name"\s*:\s*"n"`)
+	recordProxy(t, func(t *testing.T, p *timeoutProxy, _ func() []string) {
+		for _, path := range []string{"/dnszone/1", "/dnszone/1/records", "/dnszone"} {
+			status, answer, err := p.do(t, p.scoped, http.MethodGet, path, "")
+			if found := find.FindStringSubmatch(answer); err != nil || status != http.StatusOK || found == nil || found[1] != "10" {
+				t.Errorf("%s: %d %s (%v): acme.sh finds %q, want record 10", path, status, answer, err, found)
 			}
 		}
 	})

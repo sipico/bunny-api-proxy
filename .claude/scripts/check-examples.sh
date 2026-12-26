@@ -15,7 +15,20 @@ IMAGE=ghcr.io/sipico/bunny-api-proxy:latest
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
+prefix=check-examples-$$  # of everything this run makes in Docker
+quickstart=0
+composed=0
 failed=0
+
+# Removes what this run made, also after an error or Ctrl-C, and nothing else
+cleanup() {
+  [ "$quickstart" = 0 ] || stop_quickstart
+  [ "$composed" = 0 ] || docker compose -p "$prefix" down -v
+  # The container made its database as another user
+  rm -rf "$work" || sudo -n rm -rf "$work"
+} > /dev/null 2>&1
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # check <name> <command...>: runs the command, shows its output if it fails
 check() {
@@ -56,11 +69,15 @@ units=("$work"/examples/systemd/*.service "$work"/docs/systemd-*)
 manifests=("$work"/examples/kubernetes/* "$work"/docs/kubernetes-*)
 
 check_unit() {
-  local copy
-  copy=$(mktemp -d)/bunny-api-proxy.service
+  local copy=$work/unit/bunny-api-proxy.service
+  mkdir -p "$work/unit"
   # systemd reads a comment after a value as part of the value
   if grep -nE '^[A-Za-z]+=.*[[:space:]]#' "$1"; then
     echo "comment on the same line as a value"
+    return 1
+  fi
+  if grep -n '^WatchdogSec=' "$1"; then
+    echo "the proxy does not notify systemd, which would kill it again and again"
     return 1
   fi
   # The proxy is not installed here; the rest of the file is checked as it is
@@ -69,17 +86,29 @@ check_unit() {
 }
 
 check_manifest() {
-  kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
+  local out rc=0
+  if grep -nE '^[^#]*(/bin/(ba)?sh|\b(curl|wget)\b)' "$1"; then
+    echo "the image has no shell, curl or wget"
+    return 1
+  fi
+  if grep -nE "^[^#]*storageClassName: *(\"\"|'')" "$1"; then
+    echo "an empty storage class turns automatic provisioning off"
+    return 1
+  fi
+  out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
     -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
-    - < "$1"
+    - < "$1" 2>&1) || rc=1
+  echo "$out"
+  [[ $out =~ Valid:\ [1-9] ]] || { echo "no valid resource in this file"; rc=1; }
+  return "$rc"
 }
 
 # start_compose <file>: only the proxy, Traefik needs a real domain
 start_compose() {
-  local dc=(docker compose -p check-examples -f "$1" -f "$work/no-bunny.yml") rc=0
+  local dc=(docker compose -p "$prefix" -f "$1" -f "$work/no-bunny.yml") rc=0
   "${dc[@]}" up -d --pull never --wait --wait-timeout 90 bunny-api-proxy || rc=1
   [ "$rc" = 0 ] || "${dc[@]}" logs bunny-api-proxy
-  [ "$rc" = 0 ] || docker inspect --format '{{json .State}}' bunny-api-proxy
+  [ "$rc" = 0 ] || "${dc[@]}" ps -a
   "${dc[@]}" down -v || rc=1
   return "$rc"
 }
@@ -87,21 +116,25 @@ start_compose() {
 # The container of the README's Quick Start, with a new named volume
 start_quickstart() {
   local rc=1 status="" uid
-  docker run -d --name check-quickstart -p 8080:8080 \
+  docker run -d --name "$prefix" -p 8080:8080 \
     -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
-    -v check-quickstart-data:/data --pull never "$IMAGE" || return 1
+    -v "$prefix:/data" --pull never "$IMAGE" || { stop_quickstart; return 1; }
   for _ in $(seq 60); do
-    status=$(docker inspect --format '{{.State.Health.Status}}' check-quickstart)
+    status=$(docker inspect --format '{{.State.Health.Status}}' "$prefix")
     [ "$status" = starting ] || break
     sleep 1
   done
-  uid=$(ps -o uid= -p "$(docker inspect --format '{{.State.Pid}}' check-quickstart)" | tr -d ' ')
+  uid=$(ps -o uid= -p "$(docker inspect --format '{{.State.Pid}}' "$prefix")" | tr -d ' ')
   echo "status $status, runs as UID $uid (want healthy, 65532)"
   if [ "$status" = healthy ] && [ "$uid" = 65532 ] && curl -fsS http://localhost:8080/ready; then rc=0; fi
-  [ "$rc" = 0 ] || docker logs check-quickstart
-  docker rm -f check-quickstart
-  docker volume rm check-quickstart-data
+  [ "$rc" = 0 ] || docker logs "$prefix"
+  stop_quickstart
   return "$rc"
+}
+
+stop_quickstart() {
+  docker rm -f "$prefix"
+  docker volume rm "$prefix"
 }
 
 case "${1:-}" in
@@ -115,6 +148,7 @@ case "${1:-}" in
     ;;
   start)
     printf 'services:\n  bunny-api-proxy:\n    environment:\n      BUNNY_API_URL: http://127.0.0.1:9\n' > "$work/no-bunny.yml"
+    quickstart=1 composed=1  # for cleanup
     check "README Quick Start with a new volume" start_quickstart
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" start_compose "$f"; done
     ;;

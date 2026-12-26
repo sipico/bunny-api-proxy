@@ -220,7 +220,7 @@ func TestZoneList_LimitedUpstreamKey(t *testing.T) {
 		{"another zone", []int64{ids.otherZone}, []int64{ids.allowedZone}, http.StatusBadGateway, nil},
 		{"none of the token's two zones", []int64{1}, []int64{ids.otherZone, ids.allowedZone}, http.StatusBadGateway, nil},
 		{"the token's zone, another one is deleted", []int64{ids.allowedZone, deleted}, []int64{deleted, ids.allowedZone}, http.StatusOK, []int64{ids.allowedZone}},
-		{"a deleted zone, the other one refused", []int64{deleted}, []int64{deleted, ids.allowedZone}, http.StatusOK, nil},
+		{"a deleted zone, the other one refused", []int64{deleted}, []int64{deleted, ids.allowedZone}, http.StatusBadGateway, nil},
 		{"all zones, the token's zone is deleted", nil, []int64{deleted}, http.StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -316,6 +316,12 @@ func TestZoneList_FailedZone(t *testing.T) {
 			http.StatusBadGateway, "HTTP 503", 7 * time.Second}, // after 3 retries
 		{"429", answer(http.StatusTooManyRequests, ""), true,
 			http.StatusTooManyRequests, rateLimitAnswer, 0},
+		{"403 of a gateway", answer(http.StatusForbidden, "<html>"), true,
+			http.StatusBadGateway, "not allowed", 0},
+		{"another zone", answer(http.StatusOK, `{"Id":77,"Domain":"foreign.example"}`), true,
+			http.StatusBadGateway, "unexpected answer", 0},
+		{"null", answer(http.StatusOK, "null"), true,
+			http.StatusBadGateway, "not readable", 0},
 		{"not a zone", answer(http.StatusOK, "<html>"), true,
 			http.StatusBadGateway, "not readable", 0},
 	} {

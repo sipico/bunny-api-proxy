@@ -80,16 +80,20 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 
 	// The target of a redirect is not used, and may hold anything: keep it out
-	// of the log below and out of http.Client's errors.
-	if isRedirect(resp.StatusCode) {
+	// of the log below and out of http.Client's errors. The body often repeats
+	// it, and is not read at any log level.
+	unusable := isUnusable(resp.StatusCode)
+	if unusable {
 		resp.Header.Del("Location")
 	}
 
 	// Only buffer response body if DEBUG logging is enabled
-	var respBody string
-	if isDebug {
+	respBody := "(not read: unexpected status)"
+	if isDebug && !unusable {
 		read, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 		if err != nil {
+			//nolint:errcheck // the read error counts
+			resp.Body.Close()
 			return nil, err
 		}
 		respBody = string(read)
