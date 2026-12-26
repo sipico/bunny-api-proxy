@@ -51,8 +51,8 @@ func TestRecordFields_MatchSpec(t *testing.T) {
 	}
 }
 
-// What the client sent is in the record, also after an update. That an update
-// leaves the other fields as they are is an assumption, see applyTo.
+// What the client sent is in the record, also after an update. An update that
+// leaves out the Comment erases it. See applyTo for what is measured.
 func TestRecordFields_AddAndUpdate(t *testing.T) {
 	t.Parallel()
 	s := New()
@@ -101,9 +101,12 @@ func TestRecordFields_AddAndUpdate(t *testing.T) {
 	}
 	for _, update := range []struct{ body, changed string }{
 		{`{"Type":0,` + all + `}`, ""},
-		{`{"Type":3,"Value":"x"}`, `,"Value":"x"`},
-		{`{"Comment":null,"Ttl":null}`, `,"Value":"x"`},
-		{`{"Value":"","Ttl":0,"Disabled":false,"EnviromentalVariables":[]}`, `,"Value":"","Ttl":0,"Disabled":false,"EnviromentalVariables":[]`},
+		{`{}`, `,"Comment":null`},
+		{`{"Comment":"d"}`, `,"Comment":"d"`},
+		{`{"Type":3,"Value":"x"}`, `,"Value":"x","Comment":null`},
+		{`{"Comment":"e"}`, `,"Value":"x","Comment":"e"`},
+		{`{"Comment":null,"Ttl":null}`, `,"Value":"x","Comment":null`},
+		{`{"Value":"","Ttl":0,"Disabled":false,"EnviromentalVariables":[],"Comment":""}`, `,"Value":"","Ttl":0,"Disabled":false,"EnviromentalVariables":[],"Comment":""`},
 	} {
 		if status, _, body := call(t, s, "POST", records+"/1", update.body); status != http.StatusNoContent {
 			t.Errorf("update %s: %d %s, want 204", update.body, status, body)
