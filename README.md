@@ -304,7 +304,7 @@ curl -X DELETE -H "AccessKey: YOUR_ADMIN_TOKEN" http://localhost:8080/admin/api/
 Returns `204 No Content` on success. You cannot delete the last admin token.
 
 #### POST /admin/api/tokens/{id}/permissions
-Add a permission to a scoped token (admin only).
+Add a permission for another zone to a scoped token (admin only).
 
 ```bash
 curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
@@ -324,6 +324,8 @@ curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
   "record_types": ["A", "AAAA"]
 }
 ```
+
+A token has at most one permission for a zone; a second one gets `409 Conflict`. To change a permission, delete it first, then add the new one. The token has no access to the zone in between.
 
 #### DELETE /admin/api/tokens/{id}/permissions/{pid}
 Remove a permission from a token (admin only).

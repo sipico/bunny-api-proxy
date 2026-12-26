@@ -109,7 +109,7 @@ func TestZoneList_PagesAndSearch(t *testing.T) {
 		own = append(own, e.mock.AddZone(fmt.Sprintf("Own%d.example", i)))
 		e.mock.AddZone(fmt.Sprintf("own%d.foreign.example", i)) // matches the searches, but is not the token's
 	}
-	shuffled := []int64{own[6], own[2], own[0], own[4], own[1], own[5], own[3], own[0]}
+	shuffled := []int64{own[6], own[2], own[0], own[4], own[1], own[5], own[3]}
 	e.giveZones(t, shuffled...)
 
 	for _, tc := range []struct {

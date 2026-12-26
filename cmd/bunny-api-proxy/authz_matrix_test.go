@@ -279,6 +279,11 @@ func matrixCases() []matrixCase {
 			},
 			// The master key is locked after bootstrap: 401 like any unknown key.
 			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+		{route: "POST /admin/api/tokens", name: "same zone twice",
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, "/admin/api/tokens", newTokenBody(e.otherZone, e.otherZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden}},
 		{route: "POST /admin/api/tokens", name: "create admin token",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/admin/api/tokens", `{"name":"m-admin2","is_admin":true}`
@@ -296,6 +301,12 @@ func matrixCases() []matrixCase {
 					fmt.Sprintf(`{"zone_id":%d,"allowed_actions":["list_records"],"record_types":["A"]}`, e.otherZone)
 			},
 			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+		{route: "POST /admin/api/tokens/{id}/permissions", name: "second permission for a zone",
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID),
+					fmt.Sprintf(`{"zone_id":%d,"allowed_actions":["list_records"],"record_types":["A"]}`, e.allowedZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusConflict, roleScoped: http.StatusForbidden}},
 		adminOnly("DELETE /admin/api/tokens/{id}/permissions/{pid}", http.MethodDelete, func(e *matrixEnv) string {
 			return fmt.Sprintf("/admin/api/tokens/%d/permissions/%d", e.scopedTokenID, e.scopedPermID)
 		}, ""),

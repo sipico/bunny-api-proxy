@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1010,6 +1012,41 @@ func TestAddPermissionEmptyRecordTypes(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "record types cannot be empty") {
 		t.Errorf("expected 'record types cannot be empty' error, got: %v", err)
+	}
+}
+
+// TestAddPermissionSecondForZone: a token has at most one permission for a zone.
+func TestAddPermissionSecondForZone(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to create storage: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	var ids [2]int64
+	for i := range ids {
+		token, err := s.CreateToken(ctx, "test-token", false, hashToken(fmt.Sprint(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = token.ID
+	}
+	add := func(tokenID, zoneID int64, recordType string) error {
+		_, err := s.AddPermissionForToken(ctx, tokenID, &Permission{ZoneID: zoneID,
+			AllowedActions: []string{"add_record"}, RecordTypes: []string{recordType}})
+		return err
+	}
+	if err := errors.Join(add(ids[0], 1, "TXT"), add(ids[0], 2, "TXT"), add(ids[1], 1, "TXT")); err != nil {
+		t.Fatalf("other zone or other token: %v", err)
+	}
+	if err := add(ids[0], 1, "A"); !errors.Is(err, ErrDuplicate) {
+		t.Errorf("second permission for zone 1: %v, want ErrDuplicate", err)
+	}
+	perms, err := s.GetPermissionsForToken(ctx, ids[0])
+	if err != nil || len(perms) != 2 || perms[0].RecordTypes[0] != "TXT" {
+		t.Errorf("permissions %+v (%v), want the two from before", perms, err)
 	}
 }
 

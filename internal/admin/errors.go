@@ -22,6 +22,9 @@ const (
 	// ErrCodeCannotDeleteLastAdmin indicates last admin protection.
 	ErrCodeCannotDeleteLastAdmin = "cannot_delete_last_admin"
 
+	// ErrCodeDuplicatePermission indicates a second permission for a zone.
+	ErrCodeDuplicatePermission = "duplicate_permission"
+
 	// ErrCodeNoAdminTokenExists indicates first token must be admin.
 	ErrCodeNoAdminTokenExists = "no_admin_token_exists"
 

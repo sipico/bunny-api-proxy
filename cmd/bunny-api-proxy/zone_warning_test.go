@@ -61,7 +61,7 @@ func TestZoneWarnings(t *testing.T) {
 		{"account key, zone reachable", nil, []int64{good}, nil},
 		{"account key, no such zone", nil, []int64{missing}, []string{notFound(missing)}},
 		{"key for one zone, zone reachable", oneZone, []int64{good}, nil},
-		{"key for one zone, two others", oneZone, []int64{missing, good, other, other}, []string{refused(other), refused(missing)}},
+		{"key for one zone, two others", oneZone, []int64{missing, good, other}, []string{refused(other), refused(missing)}},
 		{"key without Read and Update", upstreamKey(mockbunny.PermissionStatistics), []int64{good}, []string{refused(good)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,6 +83,10 @@ func TestZoneWarnings(t *testing.T) {
 			}
 
 			if len(tc.zones) == 1 {
+				// Its only permission, so that it can get one for any zone.
+				if err := e.store.RemovePermission(t.Context(), e.scopedPermID); err != nil {
+					t.Fatal(err)
+				}
 				status, body = e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID), newPermissionBody(tc.zones[0]))
 				wantWarnings(t, "new permission", status, body, tc.want...)
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -991,6 +992,31 @@ func TestHandleAddTokenPermission(t *testing.T) {
 				t.Errorf("expected body to contain %q, got %q", tt.wantBody, w.Body.String())
 			}
 		})
+	}
+}
+
+// TestHandleAddTokenPermission_ListError: without the token's permissions, the
+// handler cannot tell whether the new one is the second for its zone.
+func TestHandleAddTokenPermission_ListError(t *testing.T) {
+	t.Parallel()
+	mock := newMockUnifiedStorage()
+	mock.GetTokenByIDFunc = func(context.Context, int64) (*storage.Token, error) { return &storage.Token{ID: 2}, nil }
+	mock.GetPermissionsForTokenFunc = func(context.Context, int64) ([]*storage.Permission, error) {
+		return nil, errors.New("disk error")
+	}
+	mock.AddPermissionForTokenFunc = func(context.Context, int64, *storage.Permission) (*storage.Permission, error) {
+		t.Error("the permission was stored")
+		return nil, errors.New("not expected")
+	}
+	h := NewHandler(mock, new(slog.LevelVar), slog.New(slog.DiscardHandler))
+	req := httptest.NewRequest("POST", "/api/tokens/2/permissions",
+		strings.NewReader(`{"zone_id":1,"allowed_actions":["add_record"],"record_types":["TXT"]}`))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", "2")
+	w := httptest.NewRecorder()
+	h.HandleAddTokenPermission(w, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "disk error") {
+		t.Errorf("%d %s, want 500 without the cause", w.Code, w.Body.String())
 	}
 }
 
