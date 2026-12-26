@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipico/bunny-api-proxy/tests/testenv"
@@ -120,6 +122,15 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 	require.Equal(t, 6, txt.TotalItems)
 	search := getRecordPage(t, adminKey, zone.ID, "search=www")
 	require.Equal(t, 2, search.TotalItems)
+
+	// For a scoped token the proxy searches itself, for an admin bunny.net does:
+	// both must find the same.
+	for _, text := range []string{"www", "WWW0", "ww0", "_acme", "ACME3", "0", "_", "%", "*", "www%", ".", "@", " ", " www0", "www0 ",
+		"www0." + zone.Domain, zone.Domain, "192.0.2.1", "v1"} {
+		query := "search=" + url.QueryEscape(text)
+		assert.Equal(t, names(getRecordPage(t, env.AdminToken, zone.ID, query).Items),
+			names(getRecordPage(t, adminKey, zone.ID, query).Items), "search for %q", text)
+	}
 
 	// A TXT-only token sees only TXT records, and the counts say so.
 	txtOnly := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT"})

@@ -1019,6 +1019,9 @@ const (
 // them, and pages the result itself: TotalItems and HasMoreItems describe
 // only what the token may see. It keeps only the records of the requested page.
 //
+// For a scoped token the proxy applies type and search itself, see
+// scopedListOptions.
+//
 // There is no limit on the number of bunny.net pages: a part of the list would
 // look like all of it. The deadline of the request ends a list that is too
 // long, or a HasMoreItems that stays true, with an error.
@@ -1044,14 +1047,19 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	upstream := bunny.ListRecordsOptions{PerPage: recordsMaxPerPage, Search: q.Get("search")}
+	wanted := bunny.ListRecordsOptions{PerPage: recordsMaxPerPage, Search: q.Get("search")}
 	if v := q.Get("type"); v != "" {
 		t, err := strconv.Atoi(v)
 		if err != nil || auth.MapRecordTypeToString(t) == "" {
 			writeError(w, http.StatusBadRequest, "invalid type parameter: must be a bunny.net record type (0-15)")
 			return
 		}
-		upstream.Type = &t
+		wanted.Type = &t
+	}
+	keyInfo := auth.GetKeyInfo(r.Context())
+	upstream := wanted
+	if keyInfo != nil {
+		upstream = scopedListOptions(wanted, auth.PermittedRecordTypes(keyInfo, zoneID))
 	}
 
 	// Read every matching record from bunny.net, count the visible ones, and
@@ -1068,7 +1076,10 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 			handleBunnyError(w, r, err)
 			return
 		}
-		for _, record := range filterRecordsByPermission(resp.Items, auth.GetKeyInfo(r.Context()), zoneID) {
+		for _, record := range filterRecordsByPermission(resp.Items, keyInfo, zoneID) {
+			if keyInfo != nil && !matches(record, wanted) {
+				continue
+			}
 			if total/perPage == page-1 { // page*perPage could overflow
 				items = append(items, record)
 			}
@@ -1086,6 +1097,31 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		HasMoreItems: (total-1)/perPage >= page, // the last record is on a later page
 		Items:        items,
 	})
+}
+
+// scopedListOptions returns what to ask bunny.net for a scoped token that wants
+// a list of records. How long the answer takes depends on the number of records
+// in it, also of those that the token may not see. With the search text of the
+// token in it, the token could find out the names of hidden records by trying
+// texts, and with a type that it may not use, how many of them there are. So
+// the search text is never sent, and only a type that the token may use. A
+// token with only one type always gets the same list, whatever it asks for.
+func scopedListOptions(wanted bunny.ListRecordsOptions, permitted []int) bunny.ListRecordsOptions {
+	wanted.Search = ""
+	switch {
+	case len(permitted) == 1:
+		wanted.Type = &permitted[0]
+	case wanted.Type != nil && !slices.Contains(permitted, *wanted.Type):
+		wanted.Type = nil
+	}
+	return wanted
+}
+
+// matches reports whether bunny.net would have the record in a list with these
+// options. Its search looks for the text in the name, in upper or lower case.
+func matches(record bunny.Record, opts bunny.ListRecordsOptions) bool {
+	return (opts.Type == nil || record.Type == *opts.Type) &&
+		strings.Contains(strings.ToLower(text(record.Name)), strings.ToLower(opts.Search))
 }
 
 // logRecordChange logs which token changed a record, without its value. An

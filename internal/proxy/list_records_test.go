@@ -169,6 +169,58 @@ func TestHandleListRecords_PassesFiltersUpstream(t *testing.T) {
 	}
 }
 
+// TestHandleListRecords_ScopedFiltersStayHere: how long bunny.net's answer takes
+// depends on what is in it, also on hidden records. So what the proxy asks for a
+// scoped token must not depend on its search text, or on a type that it may not
+// use. The token still gets only what it asked for.
+func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
+	t.Parallel()
+	key := func(types ...string) *auth.KeyInfo {
+		return &auth.KeyInfo{KeyID: 1, Permissions: []*storage.Permission{
+			{ZoneID: 123, AllowedActions: []string{"list_records"}, RecordTypes: types},
+		}}
+	}
+	named := key("TXT")
+	named.Permissions[0].RecordNames = []string{"r1", "r3"}
+	const everyType = -1
+	for _, tc := range []struct {
+		name, query string
+		key         *auth.KeyInfo
+		upstream    int // the type that bunny.net is asked for
+		want        string
+	}{
+		{"one type", "", key("TXT"), 3, "[1 3 5 7]"},
+		{"one type, asked for", "type=3", key("TXT"), 3, "[1 3 5 7]"},
+		{"one type, hidden type", "type=0", key("TXT"), 3, "[]"},
+		{"one type, search", "search=R5", key("TXT"), 3, "[5]"},
+		{"one type, search for a hidden record", "search=r2", key("TXT"), 3, "[]"},
+		{"one type, type and search", "type=3&search=r5", key("TXT"), 3, "[5]"},
+		{"names, search for a hidden record", "search=r5", named, 3, "[]"},
+		{"names, search", "search=r", named, 3, "[1 3]"},
+		{"two types", "", key("TXT", "MX"), everyType, "[1 3 5 7]"},
+		{"two types, one asked for", "type=3", key("TXT", "MX"), 3, "[1 3 5 7]"},
+		{"two types, other one", "type=4", key("TXT", "MX"), 4, "[]"},
+		{"two types, hidden type", "type=0", key("TXT", "MX"), everyType, "[]"},
+		{"two types, search for a hidden record", "search=r2", key("TXT", "MX"), everyType, "[]"},
+		{"a type that no longer exists", "", key("SPF"), everyType, "[]"},
+	} {
+		up := &fakeUpstream{records: upstreamRecords()}
+		_, resp, _ := listRecords(t, up, tc.query, tc.key)
+		if got := fmt.Sprint(ids(resp.Items)); got != tc.want || resp.TotalItems != len(resp.Items) {
+			t.Errorf("%s: records %s, TotalItems %d; want %s", tc.name, got, resp.TotalItems, tc.want)
+		}
+		for _, call := range up.calls {
+			asked := everyType
+			if call.Type != nil {
+				asked = *call.Type
+			}
+			if asked != tc.upstream || call.Search != "" {
+				t.Errorf("%s: bunny.net got type %d and search %q, want type %d and no search", tc.name, asked, call.Search, tc.upstream)
+			}
+		}
+	}
+}
+
 func TestHandleListRecords_InvalidInput(t *testing.T) {
 	t.Parallel()
 	for _, q := range []string{"page=0", "page=-1", "page=x", "perPage=4", "perPage=1001", "perPage=x", "type=16", "type=-1", "type=TXT"} {
