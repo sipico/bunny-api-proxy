@@ -689,7 +689,7 @@ All endpoints that return JSON will include error information in the response bo
 }
 ```
 
-A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API, where the answer is `{"error":"request_too_large","message":"the request body is larger than 1048576 bytes"}`. Nothing is changed. Split a larger zone file into several imports.
+A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API (requests that need no body ignore it), where the answer is `{"error":"request_too_large","message":"the request body is larger than 1048576 bytes"}`. Nothing is changed. Split a larger zone file into several imports.
 
 **500 Internal Server Error**
 ```json

@@ -24,7 +24,7 @@ updates:
           - "patch"
 
   # Development tools (tools/go.mod), now only lefthook. Go marks the module of
-  # a tool as indirect, so "allow" names it: the default is direct ones only.
+  # a tool as indirect. "allow" names it, so that it is updated in any case.
   - package-ecosystem: "gomod"
     directory: "/tools"
     schedule:
