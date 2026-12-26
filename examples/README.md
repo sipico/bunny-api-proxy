@@ -655,8 +655,8 @@ kubectl describe certificate bunny-api-proxy-tls
 kubectl logs -n cert-manager -l app=cert-manager -f
 
 # Force certificate renewal
-kubectl delete certificate bunny-api-proxy-tls
-# cert-manager will automatically recreate it
+# (cmctl: https://cert-manager.io/docs/reference/cmctl/; add -n <namespace> if it is not "default")
+cmctl renew bunny-api-proxy-tls
 ```
 
 **High memory usage:**

@@ -129,29 +129,34 @@ check_ports() {
 # systemd reads a comment after a value in an environment file as part of the
 # value, and so does docker run --env-file
 check_env_comments() {
-  ! (cd "$repo" && grep -nE '\b(BUNNY_API_KEY|LOG_LEVEL|LISTEN_ADDR|DATABASE_PATH|METRICS_LISTEN_ADDR|PROXY_HOSTNAME|ACME_EMAIL|ADMIN_ALLOWED_IPS)=[^ ]+ +#' \
-    -r README.md .env.example docs/*.md examples)
+  ! (cd "$repo" && grep -nE '\b(BUNNY_API_KEY|LOG_LEVEL|LISTEN_ADDR|DATABASE_PATH|METRICS_LISTEN_ADDR|PROXY_HOSTNAME|ACME_EMAIL|ADMIN_ALLOWED_IPS)=[^[:space:]]*[[:space:]]+#' \
+    -r README.md .env.example docs/*.md examples | grep -vE ':[[:space:]]*export ')  # a shell command
 }
 
 # The examples have fixed ports and container names: only one run at a time,
 # and nothing else may use them, or this script tests something else
 reserve() {
-  exec 9>> /tmp/check-examples.lock || exit 1
+  exec 9>> "/tmp/check-examples-$(id -u).lock" || exit 1
   flock -w 600 9 || { echo "another check-examples.sh is still running" >&2; exit 1; }
-  local port name
+  local names
+  names=$(docker ps -a --format '{{.Names}}' | grep -xE 'bunny-api-proxy|traefik|check-examples-[0-9]+(-nginx)?')
+  if [ -n "$names" ]; then
+    echo "remove these containers first:" $names >&2
+    exit 1
+  fi
+  wait_ports "$@" || exit 1
+}
+
+# wait_ports <port...>: until they are free
+wait_ports() {
+  local port
   for port in "$@"; do
     for _ in $(seq 15); do
       (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null || continue 2
       sleep 1
     done
     echo "port $port is in use by another program; stop it first" >&2
-    exit 1
-  done
-  for name in bunny-api-proxy traefik; do
-    if docker container inspect "$name" > /dev/null 2>&1; then
-      echo "there is already a container $name; remove it first" >&2
-      exit 1
-    fi
+    return 1
   done
 }
 
@@ -290,6 +295,7 @@ EOF
 # this machine, in front of the Quick Start container
 start_nginx() {
   local host=api-proxy.example.com rc=0 conf="$work/nginx.conf" cert="$work/letsencrypt"
+  wait_ports 80 443 8080 || return 1
   mkdir -p "$cert/live/$host"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" \
     -keyout "$cert/live/$host/privkey.pem" -out "$cert/live/$host/fullchain.pem" || return 1
