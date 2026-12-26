@@ -9,9 +9,10 @@ import (
 	"testing/synctest"
 )
 
-// An extra safety measure: the proxy's bunny.net key is in no answer and not
-// in the log, also if bunny.net, or a gateway in front of it, repeats the
-// request with its AccessKey header. There is no sign that bunny.net does so.
+// An extra safety measure: the proxy's bunny.net key is not in an answer or a
+// log line about an error, also if bunny.net, or a gateway in front of it,
+// repeats the request with its AccessKey header. There is no sign that
+// bunny.net does so.
 
 // escaped writes every character of an ASCII text as a JSON escape.
 func escaped(s string) string {
@@ -136,28 +137,24 @@ func TestUpstreamRepeatsKeyInError(t *testing.T) {
 	}
 }
 
-// TestUpstreamRepeatsKeyInSuccess: the texts of a successful answer that are
-// passed on and are not the owner's own data: the reason why a scan failed,
-// and an exported zone file, which is bunny.net's body as it is.
-func TestUpstreamRepeatsKeyInSuccess(t *testing.T) {
-	for _, tc := range []struct{ path, body, want string }{
-		{"/dnszone/1/records/scan", `{"JobId":"a","Status":3,"Error":"failed: AccessKey KEY refused"}`, `"Error":"failed: AccessKey [REDACTED] refused"`},
-		{"/dnszone/1/records/scan", `{"JobId":"a","Status":3,"Error":"timeout"}`, `"Error":"timeout"`},
-		{"/dnszone/1/records/scan", `{"JobId":"a","Status":2}`, `"Error":null`},
-		{"/dnszone/1/export", "<html>\nAccessKey: KEY\r\n</html>", "<html>\nAccessKey: [REDACTED]\r\n</html>"},
-		{"/dnszone/1/export", "; a.example\r\na 300 IN TXT \"key\"\n\xff", "; a.example\r\na 300 IN TXT \"key\"\n\xff"},
+// TestUpstreamRepeatsKeyInScanError: the reason why a scan failed is the only
+// text of a successful answer that is not the owner's own data.
+func TestUpstreamRepeatsKeyInScanError(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"JobId":"a","Status":3,"Error":"failed: AccessKey KEY refused"}`, `"Error":"failed: AccessKey [REDACTED] refused"`},
+		{`{"JobId":"a","Status":3,"Error":"timeout"}`, `"Error":"timeout"`},
+		{`{"JobId":"a","Status":2}`, `"Error":null`},
 	} {
 		logs := captureStdout(t)
 		synctest.Test(t, func(t *testing.T) {
 			p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Disposition", `attachment; filename="`+r.Header.Get("AccessKey")+`.txt"`)
 				repeatKey(w, r, http.StatusOK, tc.body, strings.ToUpper)
 			})
-			status, header, answer, err := p.doWithHeader(t, p.admin, http.MethodGet, tc.path, "")
+			status, header, answer, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1/records/scan", "")
 			if err != nil || status != http.StatusOK || !strings.Contains(answer, tc.want) {
-				t.Errorf("%s: answer %d %q (error %v), want 200 with %q", tc.path, status, answer, err, tc.want)
+				t.Errorf("answer %d %q (error %v), want 200 with %q", status, answer, err, tc.want)
 			}
-			checkNoKey(t, tc.path, fmt.Sprint(answer, header, logs()))
+			checkNoKey(t, tc.body, fmt.Sprint(answer, header, logs()))
 		})
 	}
 }

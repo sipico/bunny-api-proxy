@@ -9,7 +9,7 @@ import (
 )
 
 // TestClient_KeyInErrorText: the client's own key is replaced in every text of
-// an error. A client without a key leaves the text as it is.
+// an error. Without a key, or with a very short one, the text stays as it is.
 func TestClient_KeyInErrorText(t *testing.T) {
 	t.Parallel()
 	const uuids = "0a1b2c3d-1111-2222-3333-0123456789ab4c5d6e7f-4444-5555-6666-0123456789ab"
@@ -17,9 +17,11 @@ func TestClient_KeyInErrorText(t *testing.T) {
 		{"key of an account", uuids, "x" + strings.ToUpper(uuids) + "y", "x[REDACTED]y"},
 		{"only a part", uuids, uuids[:36], uuids[:36]},
 		{"no key", "", "a text", "a text"},
+		{"15 characters", "0123456789abcde", "0123456789abcde", "0123456789abcde"},
+		{"16 characters", "0123456789abcdef", "0123456789abcdef", "[REDACTED]"},
 		{"only spaces", "  ", "a  text", "a  text"},
-		{"spaces around it are not sent", " k.e*y$1 ", "a k.e*y$1, kxey", "a [REDACTED], kxey"},
-		{"not UTF-8", "k\xffy", "a text", "a text"},
+		{"spaces around it are not sent", " k.e*y$1-23456789 ", "a k.e*y$1-23456789, kxey", "a [REDACTED], kxey"},
+		{"not UTF-8", "k\xffy-0123456789abc", "a text", "a text"},
 	} {
 		for status, body := range map[int]string{
 			http.StatusBadRequest:          `{"ErrorKey":"TEXT","Field":"TEXT","Message":"TEXT"}`,
