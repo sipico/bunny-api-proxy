@@ -227,3 +227,26 @@ func TestEmptyRecordTypeMatchesNothing(t *testing.T) {
 		t.Errorf("permitted types = %q, %v, want only TXT", types, unrestricted)
 	}
 }
+
+func TestPermittedRecordTypes(t *testing.T) {
+	t.Parallel()
+	key := &KeyInfo{KeyID: 1, Permissions: []*storage.Permission{
+		{ZoneID: 1, RecordTypes: []string{"TXT", "A"}},
+		{ZoneID: 2, RecordTypes: []string{"SPF", ""}}, // no longer a type, and an empty one
+	}}
+	for _, tc := range []struct {
+		name string
+		key  *KeyInfo
+		zone int64
+		want []int
+	}{
+		{"types of the zone", key, 1, []int{0, 3}},
+		{"no usable type", key, 2, nil},
+		{"zone without permission", key, 3, nil},
+		{"admin", nil, 1, nil},
+	} {
+		if got := PermittedRecordTypes(tc.key, tc.zone); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
