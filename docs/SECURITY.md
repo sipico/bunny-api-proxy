@@ -99,7 +99,7 @@ Example permission model:
 - Token hashes cannot be reversed (SHA-256 is one-way)
 - Requests with a missing, invalid or expired token are logged with the remote address
 - Each API endpoint checks token before processing
-- Before a change is made, the token is checked again, because a request can run for up to 30 seconds. If the token was deleted or has expired in the meantime, or a scoped token no longer has the permission, nothing is changed. A read that is already running, and a change that was already sent to bunny.net, are completed
+- Before a change is made, the token is checked again, because a request can run for up to 30 seconds. If the token was deleted or has expired in the meantime, or a scoped token no longer has the permission, the change is not sent. Only a delete that the proxy repeated after a 5xx may have been made, the first time. A read that is already running, and a change that was already sent to bunny.net, are completed
 
 ### 2.3 Proxy API (Scoped Keys)
 

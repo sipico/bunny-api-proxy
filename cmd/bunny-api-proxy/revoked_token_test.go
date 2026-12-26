@@ -310,21 +310,33 @@ func TestRevoked_ScopedToken(t *testing.T) {
 	}
 }
 
-// TestRevoked_DatabaseFails: if the token cannot be checked again, nothing is
+// TestRevoked_CannotCheck: if the token cannot be checked again, nothing is
 // sent to bunny.net.
-func TestRevoked_DatabaseFails(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		calls := 0
-		p := newTimeoutProxy(t, "error", func(http.ResponseWriter, *http.Request) { calls++ })
-		req := httptest.NewRequest(http.MethodPost, "/dnszone", &hookBody{Reader: strings.NewReader(`{"Domain":"a.example"}`),
-			hook: func() { _ = p.store.Close() }})
-		req.Header.Set("AccessKey", p.admin)
-		w := httptest.NewRecorder()
-		p.mainRouter.ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "internal error") || calls != 0 {
-			t.Errorf("status %d %s, %d requests at bunny.net; want 500 and none", w.Code, w.Body, calls)
-		}
-	})
+func TestRevoked_CannotCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook   func(p *timeoutProxy)
+		status int
+		answer string
+	}{
+		"database fails": {func(p *timeoutProxy) { _ = p.store.Close() }, http.StatusInternalServerError, "internal error. Nothing was changed."},
+		"no time left": {func(*timeoutProxy) { time.Sleep(requestDeadline + time.Second) }, http.StatusGatewayTimeout,
+			"the request took too long. Nothing was changed."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				p := newTimeoutProxy(t, "error", func(http.ResponseWriter, *http.Request) { calls++ })
+				req := httptest.NewRequest(http.MethodPost, "/dnszone", &hookBody{Reader: strings.NewReader(`{"Domain":"a.example"}`),
+					hook: func() { tc.hook(p) }})
+				req.Header.Set("AccessKey", p.admin)
+				w := httptest.NewRecorder()
+				p.mainRouter.ServeHTTP(w, req)
+				if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.answer) || calls != 0 {
+					t.Errorf("status %d %s, %d requests at bunny.net; want %d %s and none", w.Code, w.Body, calls, tc.status, tc.answer)
+				}
+			})
+		})
+	}
 }
 
 // TestRevoked_DeletesItself: an admin token can delete itself if there is
@@ -364,6 +376,9 @@ func TestRevoked_RepeatedDelete(t *testing.T) {
 		}
 		if !strings.Contains(logs(), "change not confirmed") {
 			t.Error("the log does not say that the delete may have been made")
+		}
+		if strings.Contains(logs(), "HTTP request failed after retries") {
+			t.Error("the log blames bunny.net for a token that was deleted")
 		}
 	})
 }

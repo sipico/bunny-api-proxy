@@ -28,6 +28,9 @@ type RefusedError struct {
 // Error implements the error interface for RefusedError.
 func (e *RefusedError) Error() string { return "auth: " + e.Message }
 
+// NotSent tells bunny.RetryTransport that this attempt was not sent.
+func (e *RefusedError) NotSent() bool { return true }
+
 // recheck is what is needed to check the token of a running request again.
 type recheck struct {
 	tokens TokenStore
