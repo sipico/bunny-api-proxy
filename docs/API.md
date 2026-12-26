@@ -475,7 +475,7 @@ Names are relative to the zone, as in bunny.net's `Name`:
 - **Check that the answer has your `record_names`.** Releases up to 2026.12.1 do not have this limit and ignore the field: the token can then use all names.
 - The type **and** the name must be allowed. A token has one permission per zone, so "`TXT` for `_acme-challenge` and `A` for `home`" needs two tokens.
 - Upper and lower case are the same. Only letters (a-z), digits, `-`, `_` and dots are possible. Write other letters in punycode (`xn--...`).
-- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
+- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. There is [one exception](SECURITY.md#permission-checking): bunny.net can refuse a new record because a hidden one has the same name. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
 - **Send names relative to the zone.** bunny.net stores some spellings as another name: it removes the zone (`www.example.com` becomes `www`), a dot at the end and all spaces. So a token with a limit gets `403` for them.
 - Adding a record costs one more request to bunny.net, to read the zone.
 
