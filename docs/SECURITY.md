@@ -134,6 +134,10 @@ For each request:
 
 Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
 
+Two limits of these checks:
+- **Changes at the same moment.** The proxy reads a record and then sends the change, and the API of bunny.net cannot make a change depend on what was read. If an admin updates the same record in between, the later update wins. The token still cannot reach a record with another type or name this way: an update at bunny.net changes neither of them (measured), and a record that is deleted and added again has another ID.
+- **A token can see that something in its zone changed**, also in records that are hidden from it: `DateModified` of the zone is visible. It does not say what changed.
+
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))
 - **Storage**: Only the hash is stored; it has a unique index for fast lookup

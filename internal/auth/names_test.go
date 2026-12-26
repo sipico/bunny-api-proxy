@@ -156,6 +156,7 @@ func TestNewNameAllowed(t *testing.T) {
 		{limitedTo("example.com"), "example.com", "example.com", false},
 		{nil, "a.example.com", "example.com", true}, // admin
 		{&KeyInfo{}, "a.b", "example.com", false},   // no permission
+		{&KeyInfo{Permissions: []*storage.Permission{{ZoneID: 1, RecordNames: []string{}}}}, "a.b", "example.com", false}, // empty list: no name
 		{&KeyInfo{Permissions: []*storage.Permission{{ZoneID: 1}}}, "a.example.com", "example.com", true},
 	} {
 		if got := NewNameAllowed(tc.keyInfo, 1, &tc.name, tc.domain); got != tc.want {

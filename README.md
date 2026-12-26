@@ -121,13 +121,15 @@ curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$PROXY/dnszone/$ZONE_ID/records
   -d '{"Type": 0, "Name": "www", "Value": "192.0.2.1", "Ttl": 300}'
 ```
 
-A TXT record with another name is refused with `403` too, so the token cannot touch your mail settings:
+A TXT record with another name is refused with `403` too, so the token cannot touch the records for your mail:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$PROXY/dnszone/$ZONE_ID/records" \
   -H "AccessKey: $ACME_TOKEN" -H "Content-Type: application/json" \
-  -d '{"Type": 3, "Name": "_dmarc", "Value": "v=DMARC1; p=none", "Ttl": 300}'
+  -d '{"Type": 3, "Name": "proxy-test", "Value": "test", "Ttl": 300}'
 ```
+
+If this shows `201`, the record was really added: your proxy is an older release, which ignores `record_names`. Delete the record `proxy-test` in the bunny.net dashboard, update the proxy and create the token again.
 <!-- quickstart:end -->
 
 These steps are run as written by the tests (`cmd/bunny-api-proxy/getting_started_test.go`).

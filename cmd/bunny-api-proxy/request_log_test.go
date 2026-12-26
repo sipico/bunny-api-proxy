@@ -208,9 +208,9 @@ func TestRequestLog_Denied(t *testing.T) {
 		want                     map[string]any
 	}{
 		{"zone", http.MethodGet, other, "", 403, "permission denied",
-			map[string]any{"action": "get_zone", "zone_id": e.otherZone, "record_type": nil}},
+			map[string]any{"action": "get_zone", "zone_id": e.otherZone, "record_type": nil, "name": nil}},
 		{"record type", http.MethodPut, allowed + "/records", `{"Type":0,` + value, 403, "permission denied",
-			map[string]any{"action": "add_record", "zone_id": e.allowedZone, "record_type": "A"}},
+			map[string]any{"action": "add_record", "zone_id": e.allowedZone, "record_type": "A", "name": "denied"}},
 		{"admin only", http.MethodDelete, allowed, "", 403, "permission denied",
 			map[string]any{"action": "delete_zone", "zone_id": e.allowedZone}},
 		{"admin field", http.MethodPut, allowed + "/records", `{"Type":3,"ScriptId":7,` + value, 400, "permission denied",

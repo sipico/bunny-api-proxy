@@ -12,7 +12,7 @@ func (h *Handler) NewRouter() chi.Router {
 	// Allowlist for admin API - protects token fields
 	adminAllowlist := []string{
 		"id", "name", "created_at", "zone_id",
-		"allowed_actions", "record_types", "level", "is_admin",
+		"allowed_actions", "record_types", "record_names", "level", "is_admin",
 	}
 
 	// Middleware (order matters). The main router handles panics and has set
