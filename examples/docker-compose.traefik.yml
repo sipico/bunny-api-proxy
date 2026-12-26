@@ -9,7 +9,8 @@ version: '3.9'
 # Usage:
 #   1. Edit .env file with your settings
 #   2. Update TRAEFIK_DOMAIN to your domain (e.g., api.example.com)
-#   3. docker-compose -f examples/docker-compose.traefik.yml up -d
+#   3. mkdir -p examples/data examples/traefik/certs
+#   4. docker compose -f examples/docker-compose.traefik.yml up -d
 #
 # Features:
 # - Traefik handles all TLS/HTTPS termination (port 443)
@@ -114,13 +115,17 @@ services:
       - bunny_data:/data
 
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "/app/bunny-api-proxy", "health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
 
     restart: unless-stopped
+
+    # The proxy may take 45 seconds to finish the requests in progress;
+    # without this, Docker kills it after 10 seconds.
+    stop_grace_period: 50s
 
     # Network: only on traefik network (isolated from host)
     networks:
@@ -139,7 +144,7 @@ services:
 
     deploy:
       resources:
-        requests:
+        reservations:
           cpus: '0.1'
           memory: 128M
         limits:

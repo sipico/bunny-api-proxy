@@ -12,15 +12,20 @@
 #    sudo chmod 700 /var/lib/bunny-api-proxy
 #
 # 3. Create environment file from example:
+#    sudo mkdir -p /etc/bunny-api-proxy
 #    sudo cp .env.example /etc/bunny-api-proxy/.env
 #    sudo chown root:bunny-proxy /etc/bunny-api-proxy/.env
 #    sudo chmod 640 /etc/bunny-api-proxy/.env
 #    (Edit /etc/bunny-api-proxy/.env: set BUNNY_API_KEY and DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db)
 #
-# 4. Download/build the binary:
-#    sudo wget https://github.com/sipico/bunny-api-proxy/releases/download/v2026.01.2/bunny-api-proxy-linux-amd64 \
-#      -O /usr/local/bin/bunny-api-proxy
-#    sudo chmod 755 /usr/local/bin/bunny-api-proxy
+# 4. Download the binary and check it (amd64; use arm64 for a Raspberry Pi):
+#    VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+#    BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
+#    # Installs only if the checksum is right (OK)
+#    curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-amd64" &&
+#      curl -fLO "$BASE/SHA256SUMS" &&
+#      sha256sum --check --ignore-missing SHA256SUMS &&
+#      sudo install -m 755 "bunny-api-proxy-$VERSION-linux-amd64" /usr/local/bin/bunny-api-proxy
 #
 # 5. Copy this service file:
 #    sudo cp bunny-api-proxy.service /etc/systemd/system/
@@ -68,6 +73,9 @@ ExecStart=/usr/local/bin/bunny-api-proxy
 Restart=always
 RestartSec=5s
 
+# The proxy may take 45 seconds to finish the requests in progress
+TimeoutStopSec=50s
+
 # Security hardening - prevent privilege escalation
 NoNewPrivileges=true
 
@@ -85,8 +93,8 @@ ProtectKernelLogs=true
 # Protect kernel modules
 ProtectKernelModules=true
 
-# Set up read-only /proc (limits information disclosure)
-ProtectProc=strict
+# Hide the processes of other users in /proc (systemd 247 or later)
+ProtectProc=invisible
 
 # Make /sys read-only
 ProtectSystem=strict
@@ -95,8 +103,8 @@ ReadWritePaths=/var/lib/bunny-api-proxy
 # Hide /home directories
 ProtectHome=true
 
-# Disable access to devices
-NoDevices=true
+# Disable access to physical devices
+PrivateDevices=true
 
 # Resource limits (prevent denial-of-service)
 # Adjust based on your expected load
@@ -109,9 +117,6 @@ LimitNPROC=512
 
 # CPU limits (optional - throttle if needed)
 # CPUQuota=50%
-
-# Restart on watchdog timeout (systemd watchdog)
-WatchdogSec=30s
 
 # Logging
 StandardOutput=journal
