@@ -92,6 +92,25 @@ func TestReadyHandlerWithClosedStorage(t *testing.T) {
 	}
 }
 
+// TestReadyHandlerWithDamagedDatabase: SQLite answers some queries without
+// looking at the file (#558). Requests with a token fail then.
+func TestReadyHandlerWithDamagedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy.db")
+	store, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("failed to create test storage: %v", err)
+	}
+	defer store.Close()
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatalf("failed to damage the database: %v", err)
+	}
+	w := httptest.NewRecorder()
+	readyHandler(store)(w, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status 503, got %d: %s", w.Code, w.Body)
+	}
+}
+
 // TestInitializeComponentsLogLevel: LOG_LEVEL sets the level of the proxy's
 // logger, which is also the default logger, and logLevel changes it later.
 func TestInitializeComponentsLogLevel(t *testing.T) {
