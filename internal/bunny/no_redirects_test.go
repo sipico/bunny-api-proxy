@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -85,23 +86,36 @@ func TestClient_CompressedAnswerSize(t *testing.T) {
 	}
 }
 
-// TestLoggingTransport_ClosesBrokenBody: when the body cannot be read, nobody
-// else gets it, so LoggingTransport must close it. An open one keeps its
-// connection.
-func TestLoggingTransport_ClosesBrokenBody(t *testing.T) {
+// TestLoggingTransport_BrokenBody: when the body breaks off, the caller gets
+// the status, what was read and the error, at every log level. The body is
+// closed when the caller closes it; an open one keeps its connection.
+func TestLoggingTransport_BrokenBody(t *testing.T) {
 	t.Parallel()
-	body := &bodyTracker{Reader: brokenReader{errors.New("gzip: invalid header")}}
-	lt := &LoggingTransport{
-		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}, nil
-		}),
-		Logger: slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	}
-	req := httptest.NewRequest(http.MethodGet, "https://api.bunny.net/dnszone", nil)
-	if _, err := lt.RoundTrip(req); err == nil {
-		t.Error("want the error of the body")
-	}
-	if !body.closed {
-		t.Error("the body is not closed")
+	cause := errors.New("stream error")
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		var logs bytes.Buffer
+		body := &bodyTracker{Reader: io.MultiReader(strings.NewReader("begin"), brokenReader{cause})}
+		lt := &LoggingTransport{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: body}, nil
+			}),
+			Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: level})),
+		}
+		resp, err := lt.RoundTrip(httptest.NewRequest(http.MethodGet, "https://api.bunny.net/dnszone", nil))
+		if err != nil {
+			t.Errorf("%v: error %v, want the answer", level, err)
+			continue
+		}
+		read, err := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusTooManyRequests || string(read) != "begin" || !errors.Is(err, cause) {
+			t.Errorf("%v: status %d, body %q, error %v", level, resp.StatusCode, read, err)
+		}
+		_ = resp.Body.Close()
+		if !body.closed {
+			t.Errorf("%v: the body is not closed", level)
+		}
+		if want := `"body":"begin (broke off: stream error)"`; strings.Contains(logs.String(), want) != (level == slog.LevelDebug) {
+			t.Errorf("%v: log %s, want %s only at debug level", level, logs.String(), want)
+		}
 	}
 }

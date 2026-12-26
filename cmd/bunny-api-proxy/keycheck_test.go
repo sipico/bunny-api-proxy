@@ -120,6 +120,9 @@ func TestCheckBunnyKey_Outcomes(t *testing.T) {
 		{name: "server error", key: checkAccountKey, level: "WARN", keyType: "account",
 			setup:   func(m *mockbunny.Server) { m.SetNextError(http.StatusInternalServerError, "oops", 1) },
 			msgPart: "could not check"},
+		{name: "too many requests", key: scoped, level: "WARN", keyType: "scoped",
+			setup:   func(m *mockbunny.Server) { m.SetRateLimit(0) },
+			msgPart: "could not check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := mockbunny.New()
@@ -298,16 +301,19 @@ func TestCheckBunnyKey_ManyZones(t *testing.T) {
 // TestCheckBunnyKey_ZoneFails: when bunny.net does not answer normally, the
 // check stops and says how many zones it did not check.
 func TestCheckBunnyKey_ZoneFails(t *testing.T) {
-	url, asked := limitedBunny(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/dnszone/2" {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+	for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+		url, asked := limitedBunny(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/dnszone/2" {
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		})
+		line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2, 3}))
+		if len(*asked) != 2 || !reflect.DeepEqual(line["zones_ok"], any([]any{1.})) || !reflect.DeepEqual(line["zones_refused"], any([]any{})) ||
+			line["zones_not_checked"] != 2. || line["error"] == nil {
+			t.Errorf("%d: asked %v, log %v; want zone 1 ok, 2 zones not checked and the error", status, *asked, line)
 		}
-		_, _ = io.WriteString(w, `{}`)
-	})
-	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2, 3}))
-	if len(*asked) != 2 || !reflect.DeepEqual(line["zones_ok"], any([]any{1.})) || line["zones_not_checked"] != 2. || line["error"] == nil {
-		t.Errorf("asked %v, log %v; want zone 1 ok, 2 zones not checked and the error", *asked, line)
 	}
 }
 

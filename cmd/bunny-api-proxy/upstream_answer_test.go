@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -109,6 +111,143 @@ func TestUpstreamRedirect(t *testing.T) {
 	}
 }
 
+// TestUpstreamRefusedWithoutMessage: a 4xx about the request keeps its status
+// when bunny.net gives no message (Message is nullable in the spec). The
+// answer has a fixed text without the hint, because a refused request was not
+// applied. bunny.net's error key goes to the log only.
+func TestUpstreamRefusedWithoutMessage(t *testing.T) {
+	const key = "text-of-bunny.net"
+	for _, status := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity} {
+		for body, wantKey := range map[string]string{
+			"": "", "<html>" + key: "", `{"ErrorKey":"` + key + `","Message":null}`: key, `{"errorKey":"` + key + `"}`: key,
+		} {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				p := newTimeoutProxy(t, "info", answerAfter(0, status, body))
+				for method, path := range map[string]string{http.MethodGet: "/dnszone/1", http.MethodPut: "/dnszone/1/records", http.MethodDelete: "/dnszone/1"} {
+					before := len(logs())
+					got, answer, err := p.do(t, p.admin, method, path, recordBody)
+					want := fmt.Sprintf(`{"error":"bunny.net refused the request (HTTP %d)."}`, status)
+					if err != nil || got != status || strings.TrimSpace(answer) != want {
+						t.Errorf("%s, body %q: answer %d %s (error %v), want %d %s", method, body, got, answer, err, status, want)
+					}
+					route := strings.Replace(path, "1", "{zoneID}", 1)
+					want = fmt.Sprintf(`"level":"WARN","msg":"bunny.net refused the request without a message","method":%q,"route":%q,"status":%d,"error_key":%q}`,
+						method, route, status, wantKey)
+					if log := logs()[before:]; !strings.Contains(log, want) {
+						t.Errorf("%s, body %q: log %s, want %s", method, body, log, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestUpstreamUnexpectedStatus: a status without an error message that is
+// neither a success of the endpoint nor a refusal of the client's request
+// gives 502 with that status and the hint. A 407 or 499, for example, comes
+// from something between the proxy and bunny.net, and would mislead a client.
+func TestUpstreamUnexpectedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusAccepted, ""},
+		{http.StatusNonAuthoritativeInfo, `{"Id":1,"Domain":"text of bunny.net"}`},
+		{http.StatusProxyAuthRequired, ""},
+		{http.StatusRequestTimeout, "<html>text of bunny.net"},
+		{499, `{"ErrorKey":"text of bunny.net","Message":null}`},
+	} {
+		logs := captureStdout(t)
+		synctest.Test(t, func(t *testing.T) {
+			p := newTimeoutProxy(t, "info", answerAfter(0, tc.status, tc.body))
+			for method, path := range map[string]string{http.MethodGet: "/dnszone/1", http.MethodPut: "/dnszone/1/records", http.MethodDelete: "/dnszone/1"} {
+				before := len(logs())
+				status, body, err := p.do(t, p.admin, method, path, recordBody)
+				want := fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). ", tc.status)
+				if err != nil || status != http.StatusBadGateway || !strings.Contains(body, want) ||
+					!strings.Contains(body, "may have been applied") || strings.Contains(body, "text of bunny.net") {
+					t.Errorf("%s: answer %d %s (error %v), want 502 with %q and the hint", method, status, body, err, want)
+				}
+				if log, want := logs()[before:], fmt.Sprintf(`"msg":"unexpected status from bunny.net","status":%d`, tc.status); !strings.Contains(log, want) {
+					t.Errorf("%s: log %s, want %s", method, log, want)
+				}
+			}
+		})
+	}
+}
+
+// TestUpstreamUnreadableAnswer: a success status with a body that the proxy
+// cannot read gives 502 with the hint, for every endpoint whose answer it
+// reads. bunny.net is asked once: a second try could add a second record.
+func TestUpstreamUnreadableAnswer(t *testing.T) {
+	const zone = "/dnszone/1"
+	bodies := map[string]string{
+		"not JSON":   "<html>text of bunny.net",
+		"empty":      "",
+		"broken off": `{"Id":1,"Domain":"text of bunny.net`,
+		"a list":     `["text of bunny.net"]`,
+		"a text":     `"text of bunny.net"`,
+		"null":       " null\n", // Go reads it into any type without an error
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		route              string
+		wrongField         string
+	}{
+		{http.MethodGet, "/dnszone", "", http.StatusOK, "/dnszone", "Items"},
+		{http.MethodPost, "/dnszone", `{"Domain":"a.example"}`, http.StatusCreated, "/dnszone", "Id"},
+		{http.MethodPost, "/dnszone/checkavailability", `{"Name":"a.example"}`, http.StatusOK, "/dnszone/checkavailability", "Available"},
+		{http.MethodGet, zone, "", http.StatusOK, "/dnszone/{zoneID}", "Id"},
+		{http.MethodPost, zone, `{"LoggingEnabled":true}`, http.StatusOK, "/dnszone/{zoneID}", "Id"},
+		{http.MethodPost, zone + "/import", "a 300 IN A 192.0.2.1", http.StatusOK, "/dnszone/{zoneID}/import", "RecordsSuccessful"},
+		{http.MethodPost, zone + "/dnssec", "", http.StatusOK, "/dnszone/{zoneID}/dnssec", "Enabled"},
+		{http.MethodDelete, zone + "/dnssec", "", http.StatusOK, "/dnszone/{zoneID}/dnssec", "Enabled"},
+		{http.MethodGet, zone + "/statistics", "", http.StatusOK, "/dnszone/{zoneID}/statistics", "TotalQueriesServed"},
+		{http.MethodPost, "/dnszone/records/scan", `{"ZoneId":1}`, http.StatusOK, "/dnszone/records/scan", "Status"},
+		{http.MethodGet, zone + "/records/scan", "", http.StatusOK, "/dnszone/{zoneID}/records/scan", "Status"},
+		{http.MethodGet, zone + "/records", "", http.StatusOK, "/dnszone/{zoneID}/records", "Items"},
+		{http.MethodPut, zone + "/records", recordBody, http.StatusCreated, "/dnszone/{zoneID}/records", "Id"},
+		{http.MethodPost, zone + "/records/10", recordBody, http.StatusOK, "/dnszone/{zoneID}/records/{recordID}", "Id"},
+	} {
+		t.Run(tc.method+" "+tc.route, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				var answer atomic.Value
+				var calls atomic.Int32
+				p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, _ *http.Request) {
+					calls.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, answer.Load().(string))
+				})
+				all := maps.Clone(bodies)
+				all["wrong type"] = fmt.Sprintf(`{%q:{"text of bunny.net":[]}}`, tc.wrongField)
+				for name, body := range all {
+					answer.Store(body)
+					calls.Store(0)
+					before := len(logs())
+					status, got, err := p.do(t, p.admin, tc.method, tc.path, tc.body)
+					want := fmt.Sprintf(`{"error":"the answer from bunny.net (HTTP %d) is not readable. %s"}`, tc.status,
+						"If this request changes data, it may have been applied: check before retrying.")
+					if err != nil || status != http.StatusBadGateway || strings.TrimSpace(got) != want {
+						t.Errorf("%s: answer %d %s (error %v), want 502 %s", name, status, got, err, want)
+					}
+					if n := calls.Load(); n != 1 {
+						t.Errorf("%s: %d calls to bunny.net, want 1", name, n)
+					}
+					log := logs()[before:]
+					want = fmt.Sprintf(`"level":"ERROR","msg":"the answer from bunny.net is not readable","method":%q,"route":%q,"status":%d,"error":`, tc.method, tc.route, tc.status)
+					if !strings.Contains(log, want) || strings.Contains(log, "text of bunny.net") {
+						t.Errorf("%s: log %s, want %s without the body", name, log, want)
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestUpstreamSwitchingProtocols: 101 has no body, but the open connection,
 // which no deadline ends. The proxy did not ask for it and does not read it.
 func TestUpstreamSwitchingProtocols(t *testing.T) {
@@ -143,6 +282,45 @@ func TestUpstreamSwitchingProtocols(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestUpstreamBrokenBody: when an answer breaks off, its status decides, not
+// the log level: a 429 stays a 429, and only a read is tried again after a 5xx.
+func TestUpstreamBrokenBody(t *testing.T) {
+	for _, tc := range []struct {
+		method, path              string
+		status, wantStatus, calls int
+		want                      string
+	}{
+		{http.MethodGet, "/dnszone/1", http.StatusTooManyRequests, http.StatusTooManyRequests, 1, "limits the number of requests"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusTooManyRequests, http.StatusTooManyRequests, 1, "limits the number of requests"},
+		{http.MethodGet, "/dnszone/1", http.StatusServiceUnavailable, http.StatusBadGateway, 4, "may have been applied"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusServiceUnavailable, http.StatusBadGateway, 1, "may have been applied"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusCreated, http.StatusBadGateway, 1, "the connection broke"},
+	} {
+		for _, level := range []string{"info", "debug"} {
+			t.Run(fmt.Sprintf("%s %d at %s level", tc.method, tc.status, level), func(t *testing.T) {
+				captureStdout(t)
+				synctest.Test(t, func(t *testing.T) {
+					var calls atomic.Int32
+					p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
+						calls.Add(1)
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, `{"Id":1,`)
+						_ = http.NewResponseController(w).Flush()
+						panic(http.ErrAbortHandler)
+					})
+					status, body, err := p.do(t, p.admin, tc.method, tc.path, recordBody)
+					if err != nil || status != tc.wantStatus || !strings.Contains(body, tc.want) {
+						t.Errorf("answer %d %s (error %v), want %d with %q", status, body, err, tc.wantStatus, tc.want)
+					}
+					if n := int(calls.Load()); n != tc.calls {
+						t.Errorf("%d calls to bunny.net, want %d", n, tc.calls)
+					}
+				})
+			})
+		}
 	}
 }
 

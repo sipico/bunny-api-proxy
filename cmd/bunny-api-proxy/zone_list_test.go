@@ -314,14 +314,16 @@ func TestZoneList_FailedZone(t *testing.T) {
 			http.StatusBadGateway, "upstream authentication failed", 0},
 		{"503", answer(http.StatusServiceUnavailable, ""), true,
 			http.StatusBadGateway, "HTTP 503", 7 * time.Second}, // after 3 retries
+		{"429", answer(http.StatusTooManyRequests, ""), true,
+			http.StatusTooManyRequests, rateLimitAnswer, 0},
 		{"403 of a gateway", answer(http.StatusForbidden, "<html>"), true,
 			http.StatusBadGateway, "not allowed", 0},
 		{"another zone", answer(http.StatusOK, `{"Id":77,"Domain":"foreign.example"}`), true,
 			http.StatusBadGateway, "unexpected answer", 0},
 		{"null", answer(http.StatusOK, "null"), true,
-			http.StatusBadGateway, "unexpected answer", 0},
+			http.StatusBadGateway, "not readable", 0},
 		{"not a zone", answer(http.StatusOK, "<html>"), true,
-			http.StatusInternalServerError, "internal server error", 0},
+			http.StatusBadGateway, "not readable", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

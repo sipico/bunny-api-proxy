@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,6 +78,7 @@ func NoRedirects(client *http.Client) *http.Client {
 // readBody reads the whole answer to req.
 //   - A status that is not an answer of the API (see isUnusable) gives an
 //     *UnusableStatusError, without reading the body.
+//   - A 429 gives a *RateLimitError, without reading the body.
 //   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
 //     the answer.
 //   - An answer that breaks off gives a *url.Error, the type http.Client uses
@@ -86,6 +88,9 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 	if isUnusable(resp.StatusCode) {
 		return nil, &UnusableStatusError{StatusCode: resp.StatusCode}
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &RateLimitError{RetryAfter: checkedRetryAfter(resp.Header.Get("Retry-After"))}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
 		return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: err}
@@ -94,6 +99,19 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 		return nil, &TooLargeError{StatusCode: resp.StatusCode}
 	}
 	return body, nil
+}
+
+// decodeAnswer reads the JSON body of an answer into the value v points to. It
+// returns an *UnreadableAnswerError if it cannot.
+func decodeAnswer(statusCode int, body []byte, v any) error {
+	err := json.Unmarshal(body, v)
+	if err == nil && string(bytes.TrimSpace(body)) == "null" { // leaves v as it is
+		err = errors.New("the answer is null")
+	}
+	if err != nil {
+		return &UnreadableAnswerError{StatusCode: statusCode, Err: err}
+	}
+	return nil
 }
 
 // isUnusable returns true for a status with which bunny.net's API never
@@ -164,8 +182,8 @@ func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZo
 
 	// Decode successful response
 	var result ListZonesResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+		return nil, err
 	}
 
 	return &result, nil
@@ -220,8 +238,8 @@ func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecord
 		return nil, parseError(resp.StatusCode, body)
 	}
 	var result ListRecordsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+		return nil, err
 	}
 	return &result, nil
 }
@@ -254,8 +272,8 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusOK {
 		var zone Zone
-		if err := json.Unmarshal(body, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -302,8 +320,8 @@ func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequ
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusCreated {
 		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &record); err != nil {
+			return nil, err
 		}
 		return &record, nil
 	}
@@ -352,8 +370,8 @@ func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusOK {
 		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &record); err != nil {
+			return nil, err
 		}
 		return &record, nil
 	}
@@ -448,8 +466,8 @@ func (c *Client) CreateZone(ctx context.Context, domain string) (*Zone, error) {
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusCreated {
 		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -530,8 +548,8 @@ func (c *Client) UpdateZone(ctx context.Context, id int64, req *UpdateZoneReques
 
 	if resp.StatusCode == http.StatusOK {
 		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to parse zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -576,8 +594,8 @@ func (c *Client) CheckZoneAvailability(ctx context.Context, name string) (*Check
 
 	if resp.StatusCode == http.StatusOK {
 		var result CheckAvailabilityResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -615,8 +633,8 @@ func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader
 
 	if resp.StatusCode == http.StatusOK {
 		var result ImportRecordsResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -689,8 +707,8 @@ func (c *Client) EnableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespons
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -728,8 +746,8 @@ func (c *Client) DisableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespon
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -824,8 +842,8 @@ func (c *Client) GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, 
 
 	if resp.StatusCode == http.StatusOK {
 		var result ZoneStatisticsResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -863,15 +881,18 @@ func parseError(statusCode int, body []byte) error {
 	default:
 		// Try to parse as structured error
 		var apiErr APIError
-		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Message != "" {
+		if err := json.Unmarshal(body, &apiErr); err != nil {
+			apiErr = APIError{}
+		}
+		if apiErr.Message != "" {
 			apiErr.StatusCode = statusCode
 			return &apiErr
 		}
-		// Fall back to generic error (any other 5xx is a server error)
+		// Fall back to an error with only the status and the key, if any
 		if statusCode >= 500 {
 			return &ServerError{StatusCode: statusCode}
 		}
-		return fmt.Errorf("bunny: request failed (status %d)", statusCode)
+		return &UnexpectedStatusError{StatusCode: statusCode, ErrorKey: apiErr.ErrorKey}
 	}
 }
 
@@ -907,8 +928,8 @@ func (c *Client) TriggerDNSScan(ctx context.Context, req *DNSScanRequest) (*DNSS
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSScanTriggerResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -946,8 +967,8 @@ func (c *Client) GetDNSScanResult(ctx context.Context, zoneID int64) (*DNSScanRe
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSScanResult
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}

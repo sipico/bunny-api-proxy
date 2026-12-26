@@ -116,6 +116,9 @@ func writeError(w http.ResponseWriter, status int, message string) {
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	var unusable *bunny.UnusableStatusError
 	var tooLarge *bunny.TooLargeError
+	var rateLimit *bunny.RateLimitError
+	var unexpected *bunny.UnexpectedStatusError
+	var unreadable *bunny.UnreadableAnswerError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -125,6 +128,16 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusBadGateway, "upstream authentication failed")
 	case errors.Is(err, bunny.ErrForbidden):
 		handleRefusedKey(w, r, err)
+	case errors.As(err, &rateLimit):
+		// Not carried out, so without mayHaveBeenApplied. bunny.net's text is
+		// left out: it may be about the account of the proxy's key.
+		slog.Default().Warn("bunny.net limits the number of requests", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "retry_after", rateLimit.RetryAfter)
+		if rateLimit.RetryAfter != "" {
+			w.Header().Set("Retry-After", rateLimit.RetryAfter)
+		}
+		writeError(w, http.StatusTooManyRequests,
+			"bunny.net limits the number of requests. Wait before you try again.")
 	case isUpstreamTimeout(err):
 		// The request may have reached bunny.net and been applied: measured
 		// against the real API, PUTs whose client timed out had created
@@ -154,6 +167,19 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unreadable):
+		slog.Default().Error("the answer from bunny.net is not readable", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unreadable.StatusCode, "error", unreadable.Err)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, mayHaveBeenApplied))
+	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
+		slog.Default().Warn("bunny.net refused the request without a message", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, unexpected.StatusCode, fmt.Sprintf("bunny.net refused the request (HTTP %d).", unexpected.StatusCode))
+	case errors.As(err, &unexpected):
+		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
@@ -170,15 +196,27 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
 		}
-		// Generic errors (parsing, etc.) - log for debugging
+		// Generic errors - log for debugging
 		slog.Default().Error("bunny.net API error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
 
-// mayHaveBeenApplied is added to every upstream failure: bunny.net may have
-// applied a change although it did not confirm it.
+// mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
+// may have applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
+
+// isRefusal reports a 4xx status that is about the client's own request, so
+// that the client can use it. Any other one (such as 407, 408 or 499) is about
+// the connection between the proxy and bunny.net.
+func isRefusal(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
 
 // isUpstreamTimeout reports a timeout while waiting for bunny.net,
 // including the deadline of the request itself.
