@@ -42,7 +42,7 @@ func checkBunnyKey(ctx context.Context, client *bunny.Client, store storage.Stor
 	case errors.Is(err, bunny.ErrUnauthorized):
 		logger.Error("bunny.net key is invalid, expired or deleted")
 	case errors.Is(err, bunny.ErrForbidden):
-		checkTokenZones(ctx, client, store, logger)
+		checkTokenZones(ctx, client, store, err, logger)
 	default:
 		logger.Warn("could not check the bunny.net key", "error", err)
 	}
@@ -51,8 +51,10 @@ func checkBunnyKey(ctx context.Context, client *bunny.Client, store storage.Stor
 // checkTokenZones is for a key that may not list zones. It reads the zones of
 // the proxy's tokens by ID, one after another, and logs which ones the key
 // may read. It never tries a change, so the log does not promise that changes
-// work.
-func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.Storage, logger *slog.Logger) {
+// work. refusal is bunny.net's answer to the zone list. The log has the text of
+// one 403: preferably one that does not name the key as the cause, because
+// that one may come from something else, such as a gateway.
+func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.Storage, refusal error, logger *slog.Logger) {
 	zones, err := tokenZones(ctx, store)
 	checked := min(len(zones), maxCheckedZones)
 	ok, refused, notFound := []int64{}, []int64{}, []int64{}
@@ -63,6 +65,9 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 			ok = append(ok, id)
 		case errors.Is(zoneErr, bunny.ErrForbidden):
 			refused = append(refused, id)
+			if bunny.IsKeyRefusal(refusal) {
+				refusal = zoneErr
+			}
 		case errors.Is(zoneErr, bunny.ErrNotFound):
 			notFound = append(notFound, id)
 		default:
@@ -79,10 +84,12 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 	}
 
 	msg := "bunny.net key is limited: it cannot list all zones."
-	if len(ok) == 0 {
-		msg += " It lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, or may not be used from this IP address."
-	} else {
+	switch {
+	case len(ok) > 0:
 		msg += " It can read zones_ok; whether it can also change them was not checked."
+	case len(refused) > 0, len(zones) == 0 && err == nil:
+		msg += " It lacks DnsZone.Read or DnsZone.Update, is limited to selected zones, or may not be used from this IP address," +
+			" or something between the proxy and bunny.net refused the request."
 	}
 	if len(refused) > 0 {
 		msg += " Tokens for zones_refused do not work with this key."
@@ -90,7 +97,15 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 	if len(notFound) > 0 {
 		msg += " Tokens for zones_not_found do not work: bunny.net has no such zones."
 	}
-	attrs := []any{"zones_ok", ok, "zones_refused", refused, "zones_not_found", notFound}
+	var apiErr *bunny.APIError
+	if !errors.As(refusal, &apiErr) { // coverage-ignore: every 403 is an *APIError
+		apiErr = &bunny.APIError{}
+	}
+	attrs := []any{"zones_ok", ok, "zones_refused", refused, "zones_not_found", notFound,
+		"error_key", apiErr.ErrorKey, "error_message", apiErr.Message}
+	if err != nil {
+		msg += " Not all zones of the tokens could be checked."
+	}
 	if n := len(zones) - checked; n > 0 {
 		attrs = append(attrs, "zones_not_checked", n)
 	}
