@@ -1657,3 +1657,30 @@ func TestRetryTransport_NoRetryPUTOn5xx(t *testing.T) {
 		t.Errorf("unexpected retry log: %s", buf.String())
 	}
 }
+
+// TestLoggingTransport_HidesCookies: cookies in an answer are not logged, and
+// the caller still gets them.
+func TestLoggingTransport_HidesCookies(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Set-Cookie": {"a=first-value", "b=second-value"}},
+		Body:       io.NopCloser(strings.NewReader("{}")),
+	}
+	transport := &LoggingTransport{
+		Transport: &mockRoundTripper{response: resp},
+		Logger:    slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	got, err := transport.RoundTrip(httptest.NewRequest(http.MethodGet, "http://bunny.invalid/dnszone", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = got.Body.Close() }()
+	if strings.Contains(buf.String(), "-value") || !strings.Contains(buf.String(), `"Set-Cookie":["[REDACTED]"]`) {
+		t.Errorf("log: %s", buf.String())
+	}
+	if len(got.Header.Values("Set-Cookie")) != 2 {
+		t.Errorf("headers of the answer: %v", got.Header)
+	}
+}

@@ -123,12 +123,16 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 	// DEBUG: Log full response details
 	if isDebug {
+		respHeaders := resp.Header.Clone()
+		if respHeaders.Get("Set-Cookie") != "" {
+			respHeaders.Set("Set-Cookie", "[REDACTED]")
+		}
 		t.Logger.Debug("Bunny API response",
 			"request_id", requestID,
 			"prefix", t.Prefix,
 			"status_code", resp.StatusCode,
 			"status", resp.Status,
-			"headers", resp.Header,
+			"headers", respHeaders,
 			"body", respBody,
 		)
 	}
