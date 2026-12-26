@@ -28,7 +28,7 @@
 | | `/dnszone/{id}/records/{recordId}` | DELETE | ✅ Works | All 7 types: clean deletion |
 | **Import/Export** | `/dnszone/{id}/export` | GET | ✅ Works | BIND format, Redirect records left out |
 | | `/dnszone/{id}/import` | POST | ✅ Works | Accepts BIND format |
-| **Scanning** | `/dnszone/{id}/records/scan` | POST | ✅ Works | Triggers background scan job |
+| **Scanning** | `/dnszone/records/scan` | POST | ✅ Works | Triggers background scan job |
 | | `/dnszone/{id}/records/scan` | GET | ✅ Works | Returns scan results |
 | **DNSSEC** | `/dnszone/{id}/dnssec` | POST | ✅ Works | Returns DS/DNSKEY records |
 | | `/dnszone/{id}/dnssec` | DELETE | ✅ Works | Disables DNSSEC |
@@ -858,8 +858,8 @@ Only these endpoints interact with external systems:
 
 | Endpoint | Method | E2E Test | Status |
 |----------|--------|----------|--------|
-| `/dnszone/{zoneID}/recheckdns` | POST | - | ❌ **NOT TESTED** ⚡ |
-| `/dnszone/{zoneID}/recheckdns` | GET | - | ❌ **NOT TESTED** ⚡ |
+| `/dnszone/records/scan` | POST | - | ❌ **NOT TESTED** ⚡ |
+| `/dnszone/{zoneID}/records/scan` | GET | - | ❌ **NOT TESTED** ⚡ |
 
 **Impact:** High
 **Domain Requirement:** ⚡ **REQUIRES REAL DNS PROPAGATION**
@@ -932,7 +932,7 @@ After thorough analysis, only **3 endpoints** truly require real domains:
 |----------|------------------------|----------------------|
 | POST /dnszone/checkavailability | Queries domain registry/WHOIS database | ⚠️ Yes - can test with fake domains (will return "not available" or error) |
 | POST /dnszone/{zoneID}/certificate/issue | Requires ACME validation (DNS-01/HTTP-01 challenge) | ⚠️ Yes - will fail validation but can test endpoint accepts request |
-| POST /dnszone/{zoneID}/recheckdns | Performs real DNS queries to discover published records | ⚠️ Partial - will return empty/NXDOMAIN but can test job creation |
+| POST /dnszone/records/scan | Performs real DNS queries to discover published records | ⚠️ Partial - will return empty/NXDOMAIN but can test job creation |
 
 **Total endpoints requiring real domains for full functionality:** 3 out of 31 (10%)
 
@@ -946,7 +946,7 @@ After thorough analysis, only **3 endpoints** truly require real domains:
 | POST /dnszone/{zoneID}/dnssec | bunny.net generates keys for any zone | DNSSEC key generation, DS record format |
 | DELETE /dnszone/{zoneID}/dnssec | Just toggles configuration flag | DNSSEC disable operation |
 | GET /dnszone/{zoneID}/statistics | Returns empty/zero stats for unused zones | Response format, date range handling |
-| GET /dnszone/{zoneID}/recheckdns | Reads cached scan results | Result retrieval, job status |
+| GET /dnszone/{zoneID}/records/scan | Reads cached scan results | Result retrieval, job status |
 
 **Key Insight:** Many "advanced" endpoints are just API operations that don't require external validation!
 

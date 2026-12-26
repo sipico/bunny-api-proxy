@@ -69,7 +69,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 }
 ```
 
-**Note:** The token is shown only once. Store it securely immediately - it cannot be retrieved later.
+**Note:** The token is shown only once. Store it securely immediately - it cannot be retrieved later. If the connection breaks before you see it, and a second try gets `401`, see [If Admin Token is Lost](DEPLOYMENT.md#if-admin-token-is-lost).
 
 ---
 
@@ -79,7 +79,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 Get information about the currently authenticated token or master key.
 
-**Authentication:** AccessKey required (any valid token or master key)
+**Authentication:** AccessKey required: any valid token, or the bunny.net key as long as no admin token exists
 **Response:** 200 OK
 
 **Example Request:**
@@ -136,7 +136,7 @@ This endpoint is useful for:
 
 List all tokens, admin and scoped. The answer never has the tokens themselves. `expires_at` is only there for a token that expires.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Example Request:**
@@ -169,7 +169,7 @@ curl -X GET http://localhost:8080/admin/api/tokens \
 
 Create a new admin or scoped token.
 
-**Authentication:** AccessKey required (admin token), or bunny.net master API key during bootstrap
+**Authentication:** Admin token required. During bootstrap the bunny.net key works instead, but only to create an admin token
 **Response:** 201 Created
 
 **Request Body (Admin Token):**
@@ -266,7 +266,7 @@ Older versions stored more than one permission for a zone. Those stay as they ar
 
 Get one token with its permissions. The token itself is never returned.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Path Parameters:** `id` - The token ID
 **Response:** 200 OK
 
@@ -294,13 +294,15 @@ curl -X GET http://localhost:8080/admin/api/tokens/2 \
 }
 ```
 
+The answer also has `expires_at` if the token has an expiry date, and `warnings` if a permission has something to fix, such as the old record type `SPF`. An admin token, or a token without permissions, has no `permissions`.
+
 ---
 
 #### DELETE /admin/api/tokens/{id}
 
 Delete an admin or scoped token, with its permissions.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Path Parameters:** `id` - The token ID
 **Response:** 204 No Content, or 409 `cannot_delete_last_admin` for the only admin token: create another one first
 
@@ -318,7 +320,7 @@ curl -X DELETE http://localhost:8080/admin/api/tokens/1 \
 
 Change the runtime log level.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Request Body:**
@@ -424,7 +426,7 @@ For details on request/response formats and full specifications for all bunny.ne
 List all accessible DNS zones with optional filtering and pagination.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_zones` action
+**Permissions Required:** none; a scoped token sees only the zones that it has a permission for
 
 **Query Parameters:**
 - `page` - Page number (default: 1)
@@ -461,7 +463,7 @@ Create a new DNS zone.
 **Example Request:**
 ```bash
 curl -X POST http://localhost:8080/dnszone \
-  -H "AccessKey: your-scoped-api-key" \
+  -H "AccessKey: your-admin-token" \
   -H "Content-Type: application/json" \
   -d '{"Domain": "example.com"}'
 ```
@@ -475,8 +477,10 @@ See [Official Documentation](bunny-api-official-docs/dnszone-add.md) for complet
 Retrieve a single DNS zone by ID, including all its records.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_zones` action
+**Permissions Required:** any permission for this zone
 **Path Parameters:** `zoneID` - The zone ID
+
+**Scoped tokens** only see the records of their record types. They do not need `list_records` for that.
 
 **Example Request:**
 ```bash
@@ -512,7 +516,7 @@ See [Official Documentation](bunny-api-official-docs/dnszone-delete.md) for comp
 List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/records`: a paginated list.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `list_records` action
+**Permissions Required:** `list_records` action for this zone
 **Path Parameters:** `zoneID` - The zone ID
 **Query Parameters (all optional):**
 - `page` - page number, at least 1 (default 1)
@@ -555,7 +559,7 @@ curl "http://localhost:8080/dnszone/123456/records?type=3&perPage=50" \
 Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POST` to the same path works too, for clients of older proxy versions.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `add_record` action
+**Permissions Required:** `add_record` action, and the type of the new record must be among the token's record types
 **Path Parameters:** `zoneID` - The zone ID
 
 **Required Fields:**
