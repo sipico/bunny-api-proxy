@@ -122,8 +122,7 @@ func (s *Server) handleAdminReset(w http.ResponseWriter, r *http.Request) {
 	s.state.zones = make(map[int64]*Zone)
 	s.state.nextZoneID = 1
 	s.state.nextRecordID = 1
-	s.state.scanTriggered = make(map[int64]bool)
-	s.state.scanCallCount = make(map[int64]int)
+	s.state.scans = make(map[int64]*scanJob)
 	// Clear failure injection state with proper initialization
 	s.state.failureInjection = FailureInjection{
 		rateLimitAfter: -1,

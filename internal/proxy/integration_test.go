@@ -762,6 +762,8 @@ func TestIntegration_GetDNSScanResult_AdminOnly(t *testing.T) {
 
 	zoneID := mockServer.AddZone("example.com")
 
+	mockServer.StartScan(zoneID) // or there is no scan result to get
+
 	db, err := storage.New(":memory:")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)

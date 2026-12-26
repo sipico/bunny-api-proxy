@@ -35,7 +35,7 @@ var scopedRequests = []struct{ route, path, body string }{
 	{"DELETE /dnszone/{id}/dnssec", "/dnszone/ZONE/dnssec", ""},
 	{"POST /dnszone/{id}/certificate/issue", "/dnszone/ZONE/certificate/issue", `{"Domain":"*.one.example"}`},
 	{"GET /dnszone/{id}/statistics", "/dnszone/ZONE/statistics", ""},
-	{"POST /dnszone/records/scan", "/dnszone/records/scan", `{"ZoneId":ZONE,"Domain":"one.example"}`},
+	{"POST /dnszone/records/scan", "/dnszone/records/scan", `{"ZoneId":ZONE}`},
 	{"GET /dnszone/{id}/records/scan", "/dnszone/ZONE/records/scan", ""},
 	{"GET /dnszone/{zoneId}/records", "/dnszone/ZONE/records", ""},
 	{"PUT /dnszone/{zoneId}/records", "/dnszone/ZONE/records", `{"Type":3,"Name":"new","Value":"v","Ttl":300}`},
@@ -65,6 +65,7 @@ func newScopedEnv(t *testing.T) *scopedEnv {
 	recs = []Record{{Type: 3, Name: "txt", Value: "v", TTL: 300}}
 	e.other = s.AddZoneWithRecords("two.example", recs)
 	e.oRec = recs[0].ID
+	s.StartScan(e.zone)          // or there is no scan result to get
 	s.SetDelegated(e.zone, true) // or bunny.net refuses a certificate for it
 	return e
 }

@@ -606,19 +606,18 @@ func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader
 }
 
 // ExportRecords exports DNS records in BIND zone file format.
-// Returns the raw text response body.
-func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (string, error) {
+func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (*ExportRecordsResponse, error) {
 	url := fmt.Sprintf("%s/dnszone/%d/export", c.baseURL, zoneID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("AccessKey", c.apiKey)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to export records: %w", err)
+		return nil, fmt.Errorf("failed to export records: %w", err)
 	}
 	defer func() {
 		//nolint:errcheck
@@ -627,18 +626,18 @@ func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (string, error
 
 	body, err := readBody(req, resp)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		return string(body), nil
+		return &ExportRecordsResponse{ZoneFile: body, ContentDisposition: resp.Header.Get("Content-Disposition")}, nil
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
-		return "", ErrNotFound
+		return nil, ErrNotFound
 	}
 
-	return "", parseError(resp.StatusCode, body)
+	return nil, parseError(resp.StatusCode, body)
 }
 
 // EnableDNSSEC enables DNSSEC for a DNS zone.
@@ -854,7 +853,7 @@ func parseError(statusCode int, body []byte) error {
 }
 
 // TriggerDNSScan triggers a background DNS record scan for a domain.
-func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanResult, error) {
+func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanTriggerResponse, error) {
 	url := fmt.Sprintf("%s/dnszone/records/scan", c.baseURL)
 
 	reqBody := struct {
@@ -887,7 +886,7 @@ func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanRes
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		var result DNSScanResult
+		var result DNSScanTriggerResponse
 		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}

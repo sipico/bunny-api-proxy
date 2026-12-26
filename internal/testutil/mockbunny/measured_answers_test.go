@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -475,5 +476,112 @@ func TestMeasured_StatisticsOfNewZone(t *testing.T) {
 	}
 	if s.SetStatistics(999, ZoneStatistics{}) {
 		t.Error("setting statistics of an unknown zone must report that it does not exist")
+	}
+}
+
+func TestMeasured_DNSSECSwitchedOff(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	path := fmt.Sprintf("/dnszone/%d/dnssec", s.AddZone("example.com"))
+
+	const want = `{"Enabled":false,"DsRecord":null,"Digest":null,"DigestType":null,"Algorithm":0,"PublicKey":null,"KeyTag":0,"Flags":0,"DsConfigured":false}`
+	call(t, s, "POST", path, "")
+	if status, _, body := call(t, s, "DELETE", path, ""); status != http.StatusOK || body != want {
+		t.Errorf("got %d %s, want 200 %s", status, body, want)
+	}
+}
+
+// A scan answers with a job; its result is null until the scan is finished.
+func TestMeasured_Scan(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZone("example.com")
+	result := fmt.Sprintf("/dnszone/%d/records/scan", id)
+	const guid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+	const moment = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?\+00:00`
+	trigger := func(body string) (jobID string) {
+		t.Helper()
+		status, _, answer := call(t, s, "POST", "/dnszone/records/scan", body)
+		m := regexp.MustCompile(`^\{"JobId":"(` + guid + `)","Status":0\}$`).FindStringSubmatch(answer)
+		if status != http.StatusOK || m == nil {
+			t.Fatalf("trigger %s: got %d %s", body, status, answer)
+		}
+		return m[1]
+	}
+	poll := func(jobID, rest string) string {
+		t.Helper()
+		status, _, answer := call(t, s, "GET", result, "")
+		want := fmt.Sprintf(`^\{"JobId":"%s","ZoneId":%d,"Domain":null,"AccountId":null,%s,"Error":null\}$`, jobID, id, rest)
+		if status != http.StatusOK || !regexp.MustCompile(want).MatchString(answer) {
+			t.Errorf("result: got %d %s, want %s", status, answer, want)
+		}
+		return answer
+	}
+	running := `"Status":1,"CreatedAt":"` + moment + `","CompletedAt":null,"Records":null`
+	finished := `"Status":2,"CreatedAt":"` + moment + `","CompletedAt":"` + moment + `","Records":\[\]`
+
+	// Capitals in the domain do not matter (assumed, not measured).
+	first := trigger(`{"Domain":"Example.COM"}`)
+	poll(first, running)
+	done := poll(first, finished)
+	if again := poll(first, finished); again != done {
+		t.Errorf("a finished scan changed: %s, before %s", again, done)
+	}
+
+	// A new scan replaces the old one; one for a domain that is not in the
+	// account also gets a job, but has no zone to show it.
+	second := trigger(fmt.Sprintf(`{"ZoneId":%d}`, id))
+	if other := trigger(`{"Domain":"unknown.example"}`); first == second || second == other {
+		t.Errorf("job IDs are not unique: %s, %s, %s", first, second, other)
+	}
+	poll(second, running)
+}
+
+// These statuses come from the spec, the error bodies are assumptions.
+func TestScan_Refused(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZone("example.com")
+	for _, tt := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"zone and domain", "POST", "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d,"Domain":"example.com"}`, id), http.StatusBadRequest},
+		{"no zone or domain", "POST", "/dnszone/records/scan", `{}`, http.StatusBadRequest},
+		{"unknown zone", "POST", "/dnszone/records/scan", `{"ZoneId":999}`, http.StatusNotFound},
+		// Last: also none of the refused requests above started a scan.
+		{"result without a scan", "GET", fmt.Sprintf("/dnszone/%d/records/scan", id), "", http.StatusNotFound},
+	} {
+		if status, _, body := call(t, s, tt.method, tt.path, tt.body); status != tt.want {
+			t.Errorf("%s: got %d %s, want %d", tt.name, status, body, tt.want)
+		}
+	}
+}
+
+// What a scan finds has the fields and the record types of the spec's
+// DnsZoneDiscoveredRecordModel.
+func TestScan_DiscoveredRecords(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZoneWithRecords("example.com", []Record{
+		{Type: 0, Value: "192.0.2.1", TTL: 300},
+		{Type: 4, Name: "www", Value: "mail.example.com", TTL: 300, Priority: 10},
+		{Type: 5, Name: "old", Value: "https://example.com/", TTL: 300}, // Redirect: not a DNS record
+		{Type: 8, Name: "_sip._tcp", Value: "sip.example.com", TTL: 300, Weight: 5, Port: 5060},
+	})
+	call(t, s, "POST", "/dnszone/records/scan", `{"Domain":"example.com"}`)
+	path := fmt.Sprintf("/dnszone/%d/records/scan", id)
+	call(t, s, "GET", path, "")
+	_, _, body := call(t, s, "GET", path, "")
+	const want = `"Records":[` +
+		`{"Name":"@","Type":0,"Ttl":300,"Value":"192.0.2.1","Priority":null,"Weight":null,"Port":null,"IsProxied":false},` +
+		`{"Name":"www","Type":4,"Ttl":300,"Value":"mail.example.com","Priority":10,"Weight":null,"Port":null,"IsProxied":false},` +
+		`{"Name":"_sip._tcp","Type":8,"Ttl":300,"Value":"sip.example.com","Priority":0,"Weight":5,"Port":5060,"IsProxied":false}]`
+	if !strings.Contains(body, want) {
+		t.Errorf("got %s\nwant %s", body, want)
 	}
 }

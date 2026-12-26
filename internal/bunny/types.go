@@ -138,6 +138,13 @@ type CheckAvailabilityRequest struct {
 	Name string `json:"Name"`
 }
 
+// ExportRecordsResponse is an exported zone file. ContentDisposition is
+// bunny.net's header with the file name, unchecked.
+type ExportRecordsResponse struct {
+	ZoneFile           []byte
+	ContentDisposition string
+}
+
 // CheckAvailabilityResponse represents the response from the check availability endpoint.
 type CheckAvailabilityResponse struct {
 	Available bool `json:"Available"`
@@ -151,20 +158,19 @@ type ImportRecordsResponse struct {
 	RecordsSkipped    int `json:"RecordsSkipped"`
 }
 
-// DNSSECResponse represents the DNSSEC enable/disable response from bunny.net API.
-// Field names match the real API response observed in the explore workflow:
-// POST /dnszone/{id}/dnssec returns {Enabled, Algorithm, KeyTag, Flags, ...}
-// DELETE /dnszone/{id}/dnssec returns {Enabled: false, ...}
+// DNSSECResponse is the answer to switching DNSSEC on or off
+// (DnsSecDsRecordModel in bunny.net's spec). After switching it off, the text
+// fields are null.
 type DNSSECResponse struct {
-	Enabled      bool   `json:"Enabled"`
-	DsRecord     string `json:"DsRecord"`
-	Digest       string `json:"Digest"`
-	DigestType   string `json:"DigestType"`
-	Algorithm    int    `json:"Algorithm"`
-	PublicKey    string `json:"PublicKey"`
-	KeyTag       int    `json:"KeyTag"`
-	Flags        int    `json:"Flags"`
-	DsConfigured bool   `json:"DsConfigured"`
+	Enabled      bool    `json:"Enabled"`
+	DsRecord     *string `json:"DsRecord"`
+	Digest       *string `json:"Digest"`
+	DigestType   *string `json:"DigestType"`
+	Algorithm    int     `json:"Algorithm"`
+	PublicKey    *string `json:"PublicKey"`
+	KeyTag       int     `json:"KeyTag"`
+	Flags        int     `json:"Flags"`
+	DsConfigured bool    `json:"DsConfigured"`
 }
 
 // ZoneStatisticsResponse represents DNS query statistics for a zone.
@@ -176,17 +182,39 @@ type ZoneStatisticsResponse struct {
 	QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
 }
 
-// DNSScanResult represents the result of a DNS record scan.
-// Status values: 0=NotStarted, 1=InProgress, 2=Completed, 3=Failed.
-type DNSScanResult struct {
-	Status  int             `json:"Status"`
-	Records []DNSScanRecord `json:"Records"`
+// DNSScanTriggerResponse is the answer to starting a DNS record scan
+// (DnsZoneRecordScanTriggerResponse in bunny.net's spec).
+// Status values: 0=Pending, 1=InProgress, 2=Completed, 3=Failed.
+type DNSScanTriggerResponse struct {
+	JobID  string `json:"JobId"`
+	Status int    `json:"Status"`
 }
 
-// DNSScanRecord represents a single record found during a DNS scan.
+// DNSScanResult is the latest DNS record scan of a zone
+// (DnsZoneRecordScanJobResponse in bunny.net's spec). Records is null until
+// the scan is finished; Error is for a failed scan. The times stay text, so
+// that clients get them exactly as bunny.net wrote them.
+type DNSScanResult struct {
+	JobID       string          `json:"JobId"`
+	ZoneID      *int64          `json:"ZoneId"`
+	Domain      *string         `json:"Domain"`
+	AccountID   *string         `json:"AccountId"`
+	Status      int             `json:"Status"` // as in DNSScanTriggerResponse
+	CreatedAt   string          `json:"CreatedAt"`
+	CompletedAt *string         `json:"CompletedAt"`
+	Records     []DNSScanRecord `json:"Records"`
+	Error       *string         `json:"Error"`
+}
+
+// DNSScanRecord is a record found by a DNS record scan
+// (DnsZoneDiscoveredRecordModel in bunny.net's spec).
 type DNSScanRecord struct {
-	Type  int    `json:"Type"`
-	Name  string `json:"Name"`
-	Value string `json:"Value"`
-	TTL   int32  `json:"Ttl"`
+	Name      *string `json:"Name"`
+	Type      *int    `json:"Type"`
+	TTL       *int32  `json:"Ttl"`
+	Value     *string `json:"Value"`
+	Priority  *int32  `json:"Priority"`
+	Weight    *int32  `json:"Weight"`
+	Port      *int32  `json:"Port"`
+	IsProxied bool    `json:"IsProxied"`
 }

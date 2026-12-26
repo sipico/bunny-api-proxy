@@ -2211,14 +2211,13 @@ func TestHandleTriggerScan_Success(t *testing.T) {
 	}
 
 	var result struct {
-		Status  int `json:"Status"`
-		Records []interface{}
+		Status int `json:"Status"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if result.Status != 1 {
-		t.Errorf("expected Status 1 (InProgress), got %d", result.Status)
+	if result.Status != 0 {
+		t.Errorf("expected Status 0 (Pending), got %d", result.Status)
 	}
 }
 
@@ -2227,7 +2226,7 @@ func TestHandleTriggerScan_UnknownDomain(t *testing.T) {
 	s := New()
 	defer s.Close()
 
-	// Real API accepts any domain and returns 200 with Status 1
+	// Real API accepts any domain and returns 200 with Status 0 (Pending)
 	reqBody := strings.NewReader(`{"Domain":"nonexistent.com"}`)
 	resp, err := http.Post(s.URL()+"/dnszone/records/scan", "application/json", reqBody)
 	if err != nil {
@@ -2245,8 +2244,8 @@ func TestHandleTriggerScan_UnknownDomain(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if result.Status != 1 {
-		t.Errorf("expected Status 1, got %d", result.Status)
+	if result.Status != 0 {
+		t.Errorf("expected Status 0, got %d", result.Status)
 	}
 }
 
@@ -2298,18 +2297,9 @@ func TestHandleGetScanResult_NotStarted(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	var result struct {
-		Status int `json:"Status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if result.Status != 0 {
-		t.Errorf("expected Status 0 (NotStarted), got %d", result.Status)
+	// The spec: 404 "No scan found".
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("expected status %d, got %d", http.StatusNotFound, resp.StatusCode)
 	}
 }
 

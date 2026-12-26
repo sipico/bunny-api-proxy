@@ -1495,9 +1495,10 @@ func TestCheckZoneAvailability(t *testing.T) {
 	})
 }
 
-// The field names of the import answer are those of bunny.net's spec. A wrong
-// name is not an error when decoding: the count would silently stay 0.
-func TestImportRecordsResponse_MatchesSpec(t *testing.T) {
+// The field names of these answers are those of bunny.net's spec. A wrong or
+// missing name is not an error when decoding: the client would silently get a
+// zero value or miss the field.
+func TestAnswerFields_MatchSpec(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../docs/bunny-api-official-docs/openapi-v3.json")
 	if err != nil {
@@ -1506,28 +1507,44 @@ func TestImportRecordsResponse_MatchesSpec(t *testing.T) {
 	var spec struct {
 		Components struct {
 			Schemas map[string]struct {
-				Properties map[string]json.RawMessage `json:"properties"`
+				Properties map[string]struct {
+					Nullable bool `json:"nullable"`
+				} `json:"properties"`
 			} `json:"schemas"`
 		} `json:"components"`
 	}
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		t.Fatalf("failed to parse spec: %v", err)
 	}
-	want := slices.Sorted(maps.Keys(spec.Components.Schemas["DnsZoneImportResultModel"].Properties))
-	if len(want) == 0 {
-		t.Fatal("DnsZoneImportResultModel not found in the spec")
-	}
-
-	encoded, err := json.Marshal(ImportRecordsResponse{})
-	if err != nil {
-		t.Fatalf("failed to encode response: %v", err)
-	}
-	var fields map[string]int
-	if err := json.Unmarshal(encoded, &fields); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
-		t.Errorf("fields = %v, want those of the spec %v", got, want)
+	for schema, answer := range map[string]any{
+		"DnsZoneImportResultModel":         ImportRecordsResponse{},
+		"DnsSecDsRecordModel":              DNSSECResponse{},
+		"DnsZoneRecordScanTriggerResponse": DNSScanTriggerResponse{},
+		"DnsZoneRecordScanJobResponse":     DNSScanResult{},
+		"DnsZoneDiscoveredRecordModel":     DNSScanRecord{},
+	} {
+		properties := spec.Components.Schemas[schema].Properties
+		if len(properties) == 0 {
+			t.Errorf("%s not found in the spec", schema)
+			continue
+		}
+		encoded, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatalf("failed to encode %s: %v", schema, err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatalf("failed to decode %s: %v", schema, err)
+		}
+		got, want := slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(properties))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: fields = %v, want those of the spec %v", schema, got, want)
+		}
+		for name, p := range properties {
+			if isNull := fields[name] == nil; isNull != p.Nullable {
+				t.Errorf("%s.%s: can be null = %v, in the spec %v", schema, name, isNull, p.Nullable)
+			}
+		}
 	}
 }
 
@@ -1782,8 +1799,8 @@ func TestExportRecords(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if result != tt.wantBody {
-				t.Errorf("expected body %q, got %q", tt.wantBody, result)
+			if string(result.ZoneFile) != tt.wantBody {
+				t.Errorf("expected body %q, got %q", tt.wantBody, result.ZoneFile)
 			}
 		})
 	}
@@ -2209,7 +2226,7 @@ func TestTriggerDNSScan(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`{"Status":1,"Records":[]}`))
+				w.Write([]byte(`{"JobId":"j1","Status":0}`))
 			},
 		},
 		{
@@ -2271,8 +2288,8 @@ func TestTriggerDNSScan(t *testing.T) {
 			if result == nil {
 				t.Fatal("expected non-nil result")
 			}
-			if result.Status != 1 {
-				t.Errorf("expected Status 1, got %d", result.Status)
+			if result.JobID != "j1" || result.Status != 0 {
+				t.Errorf("got %+v, want job j1 with status 0", result)
 			}
 		})
 	}
