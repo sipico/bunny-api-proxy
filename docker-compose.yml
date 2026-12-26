@@ -1,5 +1,3 @@
-version: '3.9'
-
 # Bunny API Proxy - Production Docker Compose Configuration
 # Usage: cp .env.example .env, edit .env, mkdir -p data, docker compose up -d
 # This configuration provides:
@@ -24,12 +22,10 @@ services:
     env_file: .env
 
     # Port mapping: HOST:CONTAINER
-    # Expose 8080 from container to host on 8080
-    # For production behind reverse proxy, consider only exposing to localhost
+    # Only this machine can reach it. For other machines, put a reverse proxy
+    # with TLS in front of it: see examples/docker-compose.traefik.yml
     ports:
-      - "127.0.0.1:8080:8080"  # Localhost only (recommended with reverse proxy)
-      # OR for direct exposure:
-      # - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
     # Named volume for persistent data
     # SQLite database is stored here and survives container restarts

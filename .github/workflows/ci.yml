@@ -218,6 +218,10 @@ jobs:
           docker build -t "$IMAGE" -f .claude/docker/Dockerfile.prebuilt ci-build
           bash .claude/scripts/check-examples.sh start
 
+      - name: Try the allow list and rate limits of Traefik and nginx
+        if: ${{ !cancelled() }}
+        run: bash .claude/scripts/check-examples.sh front
+
       - name: Start them with the image users build (Dockerfile)
         if: ${{ !cancelled() }}
         run: |
@@ -481,52 +485,66 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "Run $GITHUB_RUN_ID waiting for exclusive real API access..."
-          MAX_WAIT=900  # 15 minutes
-          WAITED=0
-          POLL=30
+          MAX_WAIT=5400  # 90 minutes: a run takes about 5, and ten can be queued
+          # All runs of the repository together may make 1000 API requests an
+          # hour, so look once a minute and stop at the first run ahead of us.
+          POLL=60
+          RECHECK=10
           LOCK_STEP="Wait for exclusive real API access"
           E2E_JOB="E2E Tests (Real Bunny.net API)"
 
-          while [ $WAITED -lt $MAX_WAIT ]; do
-            ACTIVE_RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=in_progress" \
-              --jq '[.workflow_runs[].id]' 2>/dev/null || echo "[]")
+          # Sets AHEAD to the run we have to wait for, or to nothing. Fails if a
+          # request fails, or if the list lacks our own run and so cannot be
+          # complete: then we do not know, and must not go on.
+          find_run_ahead() {
+            local runs run_id lock_status
+            AHEAD=""
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=in_progress&per_page=100" \
+              --jq '[.workflow_runs[].id] | sort | .[]') || return 1
+            grep -qx "$GITHUB_RUN_ID" <<< "$runs" || return 1
 
-            HOLDER=""
-            LOWER_WAITER=""
-            for RUN_ID in $(echo "$ACTIVE_RUNS" | jq -r '.[]'); do
-              [ "$RUN_ID" = "$GITHUB_RUN_ID" ] && continue
+            for run_id in $runs; do
+              [ "$run_id" = "$GITHUB_RUN_ID" ] && continue
 
               # Prints nothing if that run has no in-progress real API E2E job;
               # otherwise the status of its lock step ("pending" if not reported yet).
-              LOCK_STATUS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+              lock_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
                 --jq "[.jobs[] | select(.name == \"$E2E_JOB\" and .status == \"in_progress\")][0] // empty
-                      | ([.steps[]? | select(.name == \"$LOCK_STEP\")][0].status // \"pending\")" \
-                2>/dev/null || echo "")
+                      | ([.steps[]? | select(.name == \"$LOCK_STEP\")][0].status // \"pending\")") || return 1
 
-              if [ "$LOCK_STATUS" = "completed" ]; then
-                HOLDER=$RUN_ID
-                break
-              elif [ -n "$LOCK_STATUS" ] && [ "$RUN_ID" -lt "$GITHUB_RUN_ID" ]; then
-                LOWER_WAITER=$RUN_ID
+              if [ "$lock_status" = "completed" ]; then
+                AHEAD="Run $run_id is running real API E2E"
+                return 0
+              elif [ -n "$lock_status" ] && [ "$run_id" -lt "$GITHUB_RUN_ID" ]; then
+                AHEAD="Run $run_id (lower ID) is queued ahead of us"
+                return 0
               fi
             done
+          }
 
-            if [ -n "$HOLDER" ]; then
-              echo "Run $HOLDER is running real API E2E — waiting... (${WAITED}s elapsed)"
-            elif [ -n "$LOWER_WAITER" ]; then
-              echo "Run $LOWER_WAITER (lower ID) is queued ahead of us — waiting... (${WAITED}s elapsed)"
-            else
+          # Go on only if the way is free twice in a row. A run with a lower ID
+          # can start just after we looked, and look before GitHub shows that we
+          # have the lock.
+          FREE=""
+          while [ "$SECONDS" -lt "$MAX_WAIT" ]; do
+            if ! find_run_ahead; then
+              AHEAD="Could not find out from GitHub which runs are ahead"
+            elif [ -n "$FREE" ] && [ -z "$AHEAD" ]; then
               echo "No run holds the lock and none is queued ahead. Proceeding (run $GITHUB_RUN_ID)."
-              break
+              exit 0
+            elif [ -z "$AHEAD" ]; then
+              echo "The way is free. Looking once more in ${RECHECK}s..."
+              FREE=yes
+              sleep "$RECHECK"
+              continue
             fi
-
-            sleep $POLL
-            WAITED=$((WAITED + POLL))
+            FREE=""
+            echo "$AHEAD — waiting... (${SECONDS}s elapsed)"
+            sleep "$POLL"
           done
 
-          if [ $WAITED -ge $MAX_WAIT ]; then
-            echo "::warning::Timed out after ${MAX_WAIT}s waiting for exclusive access. Proceeding anyway."
-          fi
+          echo "::error::No exclusive access to the real API after ${MAX_WAIT}s. Re-run this job when the other runs are done."
+          exit 1
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -625,5 +643,9 @@ jobs:
         if: always()
         env:
           BUNNY_MASTER_API_KEY: ${{ env.REAL_API_KEY }}
+        # First stop the test runner. When the run is cancelled, its container
+        # goes on and creates zones, and "down" leaves it alone: it does not
+        # see containers of "docker compose run".
         run: |
+          docker ps -q --filter label=com.docker.compose.service=test-runner | xargs -r docker stop -t 0 || true
           docker compose -f .claude/docker/docker-compose.test.yml -f .claude/docker/docker-compose.real-api.yml down -v

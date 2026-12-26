@@ -74,16 +74,15 @@ spec:
 #     targetPort: http
 #
 # Cloud provider will assign an external IP/hostname
-# This exposes the service to the internet (use with Ingress+TLS instead)
+# This exposes the service to the internet (without TLS: use ingress.yaml.example instead)
 
 ---
 # RECOMMENDED SETUP:
 # 1. Use ClusterIP service (above) - internal only
-# 2. Use Ingress + cert-manager for external access with TLS
+# 2. Use Traefik + cert-manager for external access with TLS
 #    (See ingress.yaml.example)
-# 3. Or use NodePort if Ingress is not available
 #
-# Ingress advantages:
+# Advantages:
 # - Single entry point for multiple services
 # - TLS termination (via cert-manager and Let's Encrypt)
 # - Virtual host routing

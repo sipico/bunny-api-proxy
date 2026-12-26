@@ -44,6 +44,15 @@ updates:
         patterns:
           - "*"
 
+  # Traefik in the Compose example: it sees every token of the people who copy
+  # the example, so it must stay on a supported version.
+  - package-ecosystem: "docker-compose"
+    directory: "/examples"
+    schedule:
+      interval: "monthly"
+    assignees:
+      - "kduvekot"
+
   # GitHub Actions (pinned to commit SHAs, see #393): one grouped PR for all
   # updates, including major versions. Dependabot updates the SHA and the
   # version comment together.
