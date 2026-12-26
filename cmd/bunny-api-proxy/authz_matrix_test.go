@@ -512,13 +512,20 @@ func (c matrixCase) expected(role string) int {
 	return http.StatusUnauthorized
 }
 
-// TestAuthzMatrix runs every case for every role on a fresh environment.
+// TestAuthzMatrix runs every case for every role, in an unchanged environment.
 func TestAuthzMatrix(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey) // read by mockbunny.New
+	var e *matrixEnv
+	changed := true
 	for _, c := range matrixCases() {
 		for _, role := range allRoles {
+			// A new environment is slow: only after a case that changed something.
+			if changed {
+				e, changed = newMatrixEnv(t), false
+			}
 			t.Run(fmt.Sprintf("%s/%s/%s", c.route, c.name, role), func(t *testing.T) {
-				checkCase(t, newMatrixEnv(t), c, role)
+				method, _, _ := c.req(e)
+				changed = checkCase(t, e, c, role) < 400 && method != http.MethodGet
 			})
 		}
 	}

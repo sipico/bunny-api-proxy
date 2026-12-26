@@ -305,20 +305,20 @@ func TestAuthzRecordTypes_Visibility(t *testing.T) {
 func TestAuthzRecordTypes_Changes(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	for _, p := range scopeProfiles(t) {
+		e := newTypeEnv(t, p) // slow, so one for all types: each has its own record
 		for z := range 2 {
 			for _, typ := range recordTypeNumbers {
 				name := fmt.Sprintf("%s/zone %d/%s", p.name, z, specTypeName(t, typ))
 				t.Run(name, func(t *testing.T) {
-					checkRecordChanges(t, p, z, typ)
+					checkRecordChanges(t, e, p, z, typ)
 				})
 			}
 		}
 	}
 }
 
-func checkRecordChanges(t *testing.T, p scopeProfile, z, typ int) {
+func checkRecordChanges(t *testing.T, e *typeEnv, p scopeProfile, z, typ int) {
 	permitted := p.permits(t, z, typ)
-	e := newTypeEnv(t, p)
 	rec := sampleRecord(typ)
 	fields := map[string]any{"Name": rec.Name + "-new", "Value": rec.Value, "Ttl": 300,
 		"Priority": rec.Priority, "Weight": rec.Weight, "Port": rec.Port, "Tag": rec.Tag}

@@ -164,9 +164,12 @@ func TestAuthzRecordNames_Visibility(t *testing.T) {
 // refused changes nothing.
 func TestAuthzRecordNames_Changes(t *testing.T) {
 	for _, p := range nameProfiles[1:] {
-		for _, name := range namesInZone {
+		// A new environment is slow: one for all names of a profile. The
+		// refused ones first, because the allowed ones delete their record.
+		e := newNameEnv(t, p.limit)
+		refused := slices.DeleteFunc(slices.Clone(namesInZone), func(name string) bool { return slices.Contains(p.names, name) })
+		for _, name := range append(refused, p.names...) {
 			t.Run(fmt.Sprintf("%s/%q", p.limit, name), func(t *testing.T) {
-				e := newNameEnv(t, p.limit)
 				allowed := slices.Contains(p.names, name)
 				before := e.state()
 				do := func(what, method, path, body string, ok bool, refused int) {
