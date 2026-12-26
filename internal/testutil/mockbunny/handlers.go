@@ -289,6 +289,7 @@ func (req *AddRecordRequest) applyTo(rec *Record) {
 		rec.LatencyZone = req.LatencyZone
 	}
 	set(&rec.SmartRoutingType, req.SmartRoutingType)
+	rec.setGeolocationInfo()
 	set(&rec.Disabled, req.Disabled)
 	set(&rec.EnviromentalVariables, req.EnviromentalVariables)
 	rec.Comment = req.Comment
@@ -351,6 +352,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	for i, record := range zone.Records {
 		if record.ID == recordID {
 			req.applyTo(&zone.Records[i])
+			zone.sortRecords() // the name can be a new one
 
 			// Update zone's DateModified
 			zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
