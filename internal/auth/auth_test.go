@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -184,5 +185,29 @@ func TestValidListsSorted(t *testing.T) {
 	types := ValidRecordTypesList()
 	if len(types) != len(ValidRecordTypes) || !slices.IsSorted(types) {
 		t.Errorf("ValidRecordTypesList() = %v, want all %d record types sorted", types, len(ValidRecordTypes))
+	}
+}
+
+// TestEmptyRecordTypeMatchesNothing: an empty record type, which older
+// versions stored, is not the name of a type that the proxy does not know.
+func TestEmptyRecordTypeMatchesNothing(t *testing.T) {
+	t.Parallel()
+	key := func(types ...string) *KeyInfo {
+		return &KeyInfo{Permissions: []*storage.Permission{{
+			ZoneID: 1, AllowedActions: []string{"add_record", "update_record"}, RecordTypes: types,
+		}}}
+	}
+	unknown := MapRecordTypeToString(99)
+	for _, req := range []*Request{
+		{Action: ActionAddRecord, ZoneID: 1, RecordType: unknown},
+		{Action: ActionUpdateRecord, ZoneID: 1, RecordType: unknown},
+		{Action: ActionUpdateRecord, ZoneID: 1, NoRecordType: true},
+	} {
+		if err := CheckPermission(key(""), req); !errors.Is(err, ErrForbidden) {
+			t.Errorf("CheckPermission(%+v) = %v, want ErrForbidden", *req, err)
+		}
+	}
+	if types, unrestricted := GetPermittedRecordTypes(key("", "TXT"), 1); unrestricted || !slices.Equal(types, []string{"TXT"}) {
+		t.Errorf("GetPermittedRecordTypes = %q, %v, want only TXT", types, unrestricted)
 	}
 }

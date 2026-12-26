@@ -208,11 +208,12 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 
 	// add_record and update_record: also check record type
 	if req.Action == ActionAddRecord || req.Action == ActionUpdateRecord {
-		typeAllowed := req.NoRecordType && len(zonePerm.RecordTypes) > 0
-		if slices.Contains(zonePerm.RecordTypes, req.RecordType) {
-			typeAllowed = true
-		}
-		if !typeAllowed {
+		types := usableRecordTypes(zonePerm)
+		if req.NoRecordType {
+			if len(types) == 0 {
+				return ErrForbidden
+			}
+		} else if !slices.Contains(types, req.RecordType) {
 			return ErrForbidden
 		}
 	}
@@ -261,7 +262,20 @@ func GetPermittedRecordTypes(keyInfo *KeyInfo, zoneID int64) (types []string, un
 		return nil, true
 	}
 	if perm := findZonePermission(keyInfo, zoneID); perm != nil {
-		return perm.RecordTypes, false
+		return usableRecordTypes(perm), false
 	}
 	return nil, false
+}
+
+// usableRecordTypes returns the record types of a permission without empty
+// ones, which versions up to 2026.11.1 accept. They must match nothing, but
+// "" is also what MapRecordTypeToString returns for a type it does not know.
+func usableRecordTypes(perm *storage.Permission) []string {
+	types := make([]string, 0, len(perm.RecordTypes))
+	for _, t := range perm.RecordTypes {
+		if t != "" {
+			types = append(types, t)
+		}
+	}
+	return types
 }
