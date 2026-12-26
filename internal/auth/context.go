@@ -16,6 +16,7 @@ const (
 	permissionsKey               // stores []*storage.Permission
 	masterKeyKey                 // stores bool (is master key auth)
 	adminKey                     // stores bool (is admin)
+	recheckKey                   // stores *recheck
 )
 
 // TokenFromContext retrieves the authenticated token from context.

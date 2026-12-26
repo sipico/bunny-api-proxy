@@ -162,8 +162,22 @@ func writeBunnyError(w http.ResponseWriter, r *http.Request, err error, result s
 	var rateLimit *bunny.RateLimitError
 	var unexpected *bunny.UnexpectedStatusError
 	var unreadable *bunny.UnreadableAnswerError
+	var refused *auth.RefusedError
 	switch {
 	case middleware.ClientGone(w, r, slog.Default(), err):
+	case errors.As(err, &refused):
+		auth.LogRefusal(r.Context(), slog.Default(), r, refused.Reason, refused.Log, refused.Attrs...)
+		writeError(w, refused.Status, refused.Message)
+	case errors.Is(err, auth.ErrRecheck):
+		logger.Error("could not check the token again before a change", "error", err)
+		if r.Method != http.MethodDelete { // only a delete is repeated, and may have been sent before
+			result = nothingChanged
+		}
+		if isUpstreamTimeout(err) {
+			writeError(w, http.StatusGatewayTimeout, "the request took too long. "+result)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal error. "+result)
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, bunny.ErrUnauthorized):

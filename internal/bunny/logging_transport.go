@@ -181,7 +181,11 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	for attempt := 1; ; attempt++ {
 		resp, err := t.Transport.RoundTrip(req)
 		if err != nil {
-			if attempt > 1 && !errors.Is(err, context.Canceled) {
+			// A request that was refused before it was sent is not a failure of
+			// bunny.net, see auth.RefusedError.
+			var refused interface{ NotSent() bool }
+			notSent := errors.As(err, &refused) && refused.NotSent()
+			if attempt > 1 && !notSent && !errors.Is(err, context.Canceled) {
 				logger.Error("HTTP request failed after retries",
 					"method", req.Method,
 					"url", urlForLog(req),

@@ -15,4 +15,8 @@ var (
 	// ErrAdminExists is returned when attempting to create the first admin
 	// token while there is one.
 	ErrAdminExists = errors.New("an admin token already exists")
+
+	// ErrActorGone is returned when the admin token that asks for a change no
+	// longer exists, see ByAdmin.
+	ErrActorGone = errors.New("the admin token that asked for this change no longer exists")
 )

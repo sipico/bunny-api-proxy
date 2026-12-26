@@ -3,9 +3,12 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
+	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 // Standard error codes for API responses.
@@ -77,9 +80,16 @@ func WriteErrorWithHint(w http.ResponseWriter, status int, code, message, hint s
 	}
 }
 
-// internalError logs a failure, with attrs, and answers 500 with message.
+// internalError logs a failure, with attrs, and answers 500 with message. If
+// the token of the request was deleted while it ran, that is not a failure: the
+// answer is the one for any unknown token.
 func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err error, logMsg, message string, attrs ...any) {
 	if middleware.ClientGone(w, r, h.logger, err) {
+		return
+	}
+	if errors.Is(err, storage.ErrActorGone) {
+		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonInvalid, "token deleted while its request was running")
+		WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Invalid token")
 		return
 	}
 	h.log(r.Context()).Error(logMsg, append([]any{"error", err}, attrs...)...)
@@ -90,10 +100,18 @@ func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err erro
 // end when the client disconnects: a change that is cancelled may have been
 // made or not, and the log could not say which. If the request has already
 // ended, changeContext answers it and returns false: nothing is changed.
+//
+// With the context, the storage makes the change only if the token of the
+// request still exists. The bunny.net key, which has no token, can only create
+// the first admin token, and CreateFirstAdminToken has its own check.
 func (h *Handler) changeContext(w http.ResponseWriter, r *http.Request) (ctx context.Context, ok bool) {
 	if err := r.Context().Err(); err != nil {
 		h.internalError(w, r, err, "no time left for the change", "The request took too long. Nothing was changed.")
 		return nil, false
 	}
-	return context.WithoutCancel(r.Context()), true
+	ctx = context.WithoutCancel(r.Context())
+	if token := auth.TokenFromContext(ctx); token != nil {
+		ctx = storage.ByAdmin(ctx, token.ID)
+	}
+	return ctx, true
 }

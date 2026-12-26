@@ -211,9 +211,11 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		Prefix:    "BUNNY",
 	}
 	// Wrap with RetryTransport: retries reads and deletes on 5xx; writes are
-	// never retried (they may have been applied)
+	// never retried (they may have been applied). The ChangeGuard checks the
+	// token once more just before a change is sent or repeated: it may have been
+	// deleted since the request started.
 	retryTransport := &bunny.RetryTransport{
-		Transport: loggingTransport,
+		Transport: &auth.ChangeGuard{Transport: loggingTransport},
 		Logger:    logger,
 	}
 	// Proxied requests bring their own deadline (see the main router). The

@@ -52,6 +52,18 @@ func (h *Handler) HandleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reading the body can take a while: the token may be deleted by now.
+	if token := auth.TokenFromContext(r.Context()); token != nil {
+		_, err := h.storage.GetTokenByID(r.Context(), token.ID)
+		if errors.Is(err, storage.ErrNotFound) {
+			err = storage.ErrActorGone
+		}
+		if err != nil {
+			h.internalError(w, r, err, "failed to look up the token", "Internal error")
+			return
+		}
+	}
+
 	// Logged at every level: nobody can turn the log off without a trace.
 	h.logLevel.Set(min(level, slog.LevelWarn))
 	h.log(r.Context()).Warn("log level changed", "new_level", req.Level)

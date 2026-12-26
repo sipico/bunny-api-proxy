@@ -99,6 +99,7 @@ Example permission model:
 - Token hashes cannot be reversed (SHA-256 is one-way)
 - Requests with a missing, invalid or expired token are logged with the remote address
 - Each API endpoint checks token before processing
+- Before a change is made, the token is checked again, because a request can run for up to 30 seconds. If the token was deleted or has expired in the meantime, or a scoped token no longer has the permission, the change is not sent. Only a delete that the proxy repeated after a 5xx may have been made, the first time. A read that is already running, and a change that was already sent to bunny.net, are completed
 
 ### 2.3 Proxy API (Scoped Keys)
 
@@ -300,6 +301,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 4. **Key Revocation**
    - Delete via Admin API immediately if leaked
    - Check what the token did: select the log lines with its `token_name`
+   - After a leaked admin token, look for tokens (`GET /admin/api/tokens`) and permissions (`GET /admin/api/tokens/{id}`) that you did not create. In the log they are `token created` and `permission added`
    - Regenerate in consuming application
 
 #### Admin Token Management
@@ -754,7 +756,7 @@ Use this checklist when deploying Bunny API Proxy to production:
 - [ ] Verify leaked key: Check logs for unauthorized access
 - [ ] Revoke leaked key immediately via Admin API
 - [ ] Check bunny.net audit logs for suspicious API calls
-- [ ] Rotate admin tokens if admin access was compromised
+- [ ] Rotate admin tokens if admin access was compromised, and delete tokens and permissions that you did not create
 - [ ] Review all scoped keys; rotate if in doubt
 - [ ] Post-incident review: How did key leak? How to prevent?
 
