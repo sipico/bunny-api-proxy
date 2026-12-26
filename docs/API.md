@@ -260,6 +260,40 @@ Older versions stored more than one permission for a zone. Those stay as they ar
 
 ---
 
+#### GET /admin/api/tokens/{id}
+
+Get one token with its permissions. The token itself is never returned.
+
+**Authentication:** AccessKey required
+**Path Parameters:** `id` - The token ID
+**Response:** 200 OK
+
+**Example Request:**
+```bash
+curl -X GET http://localhost:8080/admin/api/tokens/2 \
+  -H "AccessKey: <admin-token>"
+```
+
+**Example Response:**
+```json
+{
+  "id": 2,
+  "name": "acme-client",
+  "is_admin": false,
+  "created_at": "2025-01-21T14:15:00Z",
+  "permissions": [
+    {
+      "id": 1,
+      "zone_id": 123456,
+      "allowed_actions": ["list_records", "add_record", "delete_record"],
+      "record_types": ["TXT"]
+    }
+  ]
+}
+```
+
+---
+
 #### DELETE /admin/api/tokens/{id}
 
 Delete an admin or scoped token, with its permissions.

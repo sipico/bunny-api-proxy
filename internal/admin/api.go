@@ -189,12 +189,12 @@ func generateRandomKey(length int) (string, error) {
 
 // WhoamiResponse represents the current token's identity.
 type WhoamiResponse struct {
-	TokenID     int64                 `json:"token_id,omitempty"`
-	Name        string                `json:"name,omitempty"`
-	IsAdmin     bool                  `json:"is_admin"`
-	IsMasterKey bool                  `json:"is_master_key"`
-	Permissions []*storage.Permission `json:"permissions,omitempty"`
-	Warnings    []string              `json:"warnings,omitempty"`
+	TokenID     int64                `json:"token_id,omitempty"`
+	Name        string               `json:"name,omitempty"`
+	IsAdmin     bool                 `json:"is_admin"`
+	IsMasterKey bool                 `json:"is_master_key"`
+	Permissions []PermissionResponse `json:"permissions,omitempty"`
+	Warnings    []string             `json:"warnings,omitempty"`
 }
 
 // HandleWhoami returns the current token's identity and permissions.
@@ -221,7 +221,7 @@ func (h *Handler) HandleWhoami(w http.ResponseWriter, r *http.Request) {
 				h.internalError(w, r, err, "failed to get permissions", "Failed to get permissions")
 				return
 			}
-			resp.Permissions = perms
+			resp.Permissions = permissionResponses(perms)
 			resp.Warnings = permissionWarnings(perms)
 		}
 	}
@@ -469,13 +469,13 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 // UnifiedTokenDetailResponse includes token details and permissions.
 type UnifiedTokenDetailResponse struct {
-	ID          int64                 `json:"id"`
-	Name        string                `json:"name"`
-	IsAdmin     bool                  `json:"is_admin"`
-	CreatedAt   string                `json:"created_at"`
-	ExpiresAt   *string               `json:"expires_at,omitempty"`
-	Permissions []*storage.Permission `json:"permissions,omitempty"`
-	Warnings    []string              `json:"warnings,omitempty"`
+	ID          int64                `json:"id"`
+	Name        string               `json:"name"`
+	IsAdmin     bool                 `json:"is_admin"`
+	CreatedAt   string               `json:"created_at"`
+	ExpiresAt   *string              `json:"expires_at,omitempty"`
+	Permissions []PermissionResponse `json:"permissions,omitempty"`
+	Warnings    []string             `json:"warnings,omitempty"`
 }
 
 // HandleGetUnifiedToken returns token details.
@@ -515,7 +515,7 @@ func (h *Handler) HandleGetUnifiedToken(w http.ResponseWriter, r *http.Request) 
 			h.internalError(w, r, err, "failed to get permissions", "Failed to get permissions", "target_token_id", id)
 			return
 		}
-		resp.Permissions = perms
+		resp.Permissions = permissionResponses(perms)
 		resp.Warnings = permissionWarnings(perms)
 	}
 
@@ -567,14 +567,31 @@ type AddPermissionRequest struct {
 	RecordTypes    []string `json:"record_types"`
 }
 
-// PermissionResponse represents a permission in API responses.
+// PermissionResponse represents a permission in every API response that has one.
 type PermissionResponse struct {
 	ID             int64    `json:"id"`
 	ZoneID         int64    `json:"zone_id"`
 	AllowedActions []string `json:"allowed_actions"`
 	RecordTypes    []string `json:"record_types"`
-	// Warnings says why the permission will not work (see zoneWarnings).
+	// Warnings says why a new permission will not work (see zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+func newPermissionResponse(p *storage.Permission) PermissionResponse {
+	return PermissionResponse{
+		ID:             p.ID,
+		ZoneID:         p.ZoneID,
+		AllowedActions: p.AllowedActions,
+		RecordTypes:    p.RecordTypes,
+	}
+}
+
+func permissionResponses(perms []*storage.Permission) []PermissionResponse {
+	out := make([]PermissionResponse, len(perms))
+	for i, p := range perms {
+		out[i] = newPermissionResponse(p)
+	}
+	return out
 }
 
 // HandleAddTokenPermission adds a permission to a token.
@@ -674,13 +691,9 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	encErr := json.NewEncoder(w).Encode(PermissionResponse{
-		ID:             createdPerm.ID,
-		ZoneID:         createdPerm.ZoneID,
-		AllowedActions: createdPerm.AllowedActions,
-		RecordTypes:    createdPerm.RecordTypes,
-		Warnings:       warnings,
-	})
+	resp := newPermissionResponse(createdPerm)
+	resp.Warnings = warnings
+	encErr := json.NewEncoder(w).Encode(resp)
 	if encErr != nil {
 		_ = encErr
 	}
