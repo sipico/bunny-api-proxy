@@ -1012,14 +1012,21 @@ services:
 
 **Security note**: In production, restrict access to the metrics listener (port 9090) to authorized monitoring systems only. Do not expose it to the public internet.
 
-**Labels**: `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds` have the labels `method`, `path` and `status`. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
+| Metric | Type | Labels | What it counts |
+|--------|------|--------|----------------|
+| `bunny_proxy_requests_total` | Counter | `method`, `path`, `status` | Requests |
+| `bunny_proxy_request_duration_seconds` | Histogram | `method`, `path`, `status` | Duration of the requests |
+| `bunny_proxy_auth_failures_total` | Counter | `reason` | Requests refused because of their key or its permissions. The reasons are [the same as in the log](#alerts-on-the-log) |
+| `bunny_proxy_info` | Gauge | `version` | Always 1. `version` is the version of the proxy |
+
+**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
 
 ### Key Metrics to Monitor
 
-1. **Availability**: `/ready` endpoint status
-2. **Error rate**: Count of 4xx/5xx in `status` of the log lines `Request completed`
-3. **Authentication failures**: Log lines with a `reason` (see [Alerts on the log](#alerts-on-the-log))
-4. **Request latency**: `duration_ms` of `Request completed`
+1. **Availability**: `up` in Prometheus, and the `/ready` endpoint
+2. **Error rate**: `bunny_proxy_requests_total` with a `status` of `5..`, or `status` of the log lines `Request completed`
+3. **Authentication failures**: `bunny_proxy_auth_failures_total`. The log lines with a `reason` say who it was (see [Alerts on the log](#alerts-on-the-log))
+4. **Request latency**: `bunny_proxy_request_duration_seconds`, or `duration_ms` of `Request completed`. The 95th percentile: `histogram_quantile(0.95, sum by (le) (rate(bunny_proxy_request_duration_seconds_bucket[5m])))`
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
 7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
@@ -1051,6 +1058,8 @@ Then create dashboards in Kibana to visualize:
 
 ### Alerting Rules (Example)
 
+The metrics start at 0 with each start of the proxy, and a series for an error appears only with that error. So use these rules together with the [alerts on the log](#alerts-on-the-log), which also see the first failed request to bunny.net.
+
 ```yaml
 # Prometheus alerting rules
 groups:
@@ -1063,16 +1072,36 @@ groups:
           summary: "Bunny API Proxy is down"
 
       - alert: BunnyAPIProxyNotReady
-        expr: bunny_api_proxy_ready{} == 0
+        # Needs something that asks /ready, such as the readinessProbe in Kubernetes.
+        # The health check of the Docker image is not enough: it asks /health
+        expr: sum by (instance) (increase(bunny_proxy_requests_total{path="/ready",status="503"}[2m])) > 0
         for: 1m
         annotations:
           summary: "Bunny API Proxy is not ready (database issue)"
 
       - alert: HighErrorRate
-        expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.05
+        # More than 5% of the requests in 15 minutes. Without "for", so that it also
+        # fires when one short run of a certificate client fails. Health checks and
+        # what scanners cause (401, unknown paths) do not count.
+        # Prometheus cannot see the first errors of a kind (method, path and status)
+        # after a start of the proxy: also alert on level ERROR in the log
+        expr: |
+          sum by (instance) (increase(bunny_proxy_requests_total{status=~"5..",path!~"/health|/ready"}[15m]))
+            / sum by (instance) (increase(bunny_proxy_requests_total{status!="401",path!~"/health|/ready|/admin/?|unmatched"}[15m])) > 0.05
+        annotations:
+          summary: "High error rate: more than 5% of the requests failed"
+
+      - alert: BunnyAPIProxyTokenRefused
+        expr: sum by (instance, reason) (increase(bunny_proxy_auth_failures_total{reason=~"permission_denied|expired"}[5m])) > 0
+        annotations:
+          summary: "A token is expired or not allowed to do this ({{ $labels.reason }}); the log says which one"
+
+      - alert: BunnyAPIProxyManyWrongKeys
+        # More than one per second. Anyone who can reach the proxy can cause them
+        expr: sum by (instance) (rate(bunny_proxy_auth_failures_total{reason=~"missing|invalid"}[5m])) > 1
         for: 5m
         annotations:
-          summary: "High error rate detected"
+          summary: "Many requests without a valid key"
 ```
 
 ### Logging Best Practices
@@ -1126,7 +1155,7 @@ docker logs bunny-api-proxy | jq -c 'select(.request_id=="0b7e4c1a-5d0f-4f7e-9d0
 
 #### Alerts on the log
 
-Every request that is refused because of its key or its permissions has one line at level `WARN` with a `reason`:
+Every request that is refused because of its key or its permissions has one line at level `WARN` with a `reason`. The metric `bunny_proxy_auth_failures_total` counts them by the same `reason`:
 
 | `reason` | Meaning | Also in the line |
 |----------|---------|------------------|

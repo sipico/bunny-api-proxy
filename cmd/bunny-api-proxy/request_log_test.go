@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -38,7 +39,8 @@ func newLogEnv(t *testing.T) *logEnv {
 
 // send sends one request with its own request ID. It returns the status and
 // the lines that the request added to the log, by message. It checks what is
-// true for every line: valid JSON, with the request ID, without a secret.
+// true for every line: valid JSON, with the request ID, without a secret. And
+// the metrics count a refused request once, for the reason in the log.
 func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map[string]map[string]any) {
 	t.Helper()
 	e.sent++
@@ -50,11 +52,13 @@ func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map
 	if key := e.tokens[role]; key != "" {
 		req.Header.Set("AccessKey", key)
 	}
+	failures := metricSeries(t, authFailuresName, "reason")
 	w := httptest.NewRecorder()
 	e.handler.ServeHTTP(w, req)
 
 	added := e.logs()[before:]
 	entries := parseLog(t, added)
+	checkFailuresCounted(t, failures, entries)
 	lines := map[string]map[string]any{}
 	for _, entry := range entries {
 		if entry["request_id"] != id {
@@ -73,6 +77,23 @@ func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map
 		}
 	}
 	return w.Code, lines
+}
+
+// checkFailuresCounted compares the auth failures since before with the lines
+// that have a reason: one at most, because a request is refused once. A failure
+// of the database or a client that left has none.
+func checkFailuresCounted(t *testing.T, before map[string]float64, entries []map[string]any) {
+	t.Helper()
+	logged, refusals := map[string]float64{}, 0
+	for _, entry := range entries {
+		if reason, ok := entry["reason"].(string); ok {
+			logged[reason]++
+			refusals++
+		}
+	}
+	if counted := increased(before, metricSeries(t, authFailuresName, "reason")); !maps.Equal(counted, logged) || refusals > 1 {
+		t.Errorf("the metrics count %v, the log has %v", counted, logged)
+	}
 }
 
 // parseLog reads the lines of a log. Each one must be a JSON object that names
@@ -528,8 +549,12 @@ func TestRequestLog_ClientLeftEarly(t *testing.T) {
 			before := len(e.logs())
 			req := httptest.NewRequestWithContext(gone, http.MethodGet, path, nil)
 			req.Header.Set("AccessKey", e.tokens[role])
+			failures := metricSeries(t, authFailuresName, "reason")
 			w := httptest.NewRecorder()
 			e.handler.ServeHTTP(w, req)
+			if counted := increased(failures, metricSeries(t, authFailuresName, "reason")); len(counted) != 0 {
+				t.Errorf("%s as %s: auth failures %v, want none", path, role, counted)
+			}
 			if w.Code != 499 || w.Body.Len() != 0 {
 				t.Errorf("%s as %s: answer %d %s, want 499 without a body", path, role, w.Code, w.Body)
 			}
@@ -541,6 +566,26 @@ func TestRequestLog_ClientLeftEarly(t *testing.T) {
 				if entry["level"] != "INFO" {
 					t.Errorf("%s as %s: %v, want INFO", path, role, entry)
 				}
+			}
+		}
+	}
+}
+
+// TestRequestLog_DatabaseFails: that is not a wrong key, in the log or in the
+// metrics.
+func TestRequestLog_DatabaseFails(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newLogEnv(t)
+	_ = e.store.Close()
+	for _, path := range []string{"/dnszone", "/admin/api/tokens"} {
+		for _, role := range []string{roleInvalid, roleScoped, roleAdmin} {
+			failures := metricSeries(t, authFailuresName, "reason")
+			status, lines := e.send(t, role, http.MethodGet, path, "")
+			if status != http.StatusInternalServerError {
+				t.Errorf("%s as %s: status %d, want 500", path, role, status)
+			}
+			if counted := increased(failures, metricSeries(t, authFailuresName, "reason")); len(counted) != 0 {
+				t.Errorf("%s as %s: auth failures %v, want none: %v", path, role, counted, lines)
 			}
 		}
 	}
@@ -583,6 +628,7 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 			t.Run(tc.name+", "+change.method, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					logs := captureStdout(t)
+					failures := metricSeries(t, authFailuresName, "reason")
 					p := newTimeoutProxy(t, "warn", func(w http.ResponseWriter, r *http.Request) {
 						_, _ = io.Copy(io.Discard, r.Body) // or a disconnect is not noticed
 						if r.Method == http.MethodGet {
@@ -607,8 +653,10 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 					}
 					time.Sleep(time.Minute)
 
+					entries := parseLog(t, logs())
+					checkFailuresCounted(t, failures, entries)
 					lines := map[string]map[string]any{}
-					for _, entry := range parseLog(t, logs()) {
+					for _, entry := range entries {
 						lines[fmt.Sprint(entry["msg"])] = entry
 					}
 					if _, ok := lines["change not confirmed"]; ok != tc.want {
