@@ -320,6 +320,56 @@ curl -X DELETE http://localhost:8080/admin/api/tokens/1 \
 
 ---
 
+#### POST /admin/api/tokens/{id}/permissions
+
+Add a permission for another zone to a scoped token.
+
+**Authentication:** Admin token required
+**Path Parameters:** `id` - The token ID
+**Response:** 201 Created, or 409 `duplicate_permission` if the token already has a permission for this zone: see [One permission per zone](#post-adminapitokens), also for how to change a permission
+
+`record_names` is optional, see [Record names](#record-names).
+
+**Example Request:**
+```bash
+curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
+  -H "AccessKey: <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "zone_id": 789012,
+    "allowed_actions": ["list_records"],
+    "record_types": ["A", "AAAA"]
+  }'
+```
+
+**Example Response:**
+```json
+{
+  "id": 2,
+  "zone_id": 789012,
+  "allowed_actions": ["list_records"],
+  "record_types": ["A", "AAAA"]
+}
+```
+
+---
+
+#### DELETE /admin/api/tokens/{id}/permissions/{pid}
+
+Remove a permission from a token. The token then has no access to that zone.
+
+**Authentication:** Admin token required
+**Path Parameters:** `id` - The token ID, `pid` - The permission ID, from `GET /admin/api/tokens/{id}`
+**Response:** 204 No Content
+
+**Example Request:**
+```bash
+curl -X DELETE http://localhost:8080/admin/api/tokens/2/permissions/1 \
+  -H "AccessKey: <admin-token>"
+```
+
+---
+
 ### Log Level Management
 
 #### POST /admin/api/loglevel
@@ -361,11 +411,11 @@ The `warning` field (and a `WARN` server log line) appears only when the level i
 
 ## DNS Proxy API (Scoped Access)
 
-The DNS proxy API provides scoped, controlled access to bunny.net's DNS management APIs. All endpoints require a valid scoped API key via the `AccessKey` header.
+The DNS proxy API provides scoped, controlled access to bunny.net's DNS management APIs. All endpoints require a valid scoped API key or an admin token via the `AccessKey` header.
 
 ### Authentication
 
-Each request must include an `AccessKey` header with a valid scoped API key:
+Each request must include an `AccessKey` header with a valid scoped API key or an admin token:
 
 ```
 AccessKey: <scoped-api-key>
@@ -738,10 +788,11 @@ curl http://localhost:8080/admin/ready
 **Example Response (Ready):**
 ```json
 {
-  "status": "ok",
-  "database": "connected"
+  "status": "ok"
 }
 ```
+
+`/admin/ready` also has `"database": "connected"`.
 
 **Use Cases:**
 - Container orchestration (Kubernetes, Docker) liveness/readiness probes
@@ -754,7 +805,7 @@ curl http://localhost:8080/admin/ready
 
 ### Common Error Responses
 
-All endpoints that return JSON will include error information in the response body:
+**DNS Proxy API:** `error` is a text that says what is wrong.
 
 **400 Bad Request**
 ```json
@@ -763,10 +814,17 @@ All endpoints that return JSON will include error information in the response bo
 }
 ```
 
-**401 Unauthorized**
+**401 Unauthorized** (or `invalid API key`, or `token expired`)
 ```json
 {
-  "error": "unauthorized"
+  "error": "missing API key"
+}
+```
+
+**403 Forbidden** (the token's permissions do not allow this)
+```json
+{
+  "error": "permission denied"
 }
 ```
 
@@ -793,7 +851,32 @@ A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API (
 }
 ```
 
-**431 Request Header Fields Too Large**
+Two errors have a code in `error` and the text in `message`: `admin_required` (`403`, the endpoint requires an admin token) and [`admin_only_field`](#put-dnszonezoneidrecords) (`400`).
+
+**Admin REST API:** `error` is a code, `message` is the text, and `hint` is an optional suggestion:
+
+```json
+{
+  "error": "cannot_delete_last_admin",
+  "message": "Cannot delete the last admin token. Create another admin first.",
+  "hint": "Create a new admin token before deleting this one."
+}
+```
+
+| Code | Status | Meaning |
+|------|--------|---------|
+| `invalid_request` | 400 | Malformed request body or invalid parameters |
+| `admin_required` | 403 | The endpoint requires an admin token |
+| `not_found` | 404 | The token or permission does not exist |
+| `cannot_delete_last_admin` | 409 | Cannot delete the only admin token |
+| `duplicate_permission` | 409 | The token already has a permission for this zone |
+| `request_too_large` | 413 | The request body is larger than 1 MiB (1,048,576 bytes) |
+| `no_admin_token_exists` | 422 | During bootstrap, create an admin token first |
+| `internal_error` | 500 | Server error |
+
+A missing, invalid or expired key gets `401` with plain text, not JSON: `missing API key`, `Invalid token` or `Token expired`. If the database fails while the key is checked, the answer is `500` with the plain text `Internal error`.
+
+**Both APIs, 431 Request Header Fields Too Large**
 
 The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
 
@@ -841,61 +924,15 @@ The proxy retries reads and deletes itself when bunny.net answers with 5xx: up t
 
 ## Example: ACME Client Setup
 
-Example configuration for an ACME client using the Bunny API Proxy:
+The README's [Quick Start](../README.md#quick-start) shows the whole setup: the first admin token, the ID of the zone, and a token that may only add and delete the TXT records for ACME challenges.
 
-```bash
-# 1. Bootstrap: Create first admin token using bunny.net master key
-curl -X POST http://localhost:8080/admin/api/tokens \
-  -H "AccessKey: your-bunny-net-api-key" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "initial-admin", "is_admin": true}'
-
-# Response:
-# {
-#   "id": 1,
-#   "name": "initial-admin",
-#   "token": "admin-token-value",
-#   "is_admin": true
-# }
-
-# 2. Create a scoped token restricted to TXT records for ACME challenges
-curl -X POST http://localhost:8080/admin/api/tokens \
-  -H "AccessKey: admin-token-value" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "acme-dns-client",
-    "is_admin": false,
-    "zones": [123456],
-    "actions": ["list_zones", "list_records", "add_record", "delete_record"],
-    "record_types": ["TXT"],
-    "record_names": ["_acme-challenge", "_acme-challenge.*"]
-  }'
-
-# Response:
-# {
-#   "id": 2,
-#   "name": "acme-dns-client",
-#   "token": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6",
-#   "is_admin": false
-# }
-
-# 3. Configure the ACME client with this token
-```
-
-For certbot, use [`examples/certbot/bunny-proxy-hook.sh`](../examples/certbot/bunny-proxy-hook.sh): it adds the `_acme-challenge` TXT record for the domain (also subdomains and wildcards), waits for propagation, and removes exactly that record afterwards. The README's Quick Start shows the whole setup; both are run as written by the tests in `cmd/bunny-api-proxy/getting_started_test.go`.
+For certbot, use [`examples/certbot/bunny-proxy-hook.sh`](../examples/certbot/bunny-proxy-hook.sh): it adds the `_acme-challenge` TXT record for the domain (also subdomains and wildcards), waits for propagation, and removes exactly that record afterwards. The Quick Start and the hook are run as written by the tests in `cmd/bunny-api-proxy/getting_started_test.go`.
 
 ---
 
 ## Environment Variables
 
-| Variable | Description | Default |
-|---|---|---|
-| `BUNNY_API_KEY` | bunny.net API key (required): a [scoped key with DNS permissions](SECURITY.md#bunnynet-master-api-key-management) or the account key. Used to call bunny.net and, once, to create the first admin token; never stored | (none) |
-| `LISTEN_ADDR` | Address and port to listen on | :8080 |
-| `DATABASE_PATH` | SQLite database file path | /data/proxy.db |
-| `LOG_LEVEL` | Default log level | info |
-| `BUNNY_API_URL` | bunny.net API URL (for testing/mocking) | https://api.bunny.net |
-| `METRICS_LISTEN_ADDR` | Address of the Prometheus metrics endpoint (`/metrics`); `:9090` to scrape it from outside a container | localhost:9090 |
+See [Configuration](../README.md#configuration) in the README.
 
 ---
 
