@@ -323,6 +323,8 @@ Delete an admin or scoped token, with its permissions.
 **Path Parameters:** `id` - The token ID
 **Response:** 204 No Content, or 409 `cannot_delete_last_admin` for the only admin token: create another one first
 
+This also stops requests of the token that are still running: a change that has not been made yet gets `401`. A change that was already sent to bunny.net, and a read that is already running, are completed. The same is true if a token expires, or loses its permission for the zone (`403`).
+
 **Example Request:**
 ```bash
 curl -X DELETE http://localhost:8080/admin/api/tokens/1 \

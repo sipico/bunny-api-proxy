@@ -56,6 +56,12 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 			}, nil
 		},
 		DeleteTokenFunc: func(context.Context, int64) error { return storage.ErrNotFound },
+		GetTokenByIDFunc: func(_ context.Context, id int64) (*storage.Token, error) {
+			if id != 1 { // only the admin token, which the log level needs
+				return nil, storage.ErrNotFound
+			}
+			return &storage.Token{ID: 1, Name: "admin-token", IsAdmin: true}, nil
+		},
 	}
 
 	// Create handler and router
@@ -88,7 +94,7 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 			path:           "/api/tokens/1",
 			adminToken:     adminTokenSecret,
 			scopedToken:    scopedTokenSecret,
-			wantAdminCode:  http.StatusNotFound, // Mock doesn't implement GetTokenByID
+			wantAdminCode:  http.StatusOK
 			wantScopedCode: http.StatusForbidden,
 		},
 		{
@@ -117,7 +123,7 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 			body:           `{"zone_id":999,"allowed_actions":["list_records"],"record_types":["A"]}`,
 			adminToken:     adminTokenSecret,
 			scopedToken:    scopedTokenSecret,
-			wantAdminCode:  http.StatusNotFound,  // Mock doesn't implement GetTokenByID
+			wantAdminCode:  http.StatusNotFound,  // Mock has no token 2 to look up
 			wantScopedCode: http.StatusForbidden, // Critical: scoped token should NOT be able to add permissions
 		},
 		{

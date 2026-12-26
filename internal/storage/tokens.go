@@ -12,6 +12,39 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+type actorKey struct{}
+
+// ByAdmin returns a context for changes that the admin token with this ID asks
+// for. They are then only made if that token still exists; otherwise they
+// return ErrActorGone. A request can take a while, and its token can be deleted
+// in the meantime (issue #563).
+func ByAdmin(ctx context.Context, tokenID int64) context.Context {
+	return context.WithValue(ctx, actorKey{}, tokenID)
+}
+
+// beginChange starts the transaction of a change, and checks in it the token of
+// ByAdmin, if there is one. So the token cannot be deleted between the check
+// and the change.
+func (s *SQLiteStorage) beginChange(ctx context.Context) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	actor, ok := ctx.Value(actorKey{}).(int64)
+	if !ok {
+		return tx, nil
+	}
+	var exists bool
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM tokens WHERE id = ? AND is_admin = TRUE)", actor).Scan(&exists)
+	if err == nil && !exists {
+		err = ErrActorGone
+	}
+	if err != nil {
+		return nil, errors.Join(err, tx.Rollback())
+	}
+	return tx, nil
+}
+
 // CreateToken creates a new token (admin or scoped) that never expires and has
 // no permissions. keyHash is the SHA-256 hash of the token.
 // Returns ErrDuplicate if a token with this hash already exists.
@@ -30,7 +63,7 @@ func (s *SQLiteStorage) CreateTokenWithPermissions(ctx context.Context, name str
 		token.ExpiresAt = new(expiresAt.UTC())
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginChange(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
@@ -181,7 +214,7 @@ func (s *SQLiteStorage) ListTokens(ctx context.Context) ([]*Token, error) {
 // ON DELETE CASCADE: SQLite ignores that when a connection has foreign keys
 // switched off.
 func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginChange(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to delete token: %w", err)
 	}
@@ -242,16 +275,24 @@ func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 // Returns the new permission, or ErrDuplicate if the token already has a
 // permission for the zone, or ErrNotFound if the token doesn't exist.
 func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64, perm *Permission) (*Permission, error) {
-	return insertPermission(ctx, s.db, tokenID, perm)
+	tx, err := s.beginChange(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to insert permission: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no effect after a commit
+
+	created, err := insertPermission(ctx, tx, tokenID, perm)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to insert permission: %w", err)
+	}
+	return created, nil
 }
 
-// execer is a *sql.DB or a *sql.Tx.
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-// insertPermission is AddPermissionForToken, also inside a transaction.
-func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permission) (*Permission, error) {
+// insertPermission is AddPermissionForToken inside a transaction.
+func insertPermission(ctx context.Context, tx *sql.Tx, tokenID int64, perm *Permission) (*Permission, error) {
 	// Validate input
 	if perm.ZoneID <= 0 {
 		return nil, fmt.Errorf("invalid zone ID: must be greater than 0")
@@ -289,7 +330,7 @@ func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permi
 	// One statement, so that two requests at the same time cannot both find
 	// that there is no permission yet. A unique index would be refused by
 	// databases of older versions, which can have several.
-	result, err := db.ExecContext(ctx,
+	result, err := tx.ExecContext(ctx,
 		`INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types, record_names)
 		SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE token_id = ? AND zone_id = ?)`,
 		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON), recordNames, tokenID, perm.ZoneID)
@@ -322,7 +363,13 @@ func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permi
 // This prevents IDOR (Insecure Direct Object Reference) attacks.
 // Returns ErrNotFound if the permission doesn't exist or doesn't belong to the token.
 func (s *SQLiteStorage) RemovePermissionForToken(ctx context.Context, tokenID, permID int64) error {
-	result, err := s.db.ExecContext(ctx,
+	tx, err := s.beginChange(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to delete permission: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no effect after a commit
+
+	result, err := tx.ExecContext(ctx,
 		"DELETE FROM permissions WHERE id = ? AND token_id = ?",
 		permID, tokenID)
 	if err != nil {
@@ -338,6 +385,9 @@ func (s *SQLiteStorage) RemovePermissionForToken(ctx context.Context, tokenID, p
 		return ErrNotFound
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to delete permission: %w", err)
+	}
 	return nil
 }
 

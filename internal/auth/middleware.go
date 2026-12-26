@@ -111,6 +111,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 			}
 			ctx = WithPermissions(ctx, perms)
 		}
+		ctx = context.WithValue(ctx, recheckKey, &recheck{tokens: m.tokens, token: token})
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -185,7 +186,7 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			return
 		}
 
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(withUsedPermission(ctx, keyInfo, req.ZoneID)))
 	})
 }
 

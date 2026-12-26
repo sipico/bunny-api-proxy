@@ -52,6 +52,9 @@ New messages: `bunny.net key used for something other than the first setup`, `au
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 
+### Security
+- **Deleting a token now also stops its requests that are still running.** The proxy checked a token only at the start of a request. Someone with a stolen admin token could keep a request open, and still create a new admin token with it up to 15 seconds after the stolen one was deleted. A scoped token could finish a change in the DNS that had already started, within 30 seconds. Now the token is checked again when the change is made, also whether it has expired and still has its permission. All earlier releases have this problem. **If you ever deleted an admin token because it was leaked, look in `GET /admin/api/tokens` for tokens that you do not know.** ([#563](https://github.com/sipico/bunny-api-proxy/issues/563))
+
 ### Metrics
 - **Change your dashboards and alerts: the label `status` is now the status code**, `502` instead of `Bad Gateway`. A query with the old text finds nothing and gives no error, so an alert stays silent. This is about `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds`:
 

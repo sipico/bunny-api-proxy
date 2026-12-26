@@ -216,10 +216,12 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		Transport: loggingTransport,
 		Logger:    logger,
 	}
+	// The ChangeGuard checks the token once more just before a change is sent:
+	// it may have been deleted since the request started.
 	// Proxied requests bring their own deadline (see the main router). The
 	// client's timeout is for calls without a request: the key check at startup.
 	httpClient := &http.Client{
-		Transport: retryTransport,
+		Transport: &auth.ChangeGuard{Transport: retryTransport},
 		Timeout:   requestDeadline,
 	}
 	bunnyOpts = append(bunnyOpts, bunny.WithHTTPClient(httpClient))
