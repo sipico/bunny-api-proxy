@@ -206,7 +206,8 @@ func (s *SQLiteStorage) CountAdminTokens(ctx context.Context) (int, error) {
 
 // AddPermissionForToken creates a new permission for a token.
 // The perm.AllowedActions and perm.RecordTypes are JSON-encoded for storage.
-// Returns the new permission and any error.
+// Returns the new permission, or ErrDuplicate if the token already has a
+// permission for the zone.
 func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64, perm *Permission) (*Permission, error) {
 	// Validate input
 	if perm.ZoneID <= 0 {
@@ -230,12 +231,22 @@ func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64
 		return nil, fmt.Errorf("failed to marshal record types: %w", err)
 	}
 
-	// Insert into database
+	// One statement, so that two requests at the same time cannot both find
+	// that there is no permission yet. A unique index would be refused by
+	// databases of older versions, which can have several.
 	result, err := s.db.ExecContext(ctx,
-		"INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types) VALUES (?, ?, ?, ?)",
-		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON))
+		`INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types)
+		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE token_id = ? AND zone_id = ?)`,
+		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON), tokenID, perm.ZoneID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert permission: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil { // coverage-ignore: the SQLite driver never fails here
+		return nil, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if inserted == 0 {
+		return nil, ErrDuplicate
 	}
 
 	// Return the inserted ID
@@ -247,26 +258,6 @@ func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64
 	perm.ID = id
 	perm.TokenID = tokenID
 	return perm, nil
-}
-
-// RemovePermission deletes a permission by ID.
-// Returns ErrNotFound if the permission doesn't exist.
-func (s *SQLiteStorage) RemovePermission(ctx context.Context, permID int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM permissions WHERE id = ?", permID)
-	if err != nil {
-		return fmt.Errorf("failed to delete permission: %w", err)
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to get rows affected: %w", err)
-	}
-
-	if rowsAffected == 0 {
-		return ErrNotFound
-	}
-
-	return nil
 }
 
 // RemovePermissionForToken deletes a permission by ID, but only if it belongs to the specified token.
@@ -292,7 +283,8 @@ func (s *SQLiteStorage) RemovePermissionForToken(ctx context.Context, tokenID, p
 	return nil
 }
 
-// GetPermissionsForToken retrieves all permissions for a token.
+// GetPermissionsForToken retrieves all permissions for a token, by ID: if an
+// older version stored several for one zone, the first in this list counts.
 // Returns empty slice if no permissions exist (not an error).
 // The AllowedActions and RecordTypes are JSON-decoded.
 func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*Permission, error) {

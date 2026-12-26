@@ -161,7 +161,7 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		s.state.nextRecordID++
 		// Set defaults for new fields added to match real API behavior
 		if records[i].EnviromentalVariables == nil {
-			records[i].EnviromentalVariables = []interface{}{}
+			records[i].EnviromentalVariables = []RecordVariable{}
 		}
 		// AutoSslIssuance always defaults to true in real API
 		records[i].AutoSslIssuance = true
@@ -308,21 +308,20 @@ func (s *Server) newRecord(req addRecordRequestInput) Record {
 		Port:                  req.Port,
 		Flags:                 req.Flags,
 		Tag:                   req.Tag,
-		Disabled:              req.Disabled,
-		Comment:               req.Comment,
 		LinkName:              "",
 		IPGeoLocationInfo:     nil,
 		GeolocationInfo:       nil,
 		MonitorStatus:         0, // 0 = Unknown
 		MonitorType:           0, // 0 = None
-		EnviromentalVariables: []interface{}{},
+		EnviromentalVariables: []RecordVariable{},
 		SmartRoutingType:      0, // 0 = None
 		AutoSslIssuance:       true,
 		AccelerationStatus:    0,
 	}
 }
 
-// addRecordRequestInput contains the fields common to both admin and DNS API record creation requests.
+// addRecordRequestInput has the fields of a new record that an import and the
+// admin API can set.
 type addRecordRequestInput struct {
 	Type     int
 	Name     string
@@ -333,6 +332,4 @@ type addRecordRequestInput struct {
 	Port     int32
 	Flags    int
 	Tag      string
-	Disabled bool
-	Comment  string
 }

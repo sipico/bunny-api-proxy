@@ -116,13 +116,19 @@ The proxy validates each request against the key's permissions:
 
 ```
 For each request:
-  1. Parse action (list_zones, get_zone, list_records, add_record, delete_record)
+  1. Parse action (list_zones, get_zone, list_records, add_record, update_record, delete_record)
   2. Extract zone_id (if applicable)
   3. Check if key has permission for this zone
   4. Check if action is in allowed_actions for that zone
-  5. For add_record: check if record type is in allowed_record_types
-  6. Deny if any check fails
+  5. For add_record and update_record: check if record type is in allowed_record_types
+  6. For add_record and update_record: check that the body has no admin-only field
+     (such as PullZoneId or ScriptId, see API.md)
+  7. For update_record and delete_record: check the type of the existing record too
+     (if it is not allowed: the same 404 as for a record that does not exist)
+  8. Deny if any check fails
 ```
+
+Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
 
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))
@@ -323,20 +329,26 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 
 1. **Which key to use**
 
-   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Give the key these permissions:
+   Use a [scoped bunny.net API key](https://bunny.net/docs/account/scoped-api-keys) with only DNS permissions instead of your account key. Someone who gets hold of the proxy can then change your DNS, but not the rest of your account. Which permissions it needs:
 
-   | Use | Permissions |
-   |---|---|
-   | Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
-   | All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+   | bunny.net key | Admin tokens can | Scoped tokens can |
+   |---|---|---|
+   | `DnsZone.Update` | Do everything except create zones, delete zones and read statistics | Do everything they were granted |
+   | `DnsZone.Read` only | Only read, without statistics | Only read |
+   | plus `DnsZone.Create`, `DnsZone.Delete` or `DnsZone.Statistics` | Also create zones, delete zones or read statistics | No difference |
+   | Limited to selected zones | Use those zones by ID, and scan their domains. Not list or create zones, or check the availability of a domain | Do everything they were granted in those zones, also list them |
+
+   So use `DnsZone.Update` for ACME and other record changes, and `DnsZone.Read` for read-only use. bunny.net accepts `DnsZone.Update` wherever it accepts `DnsZone.Read`: having both does nothing extra, but is harmless.
 
    These permissions are checked against the real bunny.net API: the end-to-end tests run with a DNS-only key, and a weekly check tries every combination.
 
    - Add no other products, and do not choose "Grant all permissions and resources".
-   - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list zones, so for admin tokens `GET /dnszone` gives `502` (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log.
+   - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list or create zones or check the availability of a domain, so admin tokens get `502` for that (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log. **A zone that you make later is not covered** by such a key: create a new key that includes it.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
    - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
-   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used, with bunny.net's reason in the log.
+   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key` and `error_message`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
+   - When you create a token or add a permission, the answer has a warning for a zone that the key cannot reach or that does not exist.
+   - A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used. The log line `bunny.net refused the proxy's API key` has the zone and the permissions of which the key needs one (`needs_any_of`). An admin token gets the same information in the answer. A scoped token does not: it only learns that the proxy's key is the problem.
 
 2. **Storage**
    - Store in password manager or secrets management system
@@ -356,7 +368,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    What to expect:
    - Admin tokens and scoped tokens keep working, with the same permissions.
    - The proxy does not accept the old or the new bunny.net key from clients: bootstrap stays locked while an admin token exists. If there is no admin token yet, only the new key can create the first one.
-   - If the new key has fewer permissions, requests that need the missing ones get `502 Bad Gateway`; the others work.
+   - If the new key has fewer permissions or zones, requests that need the missing ones get `502 Bad Gateway`; the others work. The proxy does not change or limit your tokens because of its key.
    - **A key of a different bunny.net account:** scoped tokens refer to zone IDs, and that account does not have those zones. Create new scoped tokens.
 
 #### Monitoring & Logging
@@ -774,9 +786,7 @@ Use this checklist when deploying Bunny API Proxy to production:
 
 ### Cryptography
 
-- **AES-256**: FIPS 197 standard
-- **GCM mode**: NIST SP 800-38D
-- **SHA-256**: FIPS 180-4
+- **SHA-256**: FIPS 180-4 (tokens are stored only as SHA-256 hashes)
 
 ### Go Security
 

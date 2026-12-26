@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,12 @@ import (
 const (
 	// DefaultBaseURL is the default base URL for the bunny.net API.
 	DefaultBaseURL = "https://api.bunny.net"
+
+	// MaxResponseSize is the largest answer the Client reads, in bytes and
+	// after decompression. bunny.net sends about 470 bytes for a DNS record,
+	// so this is enough for about 70,000 records in one answer: a full page of
+	// 1000 zones with 70 records each. An exported record is much smaller.
+	MaxResponseSize = 32 << 20
 )
 
 // Client is an HTTP client for the bunny.net DNS API.
@@ -34,7 +41,8 @@ func WithBaseURL(url string) Option {
 	}
 }
 
-// WithHTTPClient sets a custom HTTP client.
+// WithHTTPClient sets a custom HTTP client. The Client uses a copy of it that
+// does not follow redirects.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		c.httpClient = client
@@ -52,20 +60,66 @@ func NewClient(apiKey string, opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.httpClient = NoRedirects(c.httpClient)
 
 	return c
 }
 
-// readBody reads the whole answer to req. An answer that breaks off gives a
-// *url.Error, the type http.Client uses for every other failure of the
-// connection. The errors below it depend on the HTTP version: HTTP/2 has its
-// own, unexported types.
+// NoRedirects returns a copy of client that returns a redirect as it is
+// instead of following it. Use it for every request with a bunny.net key:
+// http.Client removes Authorization when it follows a redirect to another
+// host, but not the AccessKey header. bunny.net's API does not redirect.
+func NoRedirects(client *http.Client) *http.Client {
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
+// readBody reads the whole answer to req.
+//   - A status that is not an answer of the API (see isUnusable) gives an
+//     *UnusableStatusError, without reading the body.
+//   - A 429 gives a *RateLimitError, without reading the body.
+//   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
+//     the answer.
+//   - An answer that breaks off gives a *url.Error, the type http.Client uses
+//     for every other failure of the connection. The errors below it depend on
+//     the HTTP version: HTTP/2 has its own, unexported types.
 func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
-	body, err := io.ReadAll(resp.Body)
+	if isUnusable(resp.StatusCode) {
+		return nil, &UnusableStatusError{StatusCode: resp.StatusCode}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &RateLimitError{RetryAfter: checkedRetryAfter(resp.Header.Get("Retry-After"))}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
 		return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: err}
 	}
+	if len(body) > MaxResponseSize {
+		return nil, &TooLargeError{StatusCode: resp.StatusCode}
+	}
 	return body, nil
+}
+
+// decodeAnswer reads the JSON body of an answer into the value v points to. It
+// returns an *UnreadableAnswerError if it cannot.
+func decodeAnswer(statusCode int, body []byte, v any) error {
+	err := json.Unmarshal(body, v)
+	if err == nil && string(bytes.TrimSpace(body)) == "null" { // leaves v as it is
+		err = errors.New("the answer is null")
+	}
+	if err != nil {
+		return &UnreadableAnswerError{StatusCode: statusCode, Err: err}
+	}
+	return nil
+}
+
+// isUnusable returns true for a status with which bunny.net's API never
+// answers: every 3xx, and 1xx. The only 1xx that http.Client returns is 101
+// (Switching Protocols). Its body is the open connection, which no deadline
+// ends.
+func isUnusable(statusCode int) bool {
+	return statusCode < 200 || (statusCode >= 300 && statusCode < 400)
 }
 
 // ListZones retrieves all DNS zones, optionally filtered.
@@ -128,8 +182,8 @@ func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZo
 
 	// Decode successful response
 	var result ListZonesResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+		return nil, err
 	}
 
 	return &result, nil
@@ -184,8 +238,8 @@ func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecord
 		return nil, parseError(resp.StatusCode, body)
 	}
 	var result ListRecordsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+		return nil, err
 	}
 	return &result, nil
 }
@@ -218,8 +272,8 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusOK {
 		var zone Zone
-		if err := json.Unmarshal(body, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -230,21 +284,6 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 
 	// Use generic error parser for all other cases (including 401)
 	return nil, parseError(resp.StatusCode, body)
-}
-
-// AddRecordRequest represents the request body for creating a new DNS record.
-type AddRecordRequest struct {
-	Type     int    `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
-	Name     string `json:"Name"`
-	Value    string `json:"Value"`
-	TTL      int32  `json:"Ttl"`
-	Priority int32  `json:"Priority"`
-	Weight   int32  `json:"Weight"`
-	Port     int32  `json:"Port"`
-	Flags    int    `json:"Flags"`
-	Tag      string `json:"Tag"`
-	Disabled bool   `json:"Disabled"`
-	Comment  string `json:"Comment"`
 }
 
 // AddRecord adds a new DNS record to a zone.
@@ -281,8 +320,8 @@ func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequ
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusCreated {
 		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &record); err != nil {
+			return nil, err
 		}
 		return &record, nil
 	}
@@ -295,7 +334,9 @@ func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequ
 	return nil, parseError(resp.StatusCode, respBody)
 }
 
-// UpdateRecord updates an existing DNS record in a zone.
+// UpdateRecord updates an existing DNS record in a zone. The spec has the
+// record's ID in the body too; only the one in the path is sent, and the real
+// API accepts that.
 func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *AddRecordRequest) (*Record, error) {
 	url := fmt.Sprintf("%s/dnszone/%d/records/%d", c.baseURL, zoneID, recordID)
 
@@ -329,8 +370,8 @@ func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusOK {
 		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &record); err != nil {
+			return nil, err
 		}
 		return &record, nil
 	}
@@ -425,8 +466,8 @@ func (c *Client) CreateZone(ctx context.Context, domain string) (*Zone, error) {
 	// Handle specific status codes
 	if resp.StatusCode == http.StatusCreated {
 		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -507,8 +548,8 @@ func (c *Client) UpdateZone(ctx context.Context, id int64, req *UpdateZoneReques
 
 	if resp.StatusCode == http.StatusOK {
 		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to parse zone: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &zone); err != nil {
+			return nil, err
 		}
 		return &zone, nil
 	}
@@ -553,8 +594,8 @@ func (c *Client) CheckZoneAvailability(ctx context.Context, name string) (*Check
 
 	if resp.StatusCode == http.StatusOK {
 		var result CheckAvailabilityResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -592,8 +633,8 @@ func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader
 
 	if resp.StatusCode == http.StatusOK {
 		var result ImportRecordsResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, respBody, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -666,8 +707,8 @@ func (c *Client) EnableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespons
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -705,8 +746,8 @@ func (c *Client) DisableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespon
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -801,8 +842,8 @@ func (c *Client) GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, 
 
 	if resp.StatusCode == http.StatusOK {
 		var result ZoneStatisticsResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -840,26 +881,26 @@ func parseError(statusCode int, body []byte) error {
 	default:
 		// Try to parse as structured error
 		var apiErr APIError
-		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Message != "" {
+		if err := json.Unmarshal(body, &apiErr); err != nil {
+			apiErr = APIError{}
+		}
+		if apiErr.Message != "" {
 			apiErr.StatusCode = statusCode
 			return &apiErr
 		}
-		// Fall back to generic error (any other 5xx is a server error)
+		// Fall back to an error with only the status and the key, if any
 		if statusCode >= 500 {
 			return &ServerError{StatusCode: statusCode}
 		}
-		return fmt.Errorf("bunny: request failed (status %d)", statusCode)
+		return &UnexpectedStatusError{StatusCode: statusCode, ErrorKey: apiErr.ErrorKey}
 	}
 }
 
-// TriggerDNSScan triggers a background DNS record scan for a domain.
-func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanTriggerResponse, error) {
+// TriggerDNSScan starts a DNS record scan of a zone or a domain.
+func (c *Client) TriggerDNSScan(ctx context.Context, req *DNSScanRequest) (*DNSScanTriggerResponse, error) {
 	url := fmt.Sprintf("%s/dnszone/records/scan", c.baseURL)
 
-	reqBody := struct {
-		Domain string `json:"Domain"`
-	}{Domain: domain}
-	bodyBytes, err := json.Marshal(reqBody)
+	bodyBytes, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
@@ -887,8 +928,8 @@ func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanTri
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSScanTriggerResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}
@@ -926,8 +967,8 @@ func (c *Client) GetDNSScanResult(ctx context.Context, zoneID int64) (*DNSScanRe
 
 	if resp.StatusCode == http.StatusOK {
 		var result DNSScanResult
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+		if err := decodeAnswer(resp.StatusCode, body, &result); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	}

@@ -163,7 +163,16 @@ var (
 type Request struct {
 	Action     Action
 	ZoneID     int64  // 0 for list_zones
-	RecordType string // Only for add_record
+	RecordType string // Only for add_record and update_record
+
+	// NoRecordType means that an update_record names no record type. A type
+	// cannot change, so the type of the existing record decides. The handler
+	// checks that one for every update, see authorizeExistingRecord.
+	NoRecordType bool
+
+	// AdminOnlyFields are the fields in the body of an add_record or
+	// update_record that a scoped token may not set.
+	AdminOnlyFields []string
 }
 
 // KeyInfo contains validated key information.
@@ -180,15 +189,7 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 		return nil
 	}
 
-	// Find permission for this zone
-	var zonePerm *storage.Permission
-	for _, p := range keyInfo.Permissions {
-		if p.ZoneID == req.ZoneID {
-			zonePerm = p
-			break
-		}
-	}
-
+	zonePerm := findZonePermission(keyInfo, req.ZoneID)
 	if zonePerm == nil {
 		return ErrForbidden
 	}
@@ -213,7 +214,7 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 
 	// add_record and update_record: also check record type
 	if req.Action == ActionAddRecord || req.Action == ActionUpdateRecord {
-		typeAllowed := false
+		typeAllowed := req.NoRecordType && len(zonePerm.RecordTypes) > 0
 		for _, t := range zonePerm.RecordTypes {
 			if t == req.RecordType {
 				typeAllowed = true
@@ -228,108 +229,48 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 	return nil
 }
 
-// GetPermittedZoneIDs returns the zone IDs that the key has permission for.
-// If any permission has ZoneID = 0 (all zones), returns nil (meaning "all zones").
+// GetPermittedZoneIDs returns the zone IDs that the key has a permission for.
+// It has no list for an admin (keyInfo nil, see GetKeyInfo), who may use every
+// zone: callers check that first.
 func GetPermittedZoneIDs(keyInfo *KeyInfo) []int64 {
 	if keyInfo == nil {
 		return nil
 	}
-
-	// Check if key has "all zones" permission (ZoneID = 0)
-	for _, perm := range keyInfo.Permissions {
-		if perm.ZoneID == 0 {
-			return nil // nil means "all zones"
-		}
-	}
-
-	// Collect all specific zone IDs
 	zoneIDs := make([]int64, 0, len(keyInfo.Permissions))
 	for _, perm := range keyInfo.Permissions {
-		zoneIDs = append(zoneIDs, perm.ZoneID)
+		if perm.ZoneID > 0 { // see findZonePermission
+			zoneIDs = append(zoneIDs, perm.ZoneID)
+		}
 	}
 	return zoneIDs
 }
 
-// HasAllZonesPermission returns true if the key has permission for all zones (ZoneID = 0).
-func HasAllZonesPermission(keyInfo *KeyInfo) bool {
-	if keyInfo == nil {
-		return false
-	}
-
-	for _, perm := range keyInfo.Permissions {
-		if perm.ZoneID == 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// findZonePermission finds the permission entry for a zone.
-// First tries exact zone match, then falls back to wildcard (ZoneID=0).
-// Returns nil if no matching permission is found.
+// findZonePermission returns the permission for a zone, or nil if there is
+// none. A permission counts only for the zone it names. Zone 0 is not a zone:
+// a permission for it, which only another program can have written into the
+// database, allows nothing.
 func findZonePermission(keyInfo *KeyInfo, zoneID int64) *storage.Permission {
-	if keyInfo == nil {
+	if zoneID <= 0 {
 		return nil
 	}
-	// Try exact zone match first
 	for _, perm := range keyInfo.Permissions {
 		if perm.ZoneID == zoneID {
 			return perm
 		}
 	}
-	// Fall back to wildcard (ZoneID=0) if not an exact match
-	if zoneID != 0 {
-		for _, perm := range keyInfo.Permissions {
-			if perm.ZoneID == 0 {
-				return perm
-			}
-		}
-	}
 	return nil
 }
 
-// IsRecordTypePermitted checks if a record type is permitted for a zone.
-// Returns true if the type is allowed, or if no RecordTypes restriction exists.
-func IsRecordTypePermitted(keyInfo *KeyInfo, zoneID int64, recordType string) bool {
+// GetPermittedRecordTypes returns the record types that the key may use in a
+// zone. unrestricted is true only for an admin (keyInfo nil, see GetKeyInfo),
+// who may use all of them. For every other key exactly the returned types are
+// allowed: none, if it has no permission for the zone or one without types.
+func GetPermittedRecordTypes(keyInfo *KeyInfo, zoneID int64) (types []string, unrestricted bool) {
 	if keyInfo == nil {
-		return false
+		return nil, true
 	}
-
-	zonePerm := findZonePermission(keyInfo, zoneID)
-	if zonePerm == nil {
-		return false
+	if perm := findZonePermission(keyInfo, zoneID); perm != nil {
+		return perm.RecordTypes, false
 	}
-
-	// Empty RecordTypes means no restriction - all types allowed
-	if len(zonePerm.RecordTypes) == 0 {
-		return true
-	}
-
-	// Check if recordType is in the allowed list
-	for _, t := range zonePerm.RecordTypes {
-		if t == recordType {
-			return true
-		}
-	}
-	return false
-}
-
-// GetPermittedRecordTypes returns the allowed record types for a zone.
-// Returns nil if all types are permitted (empty RecordTypes list means no restriction).
-func GetPermittedRecordTypes(keyInfo *KeyInfo, zoneID int64) []string {
-	if keyInfo == nil {
-		return nil
-	}
-
-	zonePerm := findZonePermission(keyInfo, zoneID)
-	if zonePerm == nil {
-		return nil
-	}
-
-	// Empty RecordTypes means no restriction - return nil
-	if len(zonePerm.RecordTypes) == 0 {
-		return nil
-	}
-
-	return zonePerm.RecordTypes
+	return nil, false
 }

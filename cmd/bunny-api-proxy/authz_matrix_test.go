@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ const fillerZones = 6
 type matrixEnv struct {
 	handler http.Handler
 	mock    *mockbunny.Server
-	store   storage.Storage
+	store   *storage.SQLiteStorage
 
 	allowedZone, otherZone int64
 	txtRecord, aRecord     int64 // in the allowed zone
@@ -101,7 +102,9 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		mock.AddZone(fmt.Sprintf("filler%d.example", i))
 	}
 	allowedRecs := []mockbunny.Record{
-		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300},
+		// With two fields that a scoped token never sees, see leakCheck.
+		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300, LinkName: "linked-resource",
+			EnviromentalVariables: []mockbunny.RecordVariable{{Name: new("KEY"), Value: new("secret-setting")}}},
 		{Type: aType, Name: "secret-host", Value: "192.0.2.7", TTL: 300},
 	}
 	e.allowedZone = mock.AddZoneWithRecords("allowed.example", allowedRecs)
@@ -157,17 +160,11 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	return e
 }
 
-func createExpiredToken(t *testing.T, store storage.Storage, zone int64) string {
+func createExpiredToken(t *testing.T, store *storage.SQLiteStorage, zone int64) string {
 	t.Helper()
-	withExpiry, ok := store.(interface {
-		CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error)
-	})
-	if !ok {
-		t.Fatalf("store %T cannot set an expiry", store)
-	}
 	const token = "matrix-expired-token"
 	past := time.Now().Add(-time.Hour)
-	tok, err := withExpiry.CreateTokenWithExpiry(context.Background(), "matrix-expired", false, auth.HashToken(token), &past)
+	tok, err := store.CreateTokenWithExpiry(context.Background(), "matrix-expired", false, auth.HashToken(token), &past)
 	if err != nil {
 		t.Fatalf("create expired token: %v", err)
 	}
@@ -257,7 +254,7 @@ func matrixCases() []matrixCase {
 			req: func(e *matrixEnv) (string, string, string) { return http.MethodGet, path, "" }}
 	}
 
-	return []matrixCase{
+	cases := []matrixCase{
 		// Public health endpoints.
 		public("GET /health", "/health"),
 		public("GET /ready", "/ready"),
@@ -276,6 +273,11 @@ func matrixCases() []matrixCase {
 			},
 			// The master key is locked after bootstrap: 401 like any unknown key.
 			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+		{route: "POST /admin/api/tokens", name: "same zone twice",
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, "/admin/api/tokens", newTokenBody(e.otherZone, e.otherZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden}},
 		{route: "POST /admin/api/tokens", name: "create admin token",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/admin/api/tokens", `{"name":"m-admin2","is_admin":true}`
@@ -293,6 +295,12 @@ func matrixCases() []matrixCase {
 					fmt.Sprintf(`{"zone_id":%d,"allowed_actions":["list_records"],"record_types":["A"]}`, e.otherZone)
 			},
 			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+		{route: "POST /admin/api/tokens/{id}/permissions", name: "second permission for a zone",
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID),
+					fmt.Sprintf(`{"zone_id":%d,"allowed_actions":["list_records"],"record_types":["A"]}`, e.allowedZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusConflict, roleScoped: http.StatusForbidden}},
 		adminOnly("DELETE /admin/api/tokens/{id}/permissions/{pid}", http.MethodDelete, func(e *matrixEnv) string {
 			return fmt.Sprintf("/admin/api/tokens/%d/permissions/%d", e.scopedTokenID, e.scopedPermID)
 		}, ""),
@@ -338,12 +346,16 @@ func matrixCases() []matrixCase {
 		adminOnly("DELETE /dnszone/{zoneID}/dnssec", http.MethodDelete, func(e *matrixEnv) string { return z(e.allowedZone, "/dnssec") }, ""),
 		adminOnly("POST /dnszone/{zoneID}/certificate/issue", http.MethodPost, func(e *matrixEnv) string { return z(e.allowedZone, "/certificate/issue") }, `{"Domain":"*.allowed.example"}`),
 		adminOnly("GET /dnszone/{zoneID}/statistics", http.MethodGet, func(e *matrixEnv) string { return z(e.allowedZone, "/statistics") }, ""),
-		// The proxy only scans by domain: a zone ID gets 400.
-		{route: "POST /dnszone/records/scan", name: "admin only", local: true,
+		{route: "POST /dnszone/records/scan", name: "by zone ID",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d}`, e.allowedZone)
 			},
-			want: map[string]int{roleAdmin: allowed, roleScoped: http.StatusForbidden}},
+			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusForbidden}},
+		{route: "POST /dnszone/records/scan", name: "by zone ID and domain", local: true,
+			req: func(e *matrixEnv) (string, string, string) {
+				return http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d,"Domain":"allowed.example"}`, e.allowedZone)
+			},
+			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden}},
 		{route: "POST /dnszone/records/scan", name: "by domain",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/dnszone/records/scan", `{"Domain":"allowed.example"}`
@@ -370,16 +382,41 @@ func matrixCases() []matrixCase {
 		// Records: update.
 		recordCase(http.MethodPost, "TXT record, TXT body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, txtBody("_acme-challenge"), http.StatusNoContent),
 		recordCase(http.MethodPost, "TXT record, A body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, aBody("_acme-challenge"), http.StatusForbidden),
-		recordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, txtBody("secret-host"), http.StatusForbidden),
+		hiddenRecordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", txtBody("secret-host"), http.StatusNotFound),
 		recordCase(http.MethodPost, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusForbidden),
 		recordCase(http.MethodPost, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusNotFound),
 
 		// Records: delete.
 		recordCase(http.MethodDelete, "TXT record", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, "", http.StatusNoContent),
-		recordCase(http.MethodDelete, "A record (a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, "", http.StatusForbidden),
+		hiddenRecordCase(http.MethodDelete, "A record (a record of another type)", "", http.StatusNotFound),
 		recordCase(http.MethodDelete, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, "", http.StatusNotFound),
+
+		// Records: update without a type in the body.
+		recordCase(http.MethodPost, "TXT record, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, `{"Value":"matrix"}`, http.StatusNoContent),
+		hiddenRecordCase(http.MethodPost, "A record, no type in the body", `{"Value":"matrix"}`, http.StatusNotFound),
+		hiddenRecordCase(http.MethodPost, "A record, A body (asks for a forbidden type)", aBody("secret-host"), http.StatusForbidden),
+		recordCase(http.MethodPost, "record of the other zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusForbidden),
+		recordCase(http.MethodPost, "other zone's record through the allowed zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusNotFound),
 	}
+
+	// Records: fields that only an admin may set. TestRecordFields_ScopedToken
+	// checks that these are all of them.
+	for _, field := range adminOnlyRecordFields {
+		body := strings.TrimSuffix(txtBody("_acme-challenge"), "}") + "," + field + "}"
+		for _, method := range []string{http.MethodPut, http.MethodPost} {
+			cases = append(cases, addCase(method, "admin only field "+field, func(e *matrixEnv) int64 { return e.allowedZone }, body, http.StatusBadRequest))
+		}
+		cases = append(cases, recordCase(http.MethodPost, "admin only field "+field,
+			func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, body, http.StatusBadRequest))
+	}
+	return cases
+}
+
+// adminOnlyRecordFields are the fields of a record that reach beyond it.
+var adminOnlyRecordFields = []string{
+	`"PullZoneId":42`, `"ScriptId":43`, `"Accelerated":true`, `"EnviromentalVariables":[{"Name":"K","Value":"V"}]`,
+	`"AutoSslIssuance":true`, `"MonitorType":1`,
 }
 
 // seesOnlyAllowedZone checks that a zone list has the allowed zone and
@@ -412,6 +449,14 @@ func recordCase(method, name string, ids func(e *matrixEnv) (int64, int64), body
 			return method, fmt.Sprintf("/dnszone/%d/records/%d", zone, rec), body
 		},
 		want: map[string]int{roleAdmin: admin, roleScoped: scoped}}
+}
+
+// hiddenRecordCase changes the A record of the allowed zone. An admin may; for
+// the scoped token the record looks like one that does not exist.
+func hiddenRecordCase(method, name, body string, scoped int) matrixCase {
+	c := recordCase(method, name, func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, body, scoped)
+	c.want[roleAdmin] = allowed
+	return c
 }
 
 func (c matrixCase) expected(role string) int {
@@ -457,6 +502,9 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 		for _, leak := range leakCheck(e, resp) {
 			t.Errorf("%s %s: scoped token sees data outside its scope: %s", method, path, leak)
 		}
+	}
+	if role != roleAdmin && saysHowKeyIsSetUp(resp) {
+		t.Errorf("%s %s: %s learns how the proxy's bunny.net key is set up: %s", method, path, role, resp)
 	}
 	if role == roleAdmin && c.adminCheck != nil && status < 300 {
 		c.adminCheck(t, e, resp)
@@ -509,8 +557,9 @@ func TestAuthzMatrix_CoversEveryRoute(t *testing.T) {
 }
 
 // leakCheck returns what a scoped answer shows outside the scoped token's
-// grant (allowed zone, TXT records): the other zone, its domain, or a record
-// of another type. It walks any JSON shape, so it applies to every endpoint.
+// grant (allowed zone, TXT records): the other zone, its domain, a record of
+// another type, or what a record says about other resources of the account
+// (LinkName, EnviromentalVariables). It walks any JSON shape, so it applies to every endpoint.
 func leakCheck(e *matrixEnv, body []byte) []string {
 	var v any
 	if json.Unmarshal(body, &v) != nil {
@@ -537,6 +586,11 @@ func leakCheck(e *matrixEnv, body []byte) []string {
 					leaks = append(leaks, fmt.Sprintf("record %v of type %d (%v)", x["Name"], int(typ), x["Value"]))
 				}
 			}
+			for _, field := range []string{"LinkName", "EnviromentalVariables"} {
+				if x[field] != nil {
+					leaks = append(leaks, fmt.Sprintf("%s %v", field, x[field]))
+				}
+			}
 			for _, child := range x {
 				walk(child)
 			}
@@ -548,6 +602,20 @@ func leakCheck(e *matrixEnv, body []byte) []string {
 	}
 	walk(v)
 	return leaks
+}
+
+// generalKeyMessage is all that anyone but an admin may learn when bunny.net
+// refuses the proxy's own key.
+const generalKeyMessage = "the proxy's bunny.net key is not allowed to do this. " +
+	"Your own token is not the problem; ask the administrator of the proxy."
+
+// saysHowKeyIsSetUp reports whether an answer says more about the proxy's
+// bunny.net key than generalKeyMessage: its permissions, its zones, or from
+// where it may be used.
+func saysHowKeyIsSetUp(body []byte) bool {
+	rest := strings.ToLower(strings.ReplaceAll(string(body), generalKeyMessage, ""))
+	return slices.ContainsFunc([]string{"dnszone.", "bnyscpd_", "scopedapikey", "bunny.net key", "proxy's key", "ip address", "selected zones"},
+		func(part string) bool { return strings.Contains(rest, part) })
 }
 
 func containsZone(body []byte, id int64) bool {

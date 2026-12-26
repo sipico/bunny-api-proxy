@@ -3,9 +3,13 @@ package auth
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -354,5 +358,55 @@ func TestMapRecordTypeToString(t *testing.T) {
 				t.Errorf("MapRecordTypeToString(%d) = %q, want %q", tt.typeInt, got, tt.want)
 			}
 		})
+	}
+}
+
+// The authorization matrix and TestRecordFields_* in cmd/bunny-api-proxy test
+// these rules through the whole proxy.
+func TestParseRequest_RecordFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		path, body, wantType string
+		wantNoType           bool
+		wantAdminOnly        []string
+	}{
+		{"/dnszone/1/records", `{"Type":3,"Ttl":0}`, "TXT", false, nil},
+		{"/dnszone/1/records", `{"Type":3,"scriptid":0,"PullZoneId":1}`, "TXT", false, []string{"PullZoneId", "ScriptId"}},
+		{"/dnszone/1/records/2", `{"Type":0}`, "A", false, nil},
+		{"/dnszone/1/records/2", `{"MonitorType":1}`, "", true, []string{"MonitorType"}},
+		{"/dnszone/1/records/2", `{"Type":99}`, "", false, nil},
+	} {
+		req, err := ParseRequest(httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if err != nil {
+			t.Errorf("%s %s: %v", tc.path, tc.body, err)
+			continue
+		}
+		if req.RecordType != tc.wantType || req.NoRecordType != tc.wantNoType || !slices.Equal(req.AdminOnlyFields, tc.wantAdminOnly) {
+			t.Errorf("%s %s: got %+v", tc.path, tc.body, req)
+		}
+	}
+	if _, err := ParseRequest(httptest.NewRequest(http.MethodPut, "/dnszone/1/records", strings.NewReader(`{"Value":"v"}`))); err == nil {
+		t.Error("add without a type: want an error")
+	}
+}
+
+// An update without a type needs a permission with record types, because the
+// handler compares the existing record with them.
+func TestCheckPermission_UpdateWithoutType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		types   []string
+		request Request
+		allowed bool
+	}{
+		{[]string{"TXT"}, Request{NoRecordType: true}, true},
+		{[]string{"TXT"}, Request{RecordType: ""}, false}, // unknown type
+		{nil, Request{NoRecordType: true}, false},
+	} {
+		tc.request.Action, tc.request.ZoneID = ActionUpdateRecord, 1
+		key := &KeyInfo{Permissions: []*storage.Permission{{ZoneID: 1, AllowedActions: []string{"update_record"}, RecordTypes: tc.types}}}
+		if err := CheckPermission(key, &tc.request); (err == nil) != tc.allowed {
+			t.Errorf("types %v, request %+v: %v, want allowed = %v", tc.types, tc.request, err, tc.allowed)
+		}
 	}
 }

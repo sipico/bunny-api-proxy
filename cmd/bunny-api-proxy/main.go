@@ -128,7 +128,7 @@ func doHealthCheck(url string) int {
 type serverComponents struct {
 	logger           *slog.Logger
 	logLevel         *slog.LevelVar
-	store            storage.Storage
+	store            *storage.SQLiteStorage
 	bunnyClient      *bunny.Client
 	bootstrapService *auth.BootstrapService
 	proxyRouter      http.Handler
@@ -215,8 +215,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 7. Create admin handler and router
 	adminHandler := admin.NewHandler(store, logLevel, logger)
 	adminHandler.SetBootstrapService(bootstrapService)
-	// Warn about permissions with record types bunny.net no longer has (e.g. "SPF")
-	adminHandler.LogDeprecatedPermissions(context.Background())
+	adminHandler.SetZoneGetter(bunnyClient)
+	// Warn about stored permissions that have no effect (e.g. for record type "SPF")
+	adminHandler.LogPermissionProblems(context.Background())
 	adminRouter := adminHandler.NewRouter()
 
 	// 8. Assemble main router
@@ -269,44 +270,6 @@ func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server 
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-}
-
-// startServerAndWaitForShutdown starts the server and waits for shutdown signal or error
-func startServerAndWaitForShutdown(logger *slog.Logger, server *http.Server) error {
-	logger.Info("Server listening", "address", server.Addr)
-
-	// Channel to signal server shutdown
-	serverErrors := make(chan error, 1)
-
-	// Start server in a goroutine
-	go func() {
-		serverErrors <- server.ListenAndServe()
-	}()
-
-	// Wait for shutdown signal or server error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err)
-		}
-	case sig := <-sigChan:
-		logger.Info("Received signal, shutting down", "signal", sig.String())
-
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("server shutdown failed: %w", err)
-		}
-
-		logger.Info("Server shut down gracefully")
-	}
-
-	return nil
 }
 
 // startServersAndWaitForShutdown starts the main and metrics servers, handles graceful shutdown for both
@@ -398,7 +361,7 @@ func run() error {
 	checkCtx, stopCheck := context.WithCancel(context.Background())
 	defer stopCheck()
 	mainServer.RegisterOnShutdown(stopCheck)
-	go checkBunnyKey(checkCtx, components.bunnyClient, cfg.BunnyAPIKey, components.logger)
+	go checkBunnyKey(checkCtx, components.bunnyClient, components.store, cfg.BunnyAPIKey, components.logger)
 
 	// Start main server and handle graceful shutdown for both
 	return startServersAndWaitForShutdown(components.logger, mainServer, metricsServer, metricsErrors)
@@ -413,7 +376,7 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyHandler returns OK if the service is ready to serve requests (DB connected)
-func readyHandler(store storage.Storage) http.HandlerFunc {
+func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Check database connectivity with a lightweight ping
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

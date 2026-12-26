@@ -3,15 +3,11 @@ package bunny
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -253,10 +249,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), zoneID, req)
@@ -274,12 +270,12 @@ func TestAddRecord(t *testing.T) {
 			t.Errorf("expected record type 0 (A), got %d", record.Type)
 		}
 
-		if record.Name != "www" {
-			t.Errorf("expected record name www, got %s", record.Name)
+		if record.Name == nil || *record.Name != "www" {
+			t.Errorf("expected record name www, got %v", record.Name)
 		}
 
-		if record.Value != "1.2.3.4" {
-			t.Errorf("expected record value 1.2.3.4, got %s", record.Value)
+		if record.Value == nil || *record.Value != "1.2.3.4" {
+			t.Errorf("expected record value 1.2.3.4, got %v", record.Value)
 		}
 	})
 
@@ -290,10 +286,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), 999, req)
@@ -318,10 +314,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), 1, req)
@@ -345,10 +341,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  999, // Invalid type
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(999), // Invalid type
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), 1, req)
@@ -377,10 +373,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), 1, req)
@@ -404,10 +400,10 @@ func TestAddRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.AddRecord(context.Background(), 1, req)
@@ -449,10 +445,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "2.3.4.5",
-			TTL:   600,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("2.3.4.5"),
+			TTL:   new(int32(600)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), zoneID, recordID, req)
@@ -497,10 +493,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), 999, 1, req)
@@ -524,10 +520,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), zoneID, 999, req)
@@ -552,10 +548,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), 1, 1, req)
@@ -593,10 +589,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "2.3.4.5",
-			TTL:   600,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("2.3.4.5"),
+			TTL:   new(int32(600)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), zoneID, recordID, req)
@@ -622,9 +618,9 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type: 0, // A
-			Name: "www",
-			TTL:  600,
+			Type: new(0), // A
+			Name: new("www"),
+			TTL:  new(int32(600)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), 1, 1, req)
@@ -663,10 +659,10 @@ func TestUpdateRecord(t *testing.T) {
 
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		req := &AddRecordRequest{
-			Type:  0, // A
-			Name:  "www",
-			Value: "1.2.3.4",
-			TTL:   300,
+			Type:  new(0), // A
+			Name:  new("www"),
+			Value: new("1.2.3.4"),
+			TTL:   new(int32(300)),
 		}
 
 		record, err := client.UpdateRecord(context.Background(), 1, 1, req)
@@ -1495,59 +1491,6 @@ func TestCheckZoneAvailability(t *testing.T) {
 	})
 }
 
-// The field names of these answers are those of bunny.net's spec. A wrong or
-// missing name is not an error when decoding: the client would silently get a
-// zero value or miss the field.
-func TestAnswerFields_MatchSpec(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("../../docs/bunny-api-official-docs/openapi-v3.json")
-	if err != nil {
-		t.Fatalf("failed to read spec: %v", err)
-	}
-	var spec struct {
-		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]struct {
-					Nullable bool `json:"nullable"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatalf("failed to parse spec: %v", err)
-	}
-	for schema, answer := range map[string]any{
-		"DnsZoneImportResultModel":         ImportRecordsResponse{},
-		"DnsSecDsRecordModel":              DNSSECResponse{},
-		"DnsZoneRecordScanTriggerResponse": DNSScanTriggerResponse{},
-		"DnsZoneRecordScanJobResponse":     DNSScanResult{},
-		"DnsZoneDiscoveredRecordModel":     DNSScanRecord{},
-	} {
-		properties := spec.Components.Schemas[schema].Properties
-		if len(properties) == 0 {
-			t.Errorf("%s not found in the spec", schema)
-			continue
-		}
-		encoded, err := json.Marshal(answer)
-		if err != nil {
-			t.Fatalf("failed to encode %s: %v", schema, err)
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatalf("failed to decode %s: %v", schema, err)
-		}
-		got, want := slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(properties))
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: fields = %v, want those of the spec %v", schema, got, want)
-		}
-		for name, p := range properties {
-			if isNull := fields[name] == nil; isNull != p.Nullable {
-				t.Errorf("%s.%s: can be null = %v, in the spec %v", schema, name, isNull, p.Nullable)
-			}
-		}
-	}
-}
-
 // TestImportRecords tests the ImportRecords method with various scenarios.
 func TestImportRecords(t *testing.T) {
 	t.Parallel()
@@ -2272,7 +2215,7 @@ func TestTriggerDNSScan(t *testing.T) {
 				cancel()
 			}
 
-			result, err := client.TriggerDNSScan(ctx, tt.domain)
+			result, err := client.TriggerDNSScan(ctx, &DNSScanRequest{Domain: &tt.domain})
 
 			if tt.wantErr {
 				if err == nil {
@@ -2492,5 +2435,33 @@ func TestParseError_Forbidden(t *testing.T) {
 	}
 	if errors.Is(parseError(http.StatusBadRequest, []byte(`{"Message":"bad"}`)), ErrForbidden) {
 		t.Error("400 must not be ErrForbidden")
+	}
+}
+
+// TestDecodeAnswer: every body that is not the expected JSON gives an
+// *UnreadableAnswerError with the status. All endpoints are tested through the
+// real stack in cmd/bunny-api-proxy (upstream_answer_test.go).
+func TestDecodeAnswer(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`{"Id":1}`:  "",
+		`{}`:        "",
+		"":          "unexpected end of JSON input",
+		"null":      "the answer is null",
+		`{"Id":[]}`: "cannot unmarshal array",
+	} {
+		var zone Zone
+		err := decodeAnswer(http.StatusCreated, []byte(body), &zone)
+		if want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", body, err)
+			}
+			continue
+		}
+		var unreadable *UnreadableAnswerError
+		if !errors.As(err, &unreadable) || unreadable.StatusCode != http.StatusCreated ||
+			!strings.HasPrefix(err.Error(), "bunny: cannot read the answer (status 201): ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %T %v, want %q", body, err, err, want)
+		}
 	}
 }

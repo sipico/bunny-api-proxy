@@ -60,8 +60,8 @@ type BunnyClient interface {
 	IssueCertificate(ctx context.Context, zoneID int64, domain string) error
 	// GetZoneStatistics retrieves DNS query statistics for a zone.
 	GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*bunny.ZoneStatisticsResponse, error)
-	// TriggerDNSScan triggers a background DNS record scan for a domain.
-	TriggerDNSScan(ctx context.Context, domain string) (*bunny.DNSScanTriggerResponse, error)
+	// TriggerDNSScan triggers a background DNS record scan of a zone or a domain.
+	TriggerDNSScan(ctx context.Context, req *bunny.DNSScanRequest) (*bunny.DNSScanTriggerResponse, error)
 
 	// GetDNSScanResult retrieves the latest DNS record scan result.
 	GetDNSScanResult(ctx context.Context, zoneID int64) (*bunny.DNSScanResult, error)
@@ -113,7 +113,12 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
-func handleBunnyError(w http.ResponseWriter, err error) {
+func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
+	var unusable *bunny.UnusableStatusError
+	var tooLarge *bunny.TooLargeError
+	var rateLimit *bunny.RateLimitError
+	var unexpected *bunny.UnexpectedStatusError
+	var unreadable *bunny.UnreadableAnswerError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -122,17 +127,17 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		slog.Default().Error("upstream authentication failed", "error", err)
 		writeError(w, http.StatusBadGateway, "upstream authentication failed")
 	case errors.Is(err, bunny.ErrForbidden):
-		// bunny.net refuses the proxy's own key (a scoped key without the
-		// permission or zone, or a disallowed IP address). Not a 403: that
-		// would tell the client that its own token lacks permission.
-		var apiErr *bunny.APIError
-		if !errors.As(err, &apiErr) {
-			apiErr = &bunny.APIError{}
+		handleRefusedKey(w, r, err)
+	case errors.As(err, &rateLimit):
+		// Not carried out, so without mayHaveBeenApplied. bunny.net's text is
+		// left out: it may be about the account of the proxy's key.
+		slog.Default().Warn("bunny.net limits the number of requests", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "retry_after", rateLimit.RetryAfter)
+		if rateLimit.RetryAfter != "" {
+			w.Header().Set("Retry-After", rateLimit.RetryAfter)
 		}
-		slog.Default().Error("bunny.net refused the proxy's API key",
-			"error_key", apiErr.ErrorKey, "error_message", apiErr.Message)
-		writeError(w, http.StatusBadGateway,
-			"the proxy's bunny.net key is not allowed to do this. Your own token is not the problem; ask the administrator of the proxy.")
+		writeError(w, http.StatusTooManyRequests,
+			"bunny.net limits the number of requests. Wait before you try again.")
 	case isUpstreamTimeout(err):
 		// The request may have reached bunny.net and been applied: measured
 		// against the real API, PUTs whose client timed out had created
@@ -149,6 +154,32 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		slog.Default().Error("bunny.net unreachable", "error", err)
 		writeError(w, http.StatusBadGateway,
 			"could not reach bunny.net or the connection broke. "+mayHaveBeenApplied)
+	case errors.As(err, &unusable):
+		msg := "unexpected status from bunny.net"
+		if unusable.StatusCode >= 300 {
+			msg = "bunny.net answered with a redirect, which the proxy does not follow"
+		}
+		slog.Default().Error(msg, "status", unusable.StatusCode)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, mayHaveBeenApplied))
+	case errors.As(err, &tooLarge):
+		slog.Default().Error("answer from bunny.net is too large",
+			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unreadable):
+		slog.Default().Error("the answer from bunny.net is not readable", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unreadable.StatusCode, "error", unreadable.Err)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, mayHaveBeenApplied))
+	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
+		slog.Default().Warn("bunny.net refused the request without a message", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, unexpected.StatusCode, fmt.Sprintf("bunny.net refused the request (HTTP %d).", unexpected.StatusCode))
+	case errors.As(err, &unexpected):
+		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
 		// Check if it's a structured APIError with a specific status code
 		var apiErr *bunny.APIError
@@ -165,15 +196,27 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
 		}
-		// Generic errors (parsing, etc.) - log for debugging
+		// Generic errors - log for debugging
 		slog.Default().Error("bunny.net API error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
 
-// mayHaveBeenApplied is added to every upstream failure: bunny.net may have
-// applied a change although it did not confirm it.
+// mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
+// may have applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
+
+// isRefusal reports a 4xx status that is about the client's own request, so
+// that the client can use it. Any other one (such as 407, 408 or 499) is about
+// the connection between the proxy and bunny.net.
+func isRefusal(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
 
 // isUpstreamTimeout reports a timeout while waiting for bunny.net,
 // including the deadline of the request itself.
@@ -212,21 +255,22 @@ func isUpstreamUnreachable(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
-// authorizeExistingRecord checks, for a scoped token whose permission for
-// the zone is limited to record types, that the record it wants to change or
-// delete has one of those types. Without this a TXT-only token could delete
-// or rewrite A or MX records (the request itself names no type, or only the
-// new one). It looks the record up in the zone; a record that is not in the
-// zone gets 404. Admins and permissions without a type limit need no lookup.
-// On refusal it writes the response and returns false.
+// authorizeExistingRecord checks, for a scoped token, that the record it wants
+// to change or delete has one of the record types of its permission for the
+// zone. Without this a TXT-only token could delete or rewrite A or MX records
+// (the request itself names no type, or only the new one). It looks the record
+// up in the zone. A record of another type gets the same 404 as one that is
+// not in the zone, and as bunny.net's own 404 in handleBunnyError, so that the
+// token cannot find out which IDs exist; only the log has the reason. Admins
+// need no lookup. On refusal it writes the response and returns false.
 func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64) bool {
-	permitted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
-	if permitted == nil {
+	permitted, unrestricted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
+	if unrestricted {
 		return true
 	}
 	zone, err := h.client.GetZone(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return false
 	}
 	for _, rec := range zone.Records {
@@ -241,34 +285,62 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 		}
 		h.logger.Warn("record type not permitted for this token",
 			"zone_id", zoneID, "record_id", recordID, "record_type", recType)
-		writeError(w, http.StatusForbidden, "permission denied")
-		return false
+		break
 	}
 	writeError(w, http.StatusNotFound, "resource not found")
 	return false
 }
 
-// filterRecordsByPermission filters zone records based on the scoped key's permitted record types.
-// Returns the original records if no type restriction applies.
+// filterRecordsByPermission returns the records that a token may see: for an
+// admin (keyInfo nil) all of them, for a scoped token those of its record
+// types, see scopedRecord.
 func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zoneID int64) []bunny.Record {
-	if keyInfo == nil {
+	permitted, unrestricted := auth.GetPermittedRecordTypes(keyInfo, zoneID)
+	if unrestricted || records == nil {
 		return records
-	}
-	permittedTypes := auth.GetPermittedRecordTypes(keyInfo, zoneID)
-	if permittedTypes == nil {
-		return records
-	}
-	typeSet := make(map[string]bool, len(permittedTypes))
-	for _, t := range permittedTypes {
-		typeSet[t] = true
 	}
 	filtered := make([]bunny.Record, 0, len(records))
 	for _, record := range records {
-		if typeSet[auth.MapRecordTypeToString(record.Type)] {
-			filtered = append(filtered, record)
+		if slices.Contains(permitted, auth.MapRecordTypeToString(record.Type)) {
+			filtered = append(filtered, scopedRecord(record))
 		}
 	}
 	return filtered
+}
+
+// scopedRecord returns a record as a scoped token sees it. Two fields are
+// null, because they are not about the record but about another resource of
+// the account: the settings of an edge script, which may be secrets, and the
+// name of the resource the record is linked to. AcceleratedPullZoneId stays on
+// purpose: it is only a number that says how this record is served, and scoped
+// tokens have always seen it.
+func scopedRecord(record bunny.Record) bunny.Record {
+	record.EnviromentalVariables = nil
+	record.LinkName = nil
+	return record
+}
+
+// answerRecord returns bunny.net's answer to an added or updated record as
+// the token of the request may see it.
+func answerRecord(r *http.Request, record *bunny.Record) *bunny.Record {
+	if auth.GetKeyInfo(r.Context()) == nil {
+		return record
+	}
+	return new(scopedRecord(*record))
+}
+
+// readRecordRequest reads the body of a request to add or update a record. If
+// it cannot, it answers 400 and returns nil.
+func readRecordRequest(w http.ResponseWriter, r *http.Request) *bunny.AddRecordRequest {
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		var req *bunny.AddRecordRequest
+		if req, err = bunny.ParseRecordRequest(body); err == nil {
+			return req
+		}
+	}
+	writeError(w, http.StatusBadRequest, "invalid request body")
+	return nil
 }
 
 // pageBounds returns the slice bounds of a page (from 1) in a list of total
@@ -289,8 +361,8 @@ const (
 	zonesAtOnce = 5
 )
 
-// listNamedZones answers GET /dnszone for a token limited to named zones. It
-// reads those zones by ID, because bunny.net's list has pages, and a
+// listNamedZones answers GET /dnszone for a scoped token. It reads the zones
+// of its permissions by ID, because bunny.net's list has pages, and a
 // bunny.net key limited to selected zones may not list at all. Search, order
 // and paging work like at bunny.net, but only over the zones and record types
 // the token may see.
@@ -328,9 +400,10 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
-// bunny.net key may not use. If the key may use none of the zones, or a zone
-// cannot be read for any other reason, it returns an error, so that an
-// incomplete list never looks complete. The first such error stops the rest.
+// bunny.net key may not use. If no zone could be read and the key was refused
+// for at least one, or if a zone cannot be read for any other reason, it
+// returns an error, so that an incomplete list never looks complete. A
+// failure of the second kind also stops the remaining reads.
 // All its goroutines have ended when it returns.
 func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
 	ctx, stop := context.WithCancel(ctx)
@@ -339,6 +412,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 	var (
 		wg      sync.WaitGroup
 		next    atomic.Int64
+		read    atomic.Bool // at least one zone
 		zones   = make([]*bunny.Zone, len(ids))
 		refused = make([]error, len(ids))
 
@@ -363,11 +437,17 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					return
 				}
 				zone, err := h.client.GetZone(ctx, ids[i])
+				if err == nil && (zone == nil || zone.ID != ids[i]) {
+					// Never show a zone that the token was not granted.
+					err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
+						Message: fmt.Sprintf("the answer for zone %d is not that zone", ids[i])}
+				}
 				switch {
 				case err == nil:
 					zones[i] = zone
+					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case errors.Is(err, bunny.ErrForbidden):
+				case bunny.IsKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })
@@ -387,19 +467,27 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 		return nil, err
 	}
 
-	if len(ids) > 0 && !slices.Contains(refused, nil) {
-		return nil, refused[0]
-	}
+	var refusedIDs []int64
+	var firstRefusal error
 	for i, err := range refused {
 		if err != nil {
-			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+			if firstRefusal == nil {
+				firstRefusal = err
+			}
+			refusedIDs = append(refusedIDs, ids[i])
 		}
+	}
+	if !read.Load() && firstRefusal != nil {
+		return nil, &zonesRefusedError{firstRefusal, refusedIDs}
+	}
+	for _, id := range refusedIDs {
+		h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", id)
 	}
 	return zones, nil
 }
 
 // HandleListZones lists the DNS zones the token may see, with optional
-// filtering. Admins and tokens for all zones get bunny.net's own list.
+// filtering. Admins get bunny.net's own list.
 func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	opts := &bunny.ListZonesOptions{}
 
@@ -429,23 +517,14 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 	keyInfo := auth.GetKeyInfo(r.Context())
 	var result *bunny.ListZonesResponse
 	var err error
-	if keyInfo != nil && !auth.HasAllZonesPermission(keyInfo) {
+	if keyInfo != nil {
 		result, err = h.listNamedZones(r.Context(), keyInfo, opts)
 	} else {
 		result, err = h.client.ListZones(r.Context(), opts)
 	}
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
-	}
-
-	// Zones in the list carry their records: show a token for all zones only
-	// the record types it may see, as GET /dnszone/{id} and the record list
-	// do. (listNamedZones has already done this for its zones.)
-	if auth.HasAllZonesPermission(keyInfo) {
-		for i := range result.Items {
-			result.Items[i].Records = filterRecordsByPermission(result.Items[i].Records, keyInfo, result.Items[i].ID)
-		}
 	}
 
 	// Log the request
@@ -476,7 +555,7 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 	// Create zone via bunny client
 	zone, err := h.client.CreateZone(r.Context(), req.Domain)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -504,7 +583,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 	// Call client to get zone
 	zone, err := h.client.GetZone(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -536,7 +615,7 @@ func (h *Handler) HandleDeleteZone(w http.ResponseWriter, r *http.Request) {
 
 	// Delete zone via bunny client
 	if err := h.client.DeleteZone(r.Context(), zoneID); err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -571,7 +650,7 @@ func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
 
 	zone, err := h.client.UpdateZone(r.Context(), zoneID, &req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -598,7 +677,7 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 
 	result, err := h.client.CheckZoneAvailability(r.Context(), req.Name)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -625,7 +704,7 @@ func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.ImportRecords(r.Context(), zoneID, r.Body, r.Header.Get("Content-Type"))
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -652,7 +731,7 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.ExportRecords(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -699,7 +778,7 @@ func (h *Handler) HandleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.EnableDNSSEC(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -726,7 +805,7 @@ func (h *Handler) HandleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.DisableDNSSEC(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -760,7 +839,7 @@ func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.client.IssueCertificate(r.Context(), zoneID, req.Domain); err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -790,7 +869,7 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.GetZoneStatistics(r.Context(), zoneID, dateFrom, dateTo)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -799,30 +878,30 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// HandleTriggerScan triggers a background DNS record scan for a domain.
+// HandleTriggerScan starts a DNS record scan of a zone or a domain.
 // POST /dnszone/records/scan
 // Admin only — operational/maintenance action.
 func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Domain string `json:"Domain"`
-	}
+	var req bunny.DNSScanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-
-	if req.Domain == "" {
-		writeError(w, http.StatusBadRequest, "missing domain")
+	if req.Domain != nil && *req.Domain == "" {
+		req.Domain = nil // counts as left out
+	}
+	if (req.ZoneID == nil) == (req.Domain == nil) {
+		writeError(w, http.StatusBadRequest, "either ZoneId or Domain must be given, but not both")
 		return
 	}
 
-	result, err := h.client.TriggerDNSScan(r.Context(), req.Domain)
+	result, err := h.client.TriggerDNSScan(r.Context(), &req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
-	h.logger.Info("trigger DNS scan", "domain", req.Domain)
+	h.logger.Info("trigger DNS scan", "zone_id", req.ZoneID, "domain", req.Domain)
 
 	writeJSON(w, http.StatusOK, result)
 }
@@ -845,7 +924,7 @@ func (h *Handler) HandleGetScanResult(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.GetDNSScanResult(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -910,7 +989,7 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		upstream.Page = p
 		resp, err := h.client.ListRecords(r.Context(), zoneID, &upstream)
 		if err != nil {
-			handleBunnyError(w, err)
+			handleBunnyError(w, r, err)
 			return
 		}
 		all = append(all, resp.Items...)
@@ -949,16 +1028,15 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decode request body
-	var req bunny.AddRecordRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readRecordRequest(w, r)
+	if req == nil {
 		return
 	}
 
 	// Call client to add record
-	record, err := h.client.AddRecord(r.Context(), zoneID, &req)
+	record, err := h.client.AddRecord(r.Context(), zoneID, req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -966,7 +1044,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("add record", "zone_id", zoneID, "type", req.Type, "name", req.Name)
 
 	// Return 201 Created with the record
-	writeJSON(w, http.StatusCreated, record)
+	writeJSON(w, http.StatusCreated, answerRecord(r, record))
 }
 
 // HandleUpdateRecord updates an existing DNS record in the specified zone.
@@ -996,23 +1074,22 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decode request body
-	var req bunny.AddRecordRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readRecordRequest(w, r)
+	if req == nil {
 		return
 	}
 
-	// The middleware checked the record type in the body; the record being
-	// changed must be of a permitted type too.
+	// The middleware checked the record type in the body, if there is one; the
+	// record being changed must be of a permitted type too.
 	if !h.authorizeExistingRecord(w, r, zoneID, recordID) {
 		return
 	}
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
-	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, &req)
+	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -1026,7 +1103,7 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return 200 OK with the record
-	writeJSON(w, http.StatusOK, record)
+	writeJSON(w, http.StatusOK, answerRecord(r, record))
 }
 
 // HandleDeleteRecord removes a DNS record from the specified zone.
@@ -1063,7 +1140,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	// Call client to delete record
 	err = h.client.DeleteRecord(r.Context(), zoneID, recordID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 

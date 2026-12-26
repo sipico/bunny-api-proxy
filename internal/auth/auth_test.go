@@ -23,7 +23,7 @@ func TestGetPermittedZoneIDs_SpecificZones(t *testing.T) {
 	zones := GetPermittedZoneIDs(keyInfo)
 
 	if zones == nil {
-		t.Fatalf("expected non-nil zones, got nil (this means all zones)")
+		t.Fatalf("expected non-nil zones, got nil")
 	}
 
 	if len(zones) != 3 {
@@ -44,22 +44,13 @@ func TestGetPermittedZoneIDs_SpecificZones(t *testing.T) {
 	}
 }
 
-// TestGetPermittedZoneIDs_AllZones tests that ZoneID=0 returns nil (all zones).
-func TestGetPermittedZoneIDs_AllZones(t *testing.T) {
+// TestGetPermittedZoneIDs_ZoneZero: a permission for zone 0 is not one for
+// all zones.
+func TestGetPermittedZoneIDs_ZoneZero(t *testing.T) {
 	t.Parallel()
-	keyInfo := &KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{ID: 1, TokenID: 1, ZoneID: 0}, // All zones
-			{ID: 2, TokenID: 1, ZoneID: 10},
-		},
-	}
-
-	zones := GetPermittedZoneIDs(keyInfo)
-
-	if zones != nil {
-		t.Errorf("expected nil (all zones), got %v", zones)
+	keyInfo := &KeyInfo{Permissions: []*storage.Permission{{ZoneID: 0}, {ZoneID: 10}}}
+	if zones := GetPermittedZoneIDs(keyInfo); !slices.Equal(zones, []int64{10}) {
+		t.Errorf("zones %v, want only 10", zones)
 	}
 }
 
@@ -93,312 +84,33 @@ func TestGetPermittedZoneIDs_EmptyPermissions(t *testing.T) {
 	}
 }
 
-// TestHasAllZonesPermission tests detection of all zones permission.
-func TestHasAllZonesPermission(t *testing.T) {
-	t.Parallel()
-	testCases := []struct {
-		name     string
-		keyInfo  *KeyInfo
-		expected bool
-	}{
-		{
-			name:     "has all zones permission",
-			expected: true,
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{ID: 1, TokenID: 1, ZoneID: 0},
-				},
-			},
-		},
-		{
-			name:     "has all zones with other zones",
-			expected: true,
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{ID: 1, TokenID: 1, ZoneID: 0},
-					{ID: 2, TokenID: 1, ZoneID: 10},
-				},
-			},
-		},
-		{
-			name:     "only specific zones",
-			expected: false,
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{ID: 1, TokenID: 1, ZoneID: 10},
-					{ID: 2, TokenID: 1, ZoneID: 20},
-				},
-			},
-		},
-		{
-			name:     "nil key info",
-			expected: false,
-			keyInfo:  nil,
-		},
-		{
-			name:     "empty permissions",
-			expected: false,
-			keyInfo: &KeyInfo{
-				KeyID:       1,
-				KeyName:     "test-key",
-				Permissions: []*storage.Permission{},
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			result := HasAllZonesPermission(tc.keyInfo)
-			if result != tc.expected {
-				t.Errorf("expected %v, got %v", tc.expected, result)
-			}
-		})
-	}
-}
-
-// TestIsRecordTypePermitted_Allowed tests allowing specific record types.
-func TestIsRecordTypePermitted_Allowed(t *testing.T) {
-	t.Parallel()
-	keyInfo := &KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{
-				ID:             1,
-				TokenID:        1,
-				ZoneID:         10,
-				RecordTypes:    []string{"A", "AAAA", "TXT"},
-				AllowedActions: []string{"list_records"},
-			},
-		},
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 10, "A") {
-		t.Errorf("expected A record to be permitted")
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 10, "TXT") {
-		t.Errorf("expected TXT record to be permitted")
-	}
-
-	if IsRecordTypePermitted(keyInfo, 10, "CNAME") {
-		t.Errorf("expected CNAME record to be denied")
-	}
-}
-
-// TestIsRecordTypePermitted_AllTypes tests allowing all record types.
-func TestIsRecordTypePermitted_AllTypes(t *testing.T) {
-	t.Parallel()
-	keyInfo := &KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{
-				ID:             1,
-				TokenID:        1,
-				ZoneID:         10,
-				RecordTypes:    []string{}, // Empty means all types
-				AllowedActions: []string{"list_records"},
-			},
-		},
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 10, "A") {
-		t.Errorf("expected A record to be permitted")
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 10, "TXT") {
-		t.Errorf("expected TXT record to be permitted")
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 10, "CNAME") {
-		t.Errorf("expected CNAME record to be permitted (all types allowed)")
-	}
-}
-
-// TestIsRecordTypePermitted_WildcardZone tests wildcard zone (ZoneID=0).
-func TestIsRecordTypePermitted_WildcardZone(t *testing.T) {
-	t.Parallel()
-	keyInfo := &KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{
-				ID:             1,
-				TokenID:        1,
-				ZoneID:         0, // Wildcard zone
-				RecordTypes:    []string{"TXT"},
-				AllowedActions: []string{"list_records"},
-			},
-		},
-	}
-
-	// Any zone with TXT type should be allowed
-	if !IsRecordTypePermitted(keyInfo, 10, "TXT") {
-		t.Errorf("expected TXT record to be permitted with wildcard zone")
-	}
-
-	if !IsRecordTypePermitted(keyInfo, 999, "TXT") {
-		t.Errorf("expected TXT record to be permitted for any zone")
-	}
-
-	if IsRecordTypePermitted(keyInfo, 10, "A") {
-		t.Errorf("expected A record to be denied with wildcard zone")
-	}
-}
-
-// TestIsRecordTypePermitted_NoPermission tests when zone has no permission.
-func TestIsRecordTypePermitted_NoPermission(t *testing.T) {
-	t.Parallel()
-	keyInfo := &KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{
-				ID:             1,
-				TokenID:        1,
-				ZoneID:         10,
-				RecordTypes:    []string{"A"},
-				AllowedActions: []string{"list_records"},
-			},
-		},
-	}
-
-	if IsRecordTypePermitted(keyInfo, 999, "A") {
-		t.Errorf("expected no permission for zone 999")
-	}
-}
-
-// TestGetPermittedRecordTypes tests getting record types for a zone.
+// TestGetPermittedRecordTypes: only an admin (no KeyInfo) is unrestricted.
+// Without a permission for the zone, or with one without types, nothing is
+// permitted.
 func TestGetPermittedRecordTypes(t *testing.T) {
 	t.Parallel()
-	testCases := []struct {
-		name      string
-		keyInfo   *KeyInfo
-		zoneID    int64
-		expected  []string
-		expectNil bool
+	key := func(perms ...*storage.Permission) *KeyInfo { return &KeyInfo{KeyID: 1, Permissions: perms} }
+	for _, tc := range []struct {
+		name         string
+		keyInfo      *KeyInfo
+		zoneID       int64
+		types        []string
+		unrestricted bool
 	}{
-		{
-			name: "specific record types",
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{
-						ID:          1,
-						TokenID:     1,
-						ZoneID:      10,
-						RecordTypes: []string{"A", "AAAA", "TXT"},
-					},
-				},
-			},
-			zoneID:    10,
-			expected:  []string{"A", "AAAA", "TXT"},
-			expectNil: false,
-		},
-		{
-			name: "all record types (empty list)",
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{
-						ID:          1,
-						TokenID:     1,
-						ZoneID:      10,
-						RecordTypes: []string{}, // Empty means all
-					},
-				},
-			},
-			zoneID:    10,
-			expected:  nil,
-			expectNil: true,
-		},
-		{
-			name: "wildcard zone",
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{
-						ID:          1,
-						TokenID:     1,
-						ZoneID:      0, // Wildcard
-						RecordTypes: []string{"TXT"},
-					},
-				},
-			},
-			zoneID:    10,
-			expected:  []string{"TXT"},
-			expectNil: false,
-		},
-		{
-			name:      "nil key info",
-			keyInfo:   nil,
-			zoneID:    10,
-			expected:  nil,
-			expectNil: true,
-		},
-		{
-			name: "no permission for zone",
-			keyInfo: &KeyInfo{
-				KeyID:   1,
-				KeyName: "test-key",
-				Permissions: []*storage.Permission{
-					{
-						ID:          1,
-						TokenID:     1,
-						ZoneID:      10,
-						RecordTypes: []string{"A"},
-					},
-				},
-			},
-			zoneID:    999,
-			expected:  nil,
-			expectNil: true,
-		},
-	}
-
-	for _, tc := range testCases {
+		{"admin", nil, 10, nil, true},
+		{"the types of the zone", key(&storage.Permission{ZoneID: 9, RecordTypes: []string{"MX"}},
+			&storage.Permission{ZoneID: 10, RecordTypes: []string{"A", "TXT"}}), 10, []string{"A", "TXT"}, false},
+		{"no permission", key(), 10, nil, false},
+		{"no permission for the zone", key(&storage.Permission{ZoneID: 10, RecordTypes: []string{"A"}}), 999, nil, false},
+		{"empty types", key(&storage.Permission{ZoneID: 10, RecordTypes: []string{}}), 10, nil, false},
+		{"zone 0 does not mean all zones", key(&storage.Permission{ZoneID: 0, RecordTypes: []string{"A"}}), 10, nil, false},
+		{"zone 0 is not a zone", key(&storage.Permission{ZoneID: 0, RecordTypes: []string{"A"}}), 0, nil, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result := GetPermittedRecordTypes(tc.keyInfo, tc.zoneID)
-
-			if tc.expectNil && result != nil {
-				t.Errorf("expected nil, got %v", result)
-				return
-			}
-
-			if !tc.expectNil && result == nil {
-				t.Errorf("expected non-nil result")
-				return
-			}
-
-			if result != nil && tc.expected != nil {
-				if len(result) != len(tc.expected) {
-					t.Errorf("expected %d types, got %d", len(tc.expected), len(result))
-					return
-				}
-
-				// Check each type
-				typeMap := make(map[string]bool)
-				for _, t := range result {
-					typeMap[t] = true
-				}
-
-				for _, expected := range tc.expected {
-					if !typeMap[expected] {
-						t.Errorf("expected type %s in result", expected)
-					}
-				}
+			types, unrestricted := GetPermittedRecordTypes(tc.keyInfo, tc.zoneID)
+			if !slices.Equal(types, tc.types) || unrestricted != tc.unrestricted {
+				t.Errorf("types %v, unrestricted %v; want %v, %v", types, unrestricted, tc.types, tc.unrestricted)
 			}
 		})
 	}

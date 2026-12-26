@@ -17,8 +17,8 @@ import (
 
 // --- Mock implementations for testing ---
 
-// authTestTokenStore implements storage.TokenStore for AuthMiddleware tests.
-// This is separate from mockTokenStore in bootstrap_test.go to allow for more
+// authTestTokenStore implements TokenStore and AdminTokenChecker for
+// AuthMiddleware tests. This is separate from mockstore to allow for more
 // detailed testing of different error conditions.
 type authTestTokenStore struct {
 	tokens        map[string]*storage.Token // keyed by hash
@@ -508,88 +508,6 @@ func TestAuthMiddleware_PermissionsLoadError(t *testing.T) {
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", rec.Code)
-	}
-}
-
-// --- RequireAdmin middleware tests ---
-
-func TestRequireAdmin_AdminUser(t *testing.T) {
-	t.Parallel()
-	tokenStore := newAuthTestTokenStore()
-	bootstrap := NewBootstrapService(tokenStore, "master-key")
-	middleware := NewAuthenticator(tokenStore, bootstrap)
-
-	handlerCalled := false
-	handler := middleware.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlerCalled = true
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	req := httptest.NewRequest("GET", "/api/tokens", nil)
-	ctx := WithAdmin(req.Context(), true)
-	req = req.WithContext(ctx)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
-	}
-	if !handlerCalled {
-		t.Error("handler should have been called")
-	}
-}
-
-func TestRequireAdmin_NonAdminUser(t *testing.T) {
-	t.Parallel()
-	tokenStore := newAuthTestTokenStore()
-	bootstrap := NewBootstrapService(tokenStore, "master-key")
-	middleware := NewAuthenticator(tokenStore, bootstrap)
-
-	handler := middleware.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("handler should not be called")
-	}))
-
-	req := httptest.NewRequest("GET", "/api/tokens", nil)
-	ctx := WithAdmin(req.Context(), false)
-	req = req.WithContext(ctx)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("status = %d, want 403", rec.Code)
-	}
-
-	var resp map[string]string
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-	if resp["error"] != "admin_required" {
-		t.Errorf("error = %q, want 'admin_required'", resp["error"])
-	}
-	if resp["message"] != "This endpoint requires an admin token." {
-		t.Errorf("message = %q, want 'This endpoint requires an admin token.'", resp["message"])
-	}
-}
-
-func TestRequireAdmin_NoContextValue(t *testing.T) {
-	t.Parallel()
-	tokenStore := newAuthTestTokenStore()
-	bootstrap := NewBootstrapService(tokenStore, "master-key")
-	middleware := NewAuthenticator(tokenStore, bootstrap)
-
-	handler := middleware.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("handler should not be called")
-	}))
-
-	req := httptest.NewRequest("GET", "/api/tokens", nil)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("status = %d, want 403", rec.Code)
 	}
 }
 
@@ -1371,12 +1289,15 @@ func TestAuthenticate_TokenExpiry(t *testing.T) {
 // authorization matrix found: an admin token has no permissions of its own,
 // so a KeyInfo for it filtered away every zone in GET /dnszone. Admins get
 // nil (not restricted); scoped tokens get their permissions, also when they
-// have none.
+// have none. A context without a token is not an admin and allows nothing.
 func TestGetKeyInfo_AdminIsUnrestricted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if GetKeyInfo(ctx) != nil {
-		t.Error("no token: want nil")
+	if ki := GetKeyInfo(ctx); ki == nil || len(ki.Permissions) != 0 {
+		t.Errorf("no token: got %+v, want an empty scope", ki)
+	}
+	if GetKeyInfo(WithAdmin(WithMasterKey(ctx, true), true)) != nil {
+		t.Error("master key: want nil (unrestricted)")
 	}
 	admin := WithToken(ctx, &storage.Token{ID: 1, IsAdmin: true})
 	if GetKeyInfo(admin) != nil {

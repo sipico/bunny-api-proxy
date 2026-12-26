@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,7 +109,7 @@ func TestZoneList_PagesAndSearch(t *testing.T) {
 		own = append(own, e.mock.AddZone(fmt.Sprintf("Own%d.example", i)))
 		e.mock.AddZone(fmt.Sprintf("own%d.foreign.example", i)) // matches the searches, but is not the token's
 	}
-	shuffled := []int64{own[6], own[2], own[0], own[4], own[1], own[5], own[3], own[0]}
+	shuffled := []int64{own[6], own[2], own[0], own[4], own[1], own[5], own[3]}
 	e.giveZones(t, shuffled...)
 
 	for _, tc := range []struct {
@@ -151,7 +152,8 @@ func TestZoneList_PagesAndSearch(t *testing.T) {
 }
 
 // TestZoneList_SameItemAsGetZone: a listed zone has the same fields as in
-// GET /dnszone/{id}, and the same as in bunny.net's own list.
+// GET /dnszone/{id}, and the same as in bunny.net's own list, except for the
+// two fields of a record that a scoped token gets as null.
 func TestZoneList_SameItemAsGetZone(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newMatrixEnv(t)
@@ -166,14 +168,14 @@ func TestZoneList_SameItemAsGetZone(t *testing.T) {
 	}
 	scoped := e.listZones(t, "all types", "")
 	admin := e.listZones(t, roleAdmin, "?search=allowed.example")
-	if len(admin.raw) != 1 || !bytes.Equal(admin.raw[0], scoped.raw[0]) {
+	hidden := regexp.MustCompile(`"(LinkName|EnviromentalVariables)":("[^"]*"|\[[^\]]*\])`)
+	if len(admin.raw) != 1 || !bytes.Equal(hidden.ReplaceAll(admin.raw[0], []byte(`"$1":null`)), scoped.raw[0]) {
 		t.Errorf("list for all types %s\ndiffers from the admin's %s", scoped.raw, admin.raw)
 	}
 }
 
 // TestZoneList_Permissions: a token sees the record types of its permission
-// for each zone, and without a permission no zones at all. (Permissions for
-// all zones are tested in internal/proxy: they can no longer be created.)
+// for each zone, and without a permission no zones at all.
 func TestZoneList_Permissions(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newMatrixEnv(t)
@@ -217,7 +219,7 @@ func TestZoneList_LimitedUpstreamKey(t *testing.T) {
 		{"another zone", []int64{ids.otherZone}, []int64{ids.allowedZone}, http.StatusBadGateway, nil},
 		{"none of the token's two zones", []int64{1}, []int64{ids.otherZone, ids.allowedZone}, http.StatusBadGateway, nil},
 		{"the token's zone, another one is deleted", []int64{ids.allowedZone, deleted}, []int64{deleted, ids.allowedZone}, http.StatusOK, []int64{ids.allowedZone}},
-		{"a deleted zone, the other one refused", []int64{deleted}, []int64{deleted, ids.allowedZone}, http.StatusOK, nil},
+		{"a deleted zone, the other one refused", []int64{deleted}, []int64{deleted, ids.allowedZone}, http.StatusBadGateway, nil},
 		{"all zones, the token's zone is deleted", nil, []int64{deleted}, http.StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,13 +275,11 @@ func (z *slowZones) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // zonesToken creates a token for zones 1 to n.
 func (p *timeoutProxy) zonesToken(t *testing.T, n int) string {
 	t.Helper()
-	zones := make([]int, n)
+	zones := make([]int64, n)
 	for i := range zones {
-		zones[i] = i + 1
+		zones[i] = int64(i + 1)
 	}
-	ids, _ := json.Marshal(zones)
-	return p.createToken(t, p.admin, fmt.Sprintf(
-		`{"name":"zones","is_admin":false,"zones":%s,"actions":["add_record"],"record_types":["TXT"]}`, ids))
+	return p.storeToken(t, "zones-token", zones...)
 }
 
 // TestZoneList_FailedZone: when one zone cannot be read, for another reason
@@ -313,8 +313,16 @@ func TestZoneList_FailedZone(t *testing.T) {
 			http.StatusBadGateway, "upstream authentication failed", 0},
 		{"503", answer(http.StatusServiceUnavailable, ""), true,
 			http.StatusBadGateway, "HTTP 503", 7 * time.Second}, // after 3 retries
+		{"429", answer(http.StatusTooManyRequests, ""), true,
+			http.StatusTooManyRequests, rateLimitAnswer, 0},
+		{"403 of a gateway", answer(http.StatusForbidden, "<html>"), true,
+			http.StatusBadGateway, "not allowed", 0},
+		{"another zone", answer(http.StatusOK, `{"Id":77,"Domain":"foreign.example"}`), true,
+			http.StatusBadGateway, "unexpected answer", 0},
+		{"null", answer(http.StatusOK, "null"), true,
+			http.StatusBadGateway, "not readable", 0},
 		{"not a zone", answer(http.StatusOK, "<html>"), true,
-			http.StatusInternalServerError, "internal server error", 0},
+			http.StatusBadGateway, "not readable", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

@@ -2,6 +2,7 @@ package bunny
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -109,5 +110,52 @@ func TestBunnyTime_UnmarshalJSON_InStruct(t *testing.T) {
 	expectedCreated := time.Date(2026, 2, 3, 13, 0, 0, 0, time.UTC)
 	if !zone.DateCreated.Equal(expectedCreated) {
 		t.Errorf("DateCreated = %v, want %v", zone.DateCreated, expectedCreated)
+	}
+}
+
+// What ParseRecordRequest reads is what AddRecord and UpdateRecord send.
+func TestParseRecordRequest(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`{"Type":3,"Ttl":0,"Tag":"","EnviromentalVariables":[]}`: `{"Type":3,"Ttl":0,"Tag":"","EnviromentalVariables":[]}`,
+		`{"type":0,"TYPE":3}`:                       `{"Type":3}`,
+		`{"Type":3,"Name":null,"Unknown":1,"Id":5}`: `{"Type":3}`,
+		`null`:                 `{}`,
+		`{"Type":3}{"Type":0}`: "",
+		`{"Type":"TXT"}`:       "",
+		``:                     "",
+	} {
+		req, err := ParseRecordRequest([]byte(body))
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: want an error", body)
+			}
+			continue
+		}
+		if sent, _ := json.Marshal(req); err != nil || string(sent) != want {
+			t.Errorf("%s: sends %s (%v), want %s", body, sent, err, want)
+		}
+	}
+}
+
+// TestIsKeyRefusal: only a 403 with bunny.net's own error key is about the
+// API key.
+func TestIsKeyRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&APIError{StatusCode: 403, ErrorKey: "scopedApiKey.forbidden"}, true},
+		{fmt.Errorf("get zone: %w", &APIError{StatusCode: 403, ErrorKey: "ScopedApiKey.Forbidden"}), true},
+		{&APIError{StatusCode: 403}, false},
+		{&APIError{StatusCode: 403, ErrorKey: "gateway"}, false},
+		{&APIError{StatusCode: 400, ErrorKey: "scopedApiKey.forbidden"}, false},
+		{ErrForbidden, false},
+		{nil, false},
+	} {
+		if got := IsKeyRefusal(tc.err); got != tc.want {
+			t.Errorf("IsKeyRefusal(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }

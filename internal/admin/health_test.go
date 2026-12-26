@@ -62,10 +62,6 @@ func (m *mockStorage) AddPermissionForToken(ctx context.Context, tokenID int64, 
 	return perm, nil
 }
 
-func (m *mockStorage) RemovePermission(ctx context.Context, permID int64) error {
-	return nil
-}
-
 func (m *mockStorage) RemovePermissionForToken(ctx context.Context, tokenID, permID int64) error {
 	return nil
 }

@@ -110,7 +110,7 @@ func TestCompleteWorkflow(t *testing.T) {
 	}
 
 	// Step 7: Delete one permission and verify
-	if err := s.RemovePermission(ctx, acmePerms[0].ID); err != nil {
+	if err := s.RemovePermissionForToken(ctx, acmeKeyID, acmePerms[0].ID); err != nil {
 		t.Fatalf("failed to delete permission: %v", err)
 	}
 
@@ -230,7 +230,7 @@ func TestPermissionLookup(t *testing.T) {
 	}
 
 	// Remove permission from token 1
-	if err := s.RemovePermission(ctx, perm1ID.ID); err != nil {
+	if err := s.RemovePermissionForToken(ctx, token1ID, perm1ID.ID); err != nil {
 		t.Fatalf("failed to remove permission: %v", err)
 	}
 
@@ -612,7 +612,7 @@ func TestConcurrentPermissionModifications(t *testing.T) {
 					return
 				}
 
-				if err := s.RemovePermission(ctx, permStruct.ID); err != nil {
+				if err := s.RemovePermissionForToken(ctx, tID, permStruct.ID); err != nil {
 					errors <- fmt.Errorf("failed to remove permission: %v", err)
 					return
 				}
