@@ -282,7 +282,7 @@ func TestValidateUnifiedToken(t *testing.T) {
 
 		token, err := h.validateUnifiedToken(context.Background(), knownToken)
 
-		if err != storage.ErrNotFound {
+		if !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 		if token != nil {

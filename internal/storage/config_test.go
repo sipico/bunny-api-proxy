@@ -3,6 +3,7 @@ package storage
 import (
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -54,7 +55,7 @@ func TestNewInitializesSchema(t *testing.T) {
 	var tableName string
 	err = storage.db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='tokens'").Scan(&tableName)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			t.Error("tokens table does not exist")
 		} else {
 			t.Fatalf("failed to check table: %v", err)

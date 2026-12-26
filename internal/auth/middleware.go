@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -133,6 +134,10 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 
 		// Parse the request to determine required permissions
 		req, err := ParseRequest(r)
+		if text, tooLarge := middleware.BodyTooLarge(err); tooLarge {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, text)
+			return
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return

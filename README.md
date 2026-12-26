@@ -443,6 +443,7 @@ All errors return JSON with a consistent structure:
 
 Common error codes:
 - `invalid_request` - Malformed request body or invalid parameters
+- `request_too_large` - The request body is larger than 1 MiB (1,048,576 bytes)
 - `invalid_credentials` - Missing or invalid API key
 - `admin_required` - Endpoint requires an admin token
 - `admin_only_field` - The record has a field that only an admin token may set

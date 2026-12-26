@@ -2,6 +2,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // BunnyClient defines the bunny.net API operations needed by the proxy.
@@ -109,6 +111,15 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	w.WriteHeader(status)
 	//nolint:errcheck
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// writeBodyError answers a request whose body is too large or not usable.
+func writeBodyError(w http.ResponseWriter, err error) {
+	if text, tooLarge := middleware.BodyTooLarge(err); tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, text)
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid request body")
 }
 
 // parseID returns the ID of a zone or record (what) in the path. If it cannot
@@ -346,7 +357,7 @@ func answerRecord(r *http.Request, record *bunny.Record) *bunny.Record {
 }
 
 // readRecordRequest reads the body of a request to add or update a record. If
-// it cannot, it answers 400 and returns nil.
+// it cannot, it answers 400 or 413 and returns nil.
 func readRecordRequest(w http.ResponseWriter, r *http.Request) *bunny.AddRecordRequest {
 	body, err := io.ReadAll(r.Body)
 	if err == nil {
@@ -355,7 +366,7 @@ func readRecordRequest(w http.ResponseWriter, r *http.Request) *bunny.AddRecordR
 			return req
 		}
 	}
-	writeError(w, http.StatusBadRequest, "invalid request body")
+	writeBodyError(w, err)
 	return nil
 }
 
@@ -558,8 +569,8 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Domain string `json:"Domain"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 
@@ -638,8 +649,8 @@ func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req bunny.UpdateZoneRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 
@@ -660,8 +671,8 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Name string `json:"Name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 
@@ -690,7 +701,14 @@ func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.client.ImportRecords(r.Context(), zoneID, r.Body, r.Header.Get("Content-Type"))
+	// Read it first, so that bunny.net gets nothing of a body that is too large
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeBodyError(w, err)
+		return
+	}
+
+	result, err := h.client.ImportRecords(r.Context(), zoneID, bytes.NewReader(body), r.Header.Get("Content-Type"))
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
@@ -793,8 +811,8 @@ func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Domain string `json:"Domain"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 
@@ -836,8 +854,8 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 // Admin only — operational/maintenance action.
 func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
 	var req bunny.DNSScanRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 	if req.Domain != nil && *req.Domain == "" {

@@ -171,7 +171,7 @@ volumes:
     driver: local
 ```
 
-When stopped, the proxy first finishes the requests in progress, for at most 45 seconds. By default, Docker kills it after 10 seconds and Kubernetes after 30. So the examples in this guide give it 50 seconds: `stop_grace_period: 50s` in Docker Compose, `terminationGracePeriodSeconds: 50` in Kubernetes and `TimeoutStopSec=50s` in systemd. With `docker run`, add `--stop-timeout 50`.
+When stopped, the proxy first finishes the requests in progress, for at most 45 seconds. A second signal (Ctrl-C again) stops it at once. By default, Docker kills it after 10 seconds and Kubernetes after 30. So the examples in this guide give it 50 seconds: `stop_grace_period: 50s` in Docker Compose, `terminationGracePeriodSeconds: 50` in Kubernetes and `TimeoutStopSec=50s` in systemd. With `docker run`, add `--stop-timeout 50`.
 
 ### Environment File
 

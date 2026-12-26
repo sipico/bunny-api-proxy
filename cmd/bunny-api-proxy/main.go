@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -29,10 +30,26 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// version is logged at startup. It is set at build time by the release and
-// image workflows (go build -ldflags "-X main.version=2026.11.1"); a plain
-// go build reports "dev".
-var version = "dev"
+// noVersion is the version of a build that does not know its version.
+const noVersion = "dev"
+
+// version is set at build time by the release and image workflows and the
+// Dockerfile (go build -ldflags "-X main.version=2026.11.1"). For other builds
+// see buildVersion.
+var version = noVersion
+
+// buildVersion returns the version that is logged at startup: the one set at
+// build time, or else the one that Go writes into a binary built in a Git
+// repository (v0.0.0-<time>-<commit>).
+func buildVersion(set string, info *debug.BuildInfo) string {
+	if set != "" && set != noVersion {
+		return set
+	}
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return noVersion
+	}
+	return info.Main.Version
+}
 
 const (
 	// requestDeadline is the time for all work of one request, including
@@ -148,8 +165,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 
+	info, _ := debug.ReadBuildInfo() // nil if there is none
 	logger.Info("Server starting",
-		"version", version,
+		"version", buildVersion(version, info),
 		"logLevel", cfg.LogLevel,
 		"listenAddr", cfg.ListenAddr,
 	)
@@ -272,53 +290,57 @@ func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server 
 	}
 }
 
-// startServersAndWaitForShutdown starts the main server on mainListener and handles graceful shutdown for both servers
+// startServersAndWaitForShutdown starts the main server on mainListener and
+// runs both servers until a signal arrives or one of them fails. Then it shuts
+// both down, the main one first: a server takes no new requests, and gets time
+// to finish those in progress. A second signal ends the process at once. If a
+// server failed, it returns that error.
 func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, mainListener net.Listener, metricsServer *http.Server, metricsErrors chan error) error {
 	// Before the first request is answered, so that a signal always gives a graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopNotify := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopNotify()
 
 	logger.Info("Server listening", "address", mainServer.Addr)
 
-	// Channel to signal server shutdown
-	mainErrors := make(chan error, 1)
-
 	// Start main server in a goroutine
+	mainErrors := make(chan error, 1)
 	go func() {
 		mainErrors <- mainServer.Serve(mainListener)
 	}()
 
-	// Wait for shutdown signal or server error
+	var failure error
 	select {
 	case err := <-mainErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err)
-		}
+		failure = fmt.Errorf("server error: %w", err)
 	case err := <-metricsErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("metrics server error: %w", err)
-		}
-	case sig := <-sigChan:
-		logger.Info("Received signal, shutting down", "signal", sig.String())
-
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-
-		// Shut down both servers
-		mainErr := mainServer.Shutdown(shutdownCtx)
-		metricsErr := metricsServer.Shutdown(shutdownCtx)
-
-		if mainErr != nil {
-			return fmt.Errorf("main server shutdown failed: %w", mainErr) // coverage-ignore: shutdown errors during signal handling rarely occur in tests
-		}
-		if metricsErr != nil {
-			return fmt.Errorf("metrics server shutdown failed: %w", metricsErr) // coverage-ignore: metrics shutdown errors during signal handling rarely occur in tests
-		}
-
-		logger.Info("Server shut down gracefully")
+		failure = fmt.Errorf("metrics server error: %w", err)
+	case <-ctx.Done():
+	}
+	stopNotify() // from now on, a signal ends the process
+	if failure != nil {
+		logger.Error("A listener failed, shutting down", "error", failure)
+	} else {
+		logger.Info("Received signal, shutting down", "signal", context.Cause(ctx).Error())
 	}
 
+	// Graceful shutdown with timeout. A server that failed has nothing left to
+	// do, and its Shutdown returns at once.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
+	mainErr := mainServer.Shutdown(shutdownCtx)
+	metricsErr := metricsServer.Shutdown(shutdownCtx)
+
+	if mainErr != nil {
+		mainErr = fmt.Errorf("main server shutdown failed: %w", mainErr) // coverage-ignore: only when a request takes longer than serverShutdownTimeout
+	}
+	if metricsErr != nil {
+		metricsErr = fmt.Errorf("metrics server shutdown failed: %w", metricsErr) // coverage-ignore: only when a request takes longer than serverShutdownTimeout
+	}
+	if err := errors.Join(failure, mainErr, metricsErr); err != nil {
+		return err
+	}
+
+	logger.Info("Server shut down gracefully")
 	return nil
 }
 

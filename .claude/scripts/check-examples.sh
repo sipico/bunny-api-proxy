@@ -114,14 +114,18 @@ check_manifest() {
     echo "an empty storage class turns automatic provisioning off"
     return 1
   fi
+  # One place per file: kubeconform keeps no answer "not found", so it would ask
+  # the first place again in every run. No file has types from both places.
+  local schemas="$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+  if grep -qE '^apiVersion: *(traefik\.io|cert-manager\.io)/' "$1"; then
+    schemas="$CRD_SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+  fi
   # Only a failed download is tried again; a wrong manifest fails at once
   for pause in 5 10 20 ""; do
     rc=0
     out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" -cache "$schema_cache" \
-      -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
-      -schema-location "$CRD_SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
-      - < "$1" 2>&1) || rc=1
-    [[ $out =~ (failed|error\ while)\ downloading\ schema && ! $out =~ Invalid:\ [1-9] ]] || break
+      -schema-location "$schemas" - < "$1" 2>&1) || rc=1
+    [[ $out =~ (failed|error\ while)\ downloading\ schema|failed\ parsing\ schema && ! $out =~ Invalid:\ [1-9] ]] || break
     if [ -z "$pause" ]; then
       echo "$out"
       echo "NOT CHECKED: the schemas could not be downloaded, also not after 4 attempts"

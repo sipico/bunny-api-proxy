@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -64,7 +63,7 @@ func (f *fakeUpstream) list(_ context.Context, zoneID int64, opts *bunny.ListRec
 
 func listRecords(t *testing.T, up *fakeUpstream, query string, key *auth.KeyInfo) (int, bunny.ListRecordsResponse, string) {
 	t.Helper()
-	h := NewHandler(&mockBunnyClient{listRecordsFunc: up.list}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(&mockBunnyClient{listRecordsFunc: up.list}, slog.New(slog.DiscardHandler))
 	path := "/dnszone/123/records"
 	if query != "" {
 		path += "?" + query
@@ -184,7 +183,7 @@ func TestHandleListRecords_InvalidInput(t *testing.T) {
 		}
 	}
 
-	h := NewHandler(&mockBunnyClient{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(&mockBunnyClient{}, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	h.HandleListRecords(w, newTestRequest(http.MethodGet, "/dnszone/abc/records", nil, map[string]string{"zoneID": "abc"}))
 	if w.Code != http.StatusBadRequest {
@@ -213,7 +212,7 @@ func TestHandleListRecords_StopsOnRunawayUpstream(t *testing.T) {
 		calls++
 		return &bunny.ListRecordsResponse{HasMoreItems: true, Items: []bunny.Record{{ID: int64(opts.Page)}}}, nil
 	}
-	h := NewHandler(&mockBunnyClient{listRecordsFunc: runaway}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(&mockBunnyClient{listRecordsFunc: runaway}, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	h.HandleListRecords(w, newTestRequest(http.MethodGet, "/dnszone/123/records", nil, map[string]string{"zoneID": "123"}))
 	if w.Code != http.StatusOK || calls != recordsMaxPages {

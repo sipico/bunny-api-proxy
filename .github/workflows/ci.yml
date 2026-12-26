@@ -156,6 +156,13 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
 
+      - name: Check the development tools
+        # Nothing else in CI uses this module, and Dependabot updates it
+        working-directory: tools
+        run: |
+          go mod tidy -diff
+          go build -o /dev/null tool
+
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
         with:

@@ -267,7 +267,7 @@ func TestConcurrentAccess(t *testing.T) {
 			keyHash := fmt.Sprintf("hash_%d", index)
 			_, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", index), false, keyHash)
 			if err != nil {
-				errors <- fmt.Errorf("failed to create token %d: %v", index, err)
+				errors <- fmt.Errorf("failed to create token %d: %w", index, err)
 			}
 		}(i)
 	}
@@ -281,7 +281,7 @@ func TestConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			_, err := s.ListTokens(ctx)
 			if err != nil {
-				errors <- fmt.Errorf("failed to list tokens: %v", err)
+				errors <- fmt.Errorf("failed to list tokens: %w", err)
 			}
 		}()
 	}
@@ -296,7 +296,7 @@ func TestConcurrentAccess(t *testing.T) {
 			keyHash := fmt.Sprintf("hash_%d", index)
 			_, err := s.GetTokenByHash(ctx, keyHash)
 			if err != nil {
-				errors <- fmt.Errorf("failed to get token %d: %v", index, err)
+				errors <- fmt.Errorf("failed to get token %d: %w", index, err)
 			}
 		}(i)
 	}
@@ -549,7 +549,7 @@ func TestConcurrentWriteContention(t *testing.T) {
 				keyHash := fmt.Sprintf("contention_hash_%d_%d", index, j)
 				_, err := s.CreateToken(ctx, fmt.Sprintf("Token %d-%d", index, j), false, keyHash)
 				if err != nil {
-					errors <- fmt.Errorf("failed to create token %d-%d: %v", index, j, err)
+					errors <- fmt.Errorf("failed to create token %d-%d: %w", index, j, err)
 				} else {
 					atomic.AddInt32(&successCount, 1)
 				}
@@ -608,12 +608,12 @@ func TestConcurrentPermissionModifications(t *testing.T) {
 				}
 				permStruct, err := s.AddPermissionForToken(ctx, tID, perm)
 				if err != nil {
-					errors <- fmt.Errorf("failed to add permission: %v", err)
+					errors <- fmt.Errorf("failed to add permission: %w", err)
 					return
 				}
 
 				if err := s.RemovePermissionForToken(ctx, tID, permStruct.ID); err != nil {
-					errors <- fmt.Errorf("failed to remove permission: %v", err)
+					errors <- fmt.Errorf("failed to remove permission: %w", err)
 					return
 				}
 			}
@@ -662,7 +662,7 @@ func TestConcurrentReadWriteContention(t *testing.T) {
 				keyHash := fmt.Sprintf("write_contention_hash_%d_%d", index, j)
 				_, err := s.CreateToken(ctx, fmt.Sprintf("Writer Token %d-%d", index, j), false, keyHash)
 				if err != nil {
-					errors <- fmt.Errorf("writer %d failed: %v", index, err)
+					errors <- fmt.Errorf("writer %d failed: %w", index, err)
 				}
 			}
 		}(i)
@@ -676,7 +676,7 @@ func TestConcurrentReadWriteContention(t *testing.T) {
 			for j := 0; j < 10; j++ {
 				_, err := s.ListTokens(ctx)
 				if err != nil {
-					errors <- fmt.Errorf("reader %d failed: %v", index, err)
+					errors <- fmt.Errorf("reader %d failed: %w", index, err)
 				}
 				time.Sleep(time.Millisecond)
 			}
@@ -722,7 +722,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 		go func(index int) {
 			defer wg.Done()
 			if err := s.DeleteToken(ctx, tokenIDs[index]); err != nil {
-				errors <- fmt.Errorf("failed to delete token %d: %v", index, err)
+				errors <- fmt.Errorf("failed to delete token %d: %w", index, err)
 			}
 		}(i)
 	}
@@ -734,7 +734,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 			defer wg.Done()
 			tokens, err := s.ListTokens(ctx)
 			if err != nil {
-				errors <- fmt.Errorf("failed to list tokens: %v", err)
+				errors <- fmt.Errorf("failed to list tokens: %w", err)
 				return
 			}
 			// Verify consistency: should have somewhere between 15 and 30 tokens
@@ -782,7 +782,7 @@ func TestHighWriteLoadWithMixedOperations(t *testing.T) {
 					keyHash := fmt.Sprintf("load_hash_%d_%d", goroutineID, i)
 					_, err := s.CreateToken(ctx, fmt.Sprintf("Load Token %d-%d", goroutineID, i), i%5 == 0, keyHash)
 					if err != nil {
-						errors <- fmt.Errorf("g%d: create token failed: %v", goroutineID, err)
+						errors <- fmt.Errorf("g%d: create token failed: %w", goroutineID, err)
 					}
 
 				case 1: // Add permission
@@ -797,14 +797,14 @@ func TestHighWriteLoadWithMixedOperations(t *testing.T) {
 						}
 						_, err := s.AddPermissionForToken(ctx, tokenID, perm)
 						if err != nil {
-							errors <- fmt.Errorf("g%d: add permission failed: %v", goroutineID, err)
+							errors <- fmt.Errorf("g%d: add permission failed: %w", goroutineID, err)
 						}
 					}
 
 				case 2: // List operations
 					_, err := s.ListTokens(ctx)
 					if err != nil {
-						errors <- fmt.Errorf("g%d: list tokens failed: %v", goroutineID, err)
+						errors <- fmt.Errorf("g%d: list tokens failed: %w", goroutineID, err)
 					}
 				}
 			}

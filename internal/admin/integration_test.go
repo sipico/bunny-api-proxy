@@ -40,7 +40,7 @@ func newTestServer(t *testing.T) *testServer {
 
 	// Create handler
 	logLevel := new(slog.LevelVar)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.DiscardHandler)
 	h := NewHandler(store, logLevel, logger)
 
 	// Create bootstrap service and set it on handler
