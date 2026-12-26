@@ -12,10 +12,10 @@ import (
 // Returns the redacted value suitable for logging.
 //
 // Rules:
-// - Password/secret headers, cookies and Proxy-Authorization, which usually
-//   holds a password: "[REDACTED]" (no partial reveal)
-// - Token/API key headers: "****" + last4chars (e.g., "****ab3f")
-// - Other headers: returned unchanged
+//   - Password/secret headers, cookies and Proxy-Authorization, which usually
+//     holds a password: "[REDACTED]" (no partial reveal)
+//   - Token/API key headers: "****" + last4chars (e.g., "****ab3f")
+//   - Other headers: returned unchanged
 func MaskHeader(name, value string) string {
 	lowerName := strings.ToLower(name)
 
