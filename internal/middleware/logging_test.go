@@ -93,7 +93,7 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 	middleware := HTTPLogging(logger, nil)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Set("Authorization", "Bearer secret-token-12345")
+	req.Header.Set("Authorization", "Bearer secret-token-xyzzy")
 	req.Header.Set("User-Agent", "test-client")
 	rec := httptest.NewRecorder()
 
@@ -102,12 +102,12 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 	logOutput := buf.String()
 
 	// Should NOT contain full token
-	if strings.Contains(logOutput, "secret-token-12345") {
+	if strings.Contains(logOutput, "secret-token-xyzzy") {
 		t.Error("Full authorization token should be masked")
 	}
 
 	// Nor a part of it
-	if strings.Contains(logOutput, "2345") || !strings.Contains(logOutput, "[REDACTED]") {
+	if strings.Contains(logOutput, "yzzy") || !strings.Contains(logOutput, "[REDACTED]") {
 		t.Error("Should show no part of the token")
 	}
 
