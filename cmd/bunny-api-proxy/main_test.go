@@ -1439,8 +1439,14 @@ func startRun(t *testing.T) (opened map[string]net.Listener, result <-chan error
 }
 
 // TestRun runs the real server: the proxy and the metrics each have their own
-// address, and SIGTERM stops both and ends run without an error.
+// address, and SIGTERM or SIGINT stops both and ends run without an error.
 func TestRun(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) { testRun(t, sig) })
+	}
+}
+
+func testRun(t *testing.T, sig syscall.Signal) {
 	logs := captureStdout(t)
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	mock := mockbunny.New()
@@ -1477,11 +1483,11 @@ func TestRun(t *testing.T) {
 		}
 	}
 
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-result; err != nil {
-		t.Errorf("run after SIGTERM: %v", err)
+		t.Errorf("run after the signal: %v", err)
 	}
 	for address, listener := range opened {
 		if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
@@ -1492,6 +1498,35 @@ func TestRun(t *testing.T) {
 		if !strings.Contains(logs(), want) {
 			t.Errorf("%q is not in the log: %s", want, logs())
 		}
+	}
+}
+
+// TestRun_ServerFails: when one of the servers stops by itself, run ends with
+// an error that says which one, so that the process does not go on without it.
+func TestRun_ServerFails(t *testing.T) {
+	for address, want := range map[string]string{"main.example:1": "server error: ", "metrics.example:2": "metrics server error: "} {
+		t.Run(address, func(t *testing.T) {
+			t.Setenv("BUNNY_API_KEY", "test-key")
+			t.Setenv("BUNNY_API_URL", "http://bunny.invalid")
+			t.Setenv("DATABASE_PATH", ":memory:")
+			t.Setenv("LISTEN_ADDR", "main.example:1")
+			t.Setenv("METRICS_LISTEN_ADDR", "metrics.example:2")
+			opened, result := startRun(t)
+			for _, listener := range opened {
+				defer listener.Close()
+			}
+			if err := opened[address].Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-result:
+				if err == nil || !strings.HasPrefix(err.Error(), want) {
+					t.Errorf("run = %v, want %q", err, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("run goes on without the server")
+			}
+		})
 	}
 }
 
@@ -1513,8 +1548,21 @@ func TestRun_AddressInUse(t *testing.T) {
 			t.Setenv("DATABASE_PATH", ":memory:")
 			t.Setenv(tc.setting, used.Addr().String())
 			t.Setenv(tc.other, "127.0.0.1:0")
-			if err := run(net.Listen); err == nil || !strings.HasPrefix(err.Error(), tc.want) || !errors.Is(err, syscall.EADDRINUSE) {
+			var opened []net.Listener
+			err := run(func(network, address string) (net.Listener, error) {
+				l, err := net.Listen(network, address)
+				if err == nil {
+					opened = append(opened, l)
+				}
+				return l, err
+			})
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || !errors.Is(err, syscall.EADDRINUSE) {
 				t.Errorf("run = %v, want %q and address already in use", err, tc.want)
+			}
+			for _, l := range opened {
+				if err := l.Close(); !errors.Is(err, net.ErrClosed) {
+					t.Errorf("the other server's port is still open (%v)", err)
+				}
 			}
 		})
 	}

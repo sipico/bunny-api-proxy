@@ -292,11 +292,11 @@ func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server
 	select {
 	case err := <-mainErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err) // coverage-ignore: server startup errors rarely occur in tests
+			return fmt.Errorf("server error: %w", err)
 		}
 	case err := <-metricsErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("metrics server error: %w", err) // coverage-ignore: metrics server startup errors rarely occur in tests
+			return fmt.Errorf("metrics server error: %w", err)
 		}
 	case sig := <-sigChan:
 		logger.Info("Received signal, shutting down", "signal", sig.String())
@@ -359,6 +359,7 @@ func run(listen func(network, address string) (net.Listener, error)) error {
 	}
 	metricsListener, err := listen("tcp", metricsServer.Addr)
 	if err != nil {
+		_ = mainListener.Close() //nolint:errcheck // run ends with the more important error
 		return fmt.Errorf("metrics server error: %w", err)
 	}
 
