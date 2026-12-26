@@ -409,6 +409,35 @@ func TestMaskEnvironmentVariables(t *testing.T) {
 	}
 }
 
+// TestMaskEnvironmentVariables_UnusualForms: Go's JSON decoder also accepts the
+// name with escaped characters, and a client can send any value or text.
+func TestMaskEnvironmentVariables_UnusualForms(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"\u0045nviromentalVariables":[{"Value":"hidden"}],"Ttl":5}`:                 `{"\u0045nviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`{"EnviromentalVariable\u017f":[{"Value":"hidden"}]}`:                         `{"EnviromentalVariable\u017f":"[REDACTED]"}`,
+		`{"EnviromentalVariables":{"KEY":"hidden"},"Ttl":5}`:                          `{"EnviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`{"EnviromentalVariables":"hidden","Ttl":5}`:                                  `{"EnviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`{"EnviromentalVariables":123,"Ttl":5}`:                                       `{"EnviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`{"EnviromentalVariables":[["x"],"hidden"],"Ttl":5}`:                          `{"EnviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`[{"EnviromentalVariables":["hidden"]},{"EnviromentalVariables":["hidden"]}]`: `[{"EnviromentalVariables":"[REDACTED]"},{"EnviromentalVariables":"[REDACTED]"}]`,
+		// Not valid JSON: rather too much than too little.
+		`{"EnviromentalVariables":[}"hidden"],"Ttl":5}`:   `{"EnviromentalVariables":"[REDACTED]","Ttl":5}`,
+		`{"EnviromentalVariables":[{"KEY":"hidden"],"a"}`: `{"EnviromentalVariables":"[REDACTED]"`,
+		`" {"EnviromentalVariables":["hidden"]}`:          `" {"EnviromentalVariables":"[REDACTED]"}`,
+		`{"EnviromentalVariables":"hidden\`:               `{"EnviromentalVariables":"[REDACTED]"`,
+		`{"a\"EnviromentalVariables":["hidden"]}`:         `{"a\"EnviromentalVariables":"[REDACTED]"}`,
+		// Nothing to hide
+		`{"EnviromentalVariables":[ ],"Ttl":5}`:    `{"EnviromentalVariables":[ ],"Ttl":5}`,
+		`{"EnviromentalVariables":null}`:           `{"EnviromentalVariables":null}`,
+		`{"Name":"EnviromentalVariables","Ttl":5}`: `{"Name":"EnviromentalVariables","Ttl":5}`,
+		`{"EnviromentalVariables":`:                `{"EnviromentalVariables":`,
+	} {
+		if got := string(MaskEnvironmentVariables([]byte(body))); got != want {
+			t.Errorf("%s\n got %s\nwant %s", body, got, want)
+		}
+	}
+}
+
 func TestMaskQuery(t *testing.T) {
 	t.Parallel()
 	for query, want := range map[string]string{

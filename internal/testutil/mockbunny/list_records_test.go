@@ -71,7 +71,10 @@ func TestHandleListRecords(t *testing.T) {
 	if _, out := get("type=3&search=dmarc"); out.TotalItems != 1 || out.Items[0].Name != "_dmarc" {
 		t.Errorf("type+search: %+v", out)
 	}
-	for _, bad := range []string{"page=0", "page=x", "perPage=4", "perPage=1001", "type=16", "type=x"} {
+	if _, out := get("search=list.example"); out.TotalItems != 6 { // the domain is part of every full name
+		t.Errorf("search for the domain: %+v", out)
+	}
+	for _, bad := range []string{"page=0", "page=x", "search=%20", "perPage=4", "perPage=1001", "type=16", "type=x"} {
 		if code, _ := get(bad); code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", bad, code)
 		}

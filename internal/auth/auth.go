@@ -289,6 +289,27 @@ func RecordRefusal(keyInfo *KeyInfo, zoneID int64, record *bunny.Record) string 
 	return ""
 }
 
+// PermittedRecordTypes returns the numbers of the record types that the key may
+// use in a zone. It has no list for an admin (keyInfo nil), who may use all of
+// them: callers check that first.
+func PermittedRecordTypes(keyInfo *KeyInfo, zoneID int64) []int {
+	if keyInfo == nil {
+		return nil
+	}
+	perm := findZonePermission(keyInfo, zoneID)
+	if perm == nil {
+		return nil
+	}
+	names := usableRecordTypes(perm)
+	var types []int
+	for t := 0; MapRecordTypeToString(t) != ""; t++ {
+		if slices.Contains(names, MapRecordTypeToString(t)) {
+			types = append(types, t)
+		}
+	}
+	return types
+}
+
 // usableRecordTypes returns the record types of a permission without empty
 // ones, which versions up to 2026.11.1 accept. They must match nothing, but
 // "" is also what MapRecordTypeToString returns for a type it does not know.

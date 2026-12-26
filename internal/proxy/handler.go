@@ -1019,6 +1019,9 @@ const (
 // them, and pages the result itself: TotalItems and HasMoreItems describe
 // only what the token may see. It keeps only the records of the requested page.
 //
+// For a scoped token the proxy applies type and search itself, see
+// scopedListOptions.
+//
 // There is no limit on the number of bunny.net pages: a part of the list would
 // look like all of it. The deadline of the request ends a list that is too
 // long, or a HasMoreItems that stays true, with an error.
@@ -1044,14 +1047,34 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	upstream := bunny.ListRecordsOptions{PerPage: recordsMaxPerPage, Search: q.Get("search")}
+	wanted := bunny.ListRecordsOptions{PerPage: recordsMaxPerPage, Search: q.Get("search")}
 	if v := q.Get("type"); v != "" {
 		t, err := strconv.Atoi(v)
 		if err != nil || auth.MapRecordTypeToString(t) == "" {
 			writeError(w, http.StatusBadRequest, "invalid type parameter: must be a bunny.net record type (0-15)")
 			return
 		}
-		upstream.Type = &t
+		wanted.Type = &t
+	}
+	keyInfo := auth.GetKeyInfo(r.Context())
+	upstream := wanted
+	search, domain := "", "" // what the proxy searches for itself, in which zone
+	if keyInfo != nil {
+		if wanted.Search != "" && strings.TrimSpace(wanted.Search) == "" { // like bunny.net
+			writeError(w, http.StatusBadRequest, "invalid search parameter: must not be blank")
+			return
+		}
+		upstream = scopedListOptions(wanted, keyInfo, zoneID)
+		if wanted.Search != "" {
+			// The search needs the domain, which is not in the list. The order of
+			// the records in the zone is another one than in the list.
+			zone, err := h.getZone(r.Context(), zoneID)
+			if err != nil {
+				handleBunnyError(w, r, err)
+				return
+			}
+			search, domain = strings.ToLower(wanted.Search), strings.ToLower(zone.Domain)
+		}
 	}
 
 	// Read every matching record from bunny.net, count the visible ones, and
@@ -1068,7 +1091,12 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 			handleBunnyError(w, r, err)
 			return
 		}
-		for _, record := range filterRecordsByPermission(resp.Items, auth.GetKeyInfo(r.Context()), zoneID) {
+		// Search only in what the token may see: the time must not depend on
+		// how many hidden records match.
+		for _, record := range filterRecordsByPermission(resp.Items, keyInfo, zoneID) {
+			if wanted.Type != nil && record.Type != *wanted.Type || search != "" && !foundBy(search, record, domain) {
+				continue
+			}
 			if total/perPage == page-1 { // page*perPage could overflow
 				items = append(items, record)
 			}
@@ -1086,6 +1114,39 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		HasMoreItems: (total-1)/perPage >= page, // the last record is on a later page
 		Items:        items,
 	})
+}
+
+// scopedListOptions returns what to ask bunny.net for a scoped token that wants
+// a list of records. How long the answer takes depends on the number of records
+// in it, also of those that the token may not see. With a search text in it,
+// the token could find out the names and values of hidden records by trying
+// texts, and with a type that it may not use, how many of them there are. So
+// the search text is never sent, and a type only if the token may see all
+// records of it: not if its permission is limited to names. A token with only
+// one type always gets the same list, whatever it asks for.
+func scopedListOptions(wanted bunny.ListRecordsOptions, keyInfo *auth.KeyInfo, zoneID int64) bunny.ListRecordsOptions {
+	permitted := auth.PermittedRecordTypes(keyInfo, zoneID)
+	wanted.Search = ""
+	switch {
+	case len(permitted) == 1:
+		wanted.Type = &permitted[0]
+	case auth.LimitsRecordNames(keyInfo, zoneID), wanted.Type != nil && !slices.Contains(permitted, *wanted.Type):
+		wanted.Type = nil
+	}
+	return wanted
+}
+
+// foundBy reports whether bunny.net finds the record with this text: it is
+// part of its full name (with the domain of the zone) or of its value, in upper
+// or lower case. The text and the domain must be in lower case here. This is
+// measured, not documented, see TestE2E_ListRecords_Search.
+func foundBy(search string, record bunny.Record, domain string) bool {
+	host := domain
+	if name := text(record.Name); name != "" {
+		host = name + "." + domain
+	}
+	return strings.Contains(strings.ToLower(host), search) ||
+		strings.Contains(strings.ToLower(text(record.Value)), search)
 }
 
 // logRecordChange logs which token changed a record, without its value. An

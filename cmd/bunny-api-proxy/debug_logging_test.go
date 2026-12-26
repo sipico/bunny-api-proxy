@@ -231,6 +231,15 @@ func TestDebugLogging_EnvironmentVariablesAreMasked(t *testing.T) {
 		t.Fatalf("read zone: %d %s", status, body)
 	}
 
+	// Unusual forms, also ones that the proxy refuses: it logs the request first.
+	for _, field := range []string{
+		`"\u0045nviromentalVariables":[{"Name":"KEY","Value":"` + secret + `"}]`,
+		`"EnviromentalVariables":{"KEY":"` + secret + `"}`,
+		`"EnviromentalVariables":"` + secret + `"`,
+	} {
+		e.do(roleAdmin, http.MethodPut, zone+"/records", `{"Type":11,"Name":"script-record-2","Value":"v",`+field+`}`)
+	}
+
 	seen := map[string]bool{}
 	for line := range strings.Lines(logs()) {
 		if strings.Contains(line, secret) {

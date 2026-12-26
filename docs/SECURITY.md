@@ -536,6 +536,14 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 - Master key: SHA-256 hash compared with `crypto/subtle.ConstantTimeCompare`; every request performs the same checks, so the master key cannot be identified by timing (CWE-208)
 - Admin and scoped tokens: the SHA-256 hash of the provided key is looked up through the database index. An attacker never compares secret bytes directly, so there is no byte-by-byte timing signal
 
+#### Timing Attacks on Hidden Records
+
+**Threat**: A scoped token measures response times to find out about records that it may not see
+
+**Mitigation**:
+- The names, values and types of hidden records: the proxy does not send the `search` text of a scoped token to bunny.net, and a `type` only if the token may see all records of that type. For a token with only one type, the proxy always asks for that type. So the answer takes the same time whether a hidden record matches or not
+- **Not hidden**: roughly how many records a zone has, and for a token with only one record type, how many of that type. bunny.net always sends a whole zone, also when the proxy only needs it to check a permission, and that takes longer for a large zone. Use a separate zone if this matters
+
 #### SQL Injection
 
 **Threat**: Malicious input in zone IDs or key names could alter database queries

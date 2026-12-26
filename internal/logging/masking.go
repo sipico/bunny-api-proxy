@@ -2,10 +2,10 @@
 package logging
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -121,17 +121,116 @@ func maskJSONValue(value any, allowlist map[string]bool) any {
 	}
 }
 
-// environmentVariables matches the EnviromentalVariables of a record (bunny.net's
-// spelling, or the correct one) up to the end of the array, or of a body that was cut off.
-var environmentVariables = regexp.MustCompile(
-	`(?is)("Environ?mentalVariables"\s*:\s*)\[(?:[^\]"]|"(?:[^"\\]|\\.)*(?:"|\\?$))+(?:\]|$)`)
+// environmentVariables are the names of a record's environment variables:
+// bunny.net's spelling, and the correct one.
+var environmentVariables = []string{"EnviromentalVariables", "EnvironmentalVariables"}
+
+// maxNameLiteral is the longest way to write such a name in JSON: every
+// character as \u0045.
+const maxNameLiteral = len(`\u0045`)*len("EnvironmentalVariables") + len(`""`)
 
 // MaskEnvironmentVariables redacts the environment variables of Script records
 // in a DNS API body: they are settings of an edge script and can be secrets.
 // It works on the text, so that the rest of the body is logged as it was sent,
-// also when it is cut off.
+// also when it is cut off or not valid JSON. The name counts as in Go's JSON
+// decoder: in upper or lower case, and with escaped characters. The value is
+// redacted whatever it is, except null and an empty list. A name that ends in
+// this name after an escaped quote is redacted too: rather that, than missing
+// one in a body that is not valid JSON.
 func MaskEnvironmentVariables(body []byte) []byte {
-	return environmentVariables.ReplaceAll(body, []byte(`${1}"[REDACTED]"`))
+	var out []byte
+	done := 0 // body[:done] is in out
+	for i := 0; i < len(body); i++ {
+		if body[i] != '"' {
+			continue
+		}
+		start := environmentVariablesValue(body, i)
+		if start < 0 {
+			continue
+		}
+		end := skipJSONValue(body, start)
+		switch value := string(bytes.TrimSpace(body[start:end])); {
+		case value == "null", value == "", strings.HasPrefix(value, "[") && strings.Trim(value, "[] \t\r\n") == "":
+		default:
+			out = append(append(out, body[done:start]...), `"`+redacted+`"`...)
+			done = end
+		}
+		i = max(i, end-1)
+	}
+	if done == 0 {
+		return body
+	}
+	return append(out, body[done:]...)
+}
+
+// environmentVariablesValue returns where the value of the environment
+// variables starts if their name starts at body[i], or else -1.
+func environmentVariablesValue(body []byte, i int) int {
+	if i+1 == len(body) || strings.IndexByte(`eE\`, body[i+1]) < 0 {
+		return -1 // the usual case, without decoding
+	}
+	length := bytes.IndexByte(body[i+1:min(len(body), i+maxNameLiteral)], '"')
+	if length < 0 {
+		return -1
+	}
+	end := i + 1 + length + 1
+	var name string
+	if json.Unmarshal(body[i:end], &name) != nil ||
+		!slices.ContainsFunc(environmentVariables, func(s string) bool { return strings.EqualFold(s, name) }) {
+		return -1
+	}
+	end = skipSpace(body, end)
+	if end == len(body) || body[end] != ':' {
+		return -1
+	}
+	return skipSpace(body, end+1)
+}
+
+func skipSpace(body []byte, i int) int {
+	for i < len(body) && strings.IndexByte(" \t\r\n", body[i]) >= 0 {
+		i++
+	}
+	return i
+}
+
+// skipJSONValue returns the end of the JSON value that starts at body[i]. If
+// the value does not end, or is not valid, that is rather too late than too
+// early: a bracket that does not fit does not count.
+func skipJSONValue(body []byte, i int) int {
+	var open []byte // the closing brackets that are still to come
+	for i < len(body) {
+		switch c := body[i]; c {
+		case '"':
+			for i++; i < len(body) && body[i] != '"'; i++ {
+				if body[i] == '\\' {
+					i++
+				}
+			}
+		case '[':
+			open = append(open, ']')
+		case '{':
+			open = append(open, '}')
+		case ']', '}':
+			if len(open) == 0 {
+				return i // of the object around the value
+			}
+			if c == open[len(open)-1] {
+				open = open[:len(open)-1]
+			}
+		case ',':
+			if len(open) == 0 {
+				return i
+			}
+		default:
+			i++
+			continue
+		}
+		i++
+		if len(open) == 0 {
+			return min(i, len(body))
+		}
+	}
+	return len(body)
 }
 
 // FormatBinaryData formats binary data for logging.

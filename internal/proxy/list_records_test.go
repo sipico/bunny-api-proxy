@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -33,7 +34,21 @@ func upstreamRecords() []bunny.Record {
 type fakeUpstream struct {
 	records []bunny.Record
 	calls   []bunny.ListRecordsOptions
+	zones   int // how often the zone was read
 	err     error
+
+	wrongZone bool // answers with another zone than the requested one
+}
+
+func (f *fakeUpstream) zone(_ context.Context, id int64) (*bunny.Zone, error) {
+	f.zones++
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.wrongZone {
+		id++
+	}
+	return &bunny.Zone{ID: id, Domain: "Example.com", Records: f.records}, nil
 }
 
 func (f *fakeUpstream) list(_ context.Context, zoneID int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
@@ -60,7 +75,7 @@ func (f *fakeUpstream) list(_ context.Context, zoneID int64, opts *bunny.ListRec
 
 func listRecords(t *testing.T, up *fakeUpstream, query string, key *auth.KeyInfo) (int, bunny.ListRecordsResponse, string) {
 	t.Helper()
-	h := NewHandler(&mockBunnyClient{listRecordsFunc: up.list}, slog.New(slog.DiscardHandler))
+	h := NewHandler(&mockBunnyClient{listRecordsFunc: up.list, getZoneFunc: up.zone}, slog.New(slog.DiscardHandler))
 	path := "/dnszone/123/records"
 	if query != "" {
 		path += "?" + query
@@ -166,6 +181,109 @@ func TestHandleListRecords_PassesFiltersUpstream(t *testing.T) {
 	c := up.calls[0]
 	if c.Type == nil || *c.Type != 3 || c.Search != "r1" {
 		t.Errorf("upstream got %+v, want type 3 and search r1", c)
+	}
+}
+
+// TestHandleListRecords_ScopedFiltersStayHere: how long bunny.net's answer takes
+// depends on what is in it, also on hidden records. So what the proxy asks for a
+// scoped token must not depend on its search text, or on a type that it may not
+// use. The token still gets only what it asked for.
+func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
+	t.Parallel()
+	key := func(types ...string) *auth.KeyInfo {
+		return &auth.KeyInfo{KeyID: 1, Permissions: []*storage.Permission{
+			{ZoneID: 123, AllowedActions: []string{"list_records"}, RecordTypes: types},
+		}}
+	}
+	named := key("TXT")
+	named.Permissions[0].RecordNames = []string{"r1", "r3"}
+	namedTwo := key("TXT", "A")
+	namedTwo.Permissions[0].RecordNames = []string{"r1", "r3"}
+	const everyType = -1
+	for _, tc := range []struct {
+		name, query string
+		key         *auth.KeyInfo
+		upstream    int // the type that bunny.net is asked for
+		want        string
+	}{
+		{"one type", "", key("TXT"), 3, "[1 3 5 7]"},
+		{"one type, asked for", "type=3", key("TXT"), 3, "[1 3 5 7]"},
+		{"one type, hidden type", "type=0", key("TXT"), 3, "[]"},
+		{"one type, search", "search=R5", key("TXT"), 3, "[5]"},
+		{"one type, search for a hidden record", "search=r2", key("TXT"), 3, "[]"},
+		{"one type, type and search", "type=3&search=r5", key("TXT"), 3, "[5]"},
+		{"one type, hidden type and search", "type=0&search=r2", key("TXT"), 3, "[]"},
+		{"names, search for a hidden record", "search=r5", named, 3, "[]"},
+		{"names, search", "search=r", named, 3, "[1 3]"},
+		{"two types, type and search", "type=3&search=r", key("TXT", "A"), 3, "[1 3 5 7]"},
+		{"names and two types", "", namedTwo, everyType, "[1 3]"},
+		{"names and two types, one asked for", "type=3", namedTwo, everyType, "[1 3]"},
+		{"names and two types, hidden records", "type=0", namedTwo, everyType, "[]"},
+		{"two types", "", key("TXT", "MX"), everyType, "[1 3 5 7]"},
+		{"two types, one asked for", "type=3", key("TXT", "MX"), 3, "[1 3 5 7]"},
+		{"two types, other one", "type=4", key("TXT", "MX"), 4, "[]"},
+		{"two types, hidden type", "type=0", key("TXT", "MX"), everyType, "[]"},
+		{"two types, search for a hidden record", "search=r2", key("TXT", "MX"), everyType, "[]"},
+		{"a type that no longer exists", "", key("SPF"), everyType, "[]"},
+	} {
+		up := &fakeUpstream{records: upstreamRecords()}
+		_, resp, _ := listRecords(t, up, tc.query, tc.key)
+		if got := fmt.Sprint(ids(resp.Items)); got != tc.want || resp.TotalItems != len(resp.Items) {
+			t.Errorf("%s: records %s, TotalItems %d; want %s", tc.name, got, resp.TotalItems, tc.want)
+		}
+		wantZones := 0 // a search needs the domain
+		if strings.Contains(tc.query, "search") {
+			wantZones = 1
+		}
+		if up.zones != wantZones || len(up.calls) == 0 {
+			t.Errorf("%s: the zone was read %d times, want %d; and %d lists", tc.name, up.zones, wantZones, len(up.calls))
+		}
+		for _, call := range up.calls {
+			asked := everyType
+			if call.Type != nil {
+				asked = *call.Type
+			}
+			if asked != tc.upstream || call.Search != "" {
+				t.Errorf("%s: bunny.net got type %d and search %q, want type %d and no search", tc.name, asked, call.Search, tc.upstream)
+			}
+		}
+	}
+}
+
+// TestHandleListRecords_ScopedSearch: the proxy searches like bunny.net does,
+// see TestE2E_ListRecords_Search.
+func TestHandleListRecords_ScopedSearch(t *testing.T) {
+	t.Parallel()
+	key := &auth.KeyInfo{KeyID: 1, Permissions: []*storage.Permission{
+		{ZoneID: 123, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}},
+	}}
+	records := []bunny.Record{
+		{ID: 1, Type: 3, Name: new("www"), Value: new("Some Value")},
+		{ID: 2, Type: 3, Name: new(""), Value: new("v2"), Comment: new("remark")},
+		{ID: 3, Type: 3},
+		{ID: 4, Type: 0, Name: new("www"), Value: new("Some Value")}, // hidden
+	}
+	for search, want := range map[string]string{
+		"WWW": "[1]", "www.example.COM": "[1]", "example.com": "[1 2 3]", ".example": "[1]", ".": "[1 2 3]",
+		"some value": "[1]", "v2": "[2]", "remark": "[]", "example.com.": "[]", " www": "[]", "%": "[]",
+	} {
+		up := &fakeUpstream{records: records}
+		_, resp, _ := listRecords(t, up, "search="+url.QueryEscape(search), key)
+		if got := fmt.Sprint(ids(resp.Items)); got != want {
+			t.Errorf("search %q: records %s, want %s", search, got, want)
+		}
+	}
+	up := &fakeUpstream{records: records}
+	if code, _, _ := listRecords(t, up, "search=%20%09", key); code != http.StatusBadRequest || up.zones != 0 {
+		t.Errorf("blank search: status %d, zone read %d times; want 400 and none", code, up.zones)
+	}
+	up.err = &bunny.APIError{StatusCode: http.StatusNotFound}
+	if code, _, _ := listRecords(t, up, "search=x", key); code != http.StatusNotFound {
+		t.Errorf("zone that does not exist: status %d, want 404", code)
+	}
+	up = &fakeUpstream{records: records, wrongZone: true}
+	if code, resp, _ := listRecords(t, up, "search=www", key); code != http.StatusBadGateway || len(resp.Items) != 0 {
+		t.Errorf("bunny.net answers with another zone: status %d, %d records; want 502 and none", code, len(resp.Items))
 	}
 }
 
