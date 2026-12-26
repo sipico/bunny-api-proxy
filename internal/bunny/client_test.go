@@ -3,11 +3,15 @@ package bunny
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1491,6 +1495,42 @@ func TestCheckZoneAvailability(t *testing.T) {
 	})
 }
 
+// The field names of the import answer are those of bunny.net's spec. A wrong
+// name is not an error when decoding: the count would silently stay 0.
+func TestImportRecordsResponse_MatchesSpec(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../docs/bunny-api-official-docs/openapi-v3.json")
+	if err != nil {
+		t.Fatalf("failed to read spec: %v", err)
+	}
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("failed to parse spec: %v", err)
+	}
+	want := slices.Sorted(maps.Keys(spec.Components.Schemas["DnsZoneImportResultModel"].Properties))
+	if len(want) == 0 {
+		t.Fatal("DnsZoneImportResultModel not found in the spec")
+	}
+
+	encoded, err := json.Marshal(ImportRecordsResponse{})
+	if err != nil {
+		t.Fatalf("failed to encode response: %v", err)
+	}
+	var fields map[string]int
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
+		t.Errorf("fields = %v, want those of the spec %v", got, want)
+	}
+}
+
 // TestImportRecords tests the ImportRecords method with various scenarios.
 func TestImportRecords(t *testing.T) {
 	t.Parallel()
@@ -1513,8 +1553,26 @@ func TestImportRecords(t *testing.T) {
 			t.Fatal("expected non-nil result")
 		}
 
-		if result.Created != 2 {
-			t.Errorf("expected 2 created records, got %d", result.Created)
+		if want := (ImportRecordsResponse{RecordsSuccessful: 2}); *result != want {
+			t.Errorf("result = %+v, want %+v", *result, want)
+		}
+	})
+
+	t.Run("all counts are decoded", func(t *testing.T) {
+		t.Parallel()
+		transport := &mockTransport{
+			statusCode: http.StatusOK,
+			body:       []byte(`{"RecordsSuccessful":3,"RecordsFailed":1,"RecordsSkipped":2}`),
+		}
+
+		client := NewClient("test-key", WithHTTPClient(&http.Client{Transport: transport}))
+		result, err := client.ImportRecords(context.Background(), 1, strings.NewReader("example.com. 300 IN A 1.2.3.4"), "text/plain")
+		if err != nil {
+			t.Fatalf("ImportRecords failed: %v", err)
+		}
+
+		if want := (ImportRecordsResponse{RecordsSuccessful: 3, RecordsFailed: 1, RecordsSkipped: 2}); *result != want {
+			t.Errorf("result = %+v, want %+v", *result, want)
 		}
 	})
 

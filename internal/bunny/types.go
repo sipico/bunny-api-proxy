@@ -143,13 +143,12 @@ type CheckAvailabilityResponse struct {
 	Available bool `json:"Available"`
 }
 
-// ImportRecordsResponse represents the response from the import DNS records endpoint.
-// Field names match the real bunny.net API: TotalRecordsParsed, Created, Failed, Skipped.
+// ImportRecordsResponse represents the response from the import DNS records endpoint
+// (DnsZoneImportResultModel in bunny.net's spec; the real API answers the same names).
 type ImportRecordsResponse struct {
-	TotalRecordsParsed int `json:"TotalRecordsParsed"`
-	Created            int `json:"Created"`
-	Failed             int `json:"Failed"`
-	Skipped            int `json:"Skipped"`
+	RecordsSuccessful int `json:"RecordsSuccessful"`
+	RecordsFailed     int `json:"RecordsFailed"`
+	RecordsSkipped    int `json:"RecordsSkipped"`
 }
 
 // DNSSECResponse represents the DNSSEC enable/disable response from bunny.net API.

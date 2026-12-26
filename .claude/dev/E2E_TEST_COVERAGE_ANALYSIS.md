@@ -523,20 +523,17 @@ www.siemens.com.	IN	5m	CNAME	siemens.com
 
 ```json
 {
-  "TotalRecordsParsed": 117,
-  "Created": 117,
-  "Failed": 0,
-  "Skipped": 0
+  "RecordsSuccessful": 117,
+  "RecordsFailed": 0,
+  "RecordsSkipped": 0
 }
 ```
 
 **Import Behavior:**
 - Parses BIND format records
 - Creates new DNS records in the zone
-- `TotalRecordsParsed`: Count of records in BIND file
-- `Created`: Successfully imported records
-- `Failed`: Records that failed validation
-- `Skipped`: Duplicate or existing records
+- `RecordsSuccessful`: Successfully imported records
+- `RecordsFailed`, `RecordsSkipped`: which lines bunny.net counts here is not measured
 
 ### 9. DNS Scanning Operations
 
