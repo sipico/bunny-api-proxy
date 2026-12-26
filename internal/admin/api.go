@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -30,8 +31,8 @@ type SetLogLevelRequest struct {
 // Body: {"level": "debug|info|warn|error"}
 func (h *Handler) HandleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 	var req SetLogLevelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Invalid JSON")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err, "Invalid JSON")
 		return
 	}
 
@@ -303,8 +304,8 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 
 	var req CreateUnifiedTokenRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Invalid JSON in request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err, "Invalid JSON in request body")
 		return
 	}
 
@@ -627,8 +628,8 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req AddPermissionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Invalid JSON in request body")
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		writeBodyError(w, err, "Invalid JSON in request body")
 		return
 	}
 
