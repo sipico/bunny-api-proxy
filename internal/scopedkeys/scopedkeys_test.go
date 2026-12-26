@@ -751,3 +751,22 @@ func TestClient_Retry(t *testing.T) {
 		t.Error("no error for a bad URL")
 	}
 }
+
+// TestClient_NoRedirects: a redirect is an error; the account key does not
+// go to another server.
+func TestClient_NoRedirects(t *testing.T) {
+	received := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	for _, client := range []*http.Client{nil, {}} {
+		c := &Client{BaseURL: srv.URL, AccountKey: "k", HTTP: client, Pause: time.Millisecond}
+		err := c.account(context.Background(), http.MethodPost, "/apikey", map[string]string{"Name": "n"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "status 307") || received != 0 {
+			t.Errorf("error %v, the other server received %d requests", err, received)
+		}
+	}
+}

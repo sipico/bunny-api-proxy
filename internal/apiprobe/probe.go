@@ -23,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
 // ZoneSuffix marks zones created by the probe.
@@ -65,6 +67,7 @@ func New(cfg Config) *Prober {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 30 * time.Second}
 	}
+	cfg.Client = bunny.NoRedirects(cfg.Client) // the key goes only to BaseURL
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	return &Prober{cfg: cfg}
 }

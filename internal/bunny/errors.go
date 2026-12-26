@@ -41,6 +41,27 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("bunny: server error (status %d)", e.StatusCode)
 }
 
+// UnusableStatusError is an answer with a 1xx or 3xx status. The Client does
+// not follow redirects.
+type UnusableStatusError struct {
+	StatusCode int
+}
+
+// Error implements the error interface for UnusableStatusError.
+func (e *UnusableStatusError) Error() string {
+	return fmt.Sprintf("bunny: unexpected status %d", e.StatusCode)
+}
+
+// TooLargeError is an answer with more than MaxResponseSize bytes.
+type TooLargeError struct {
+	StatusCode int
+}
+
+// Error implements the error interface for TooLargeError.
+func (e *TooLargeError) Error() string {
+	return fmt.Sprintf("bunny: answer larger than %d bytes (status %d)", MaxResponseSize, e.StatusCode)
+}
+
 // Sentinel errors for common API error cases.
 var (
 	ErrUnauthorized = errors.New("bunny: unauthorized (invalid API key)")
