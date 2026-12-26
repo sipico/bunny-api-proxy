@@ -7,14 +7,14 @@ import (
 	"fmt"
 )
 
-// Ping checks that the database can be read, for /ready and /admin/ready.
+// Ping checks that the tokens can be read, for /ready and /admin/ready.
 //
-// It reads one row of the table that every request with a token needs. A
-// "SELECT 1" is not enough: SQLite answers that without looking at the file, so
-// it also works with a damaged one.
+// A "SELECT 1" is not enough: SQLite answers that without looking at the file,
+// so it also works with a damaged one. The column must be one without an index:
+// SQLite then reads the table itself, as the lookup of a token does.
 func (s *SQLiteStorage) Ping(ctx context.Context) error {
-	var id int64
-	err := s.db.QueryRowContext(ctx, "SELECT id FROM tokens LIMIT 1").Scan(&id)
+	var name string
+	err := s.db.QueryRowContext(ctx, "SELECT name FROM tokens LIMIT 1").Scan(&name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) { // no tokens yet is fine
 		return fmt.Errorf("database ping failed: %w", err)
 	}

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1137,26 +1138,64 @@ func TestPing(t *testing.T) {
 	if err != nil {
 		t.Errorf("Ping failed on healthy database: %v", err)
 	}
+	if _, err := s.CreateToken(ctx, "admin", true, "hash"); err != nil {
+		t.Fatalf("CreateToken failed: %v", err)
+	}
+	if err := s.Ping(ctx); err != nil {
+		t.Errorf("Ping failed on a database with a token: %v", err)
+	}
 }
 
-// TestPingDamagedDatabase: a "SELECT 1" works with a damaged database, while
-// every request with a token fails.
+// TestPingDamagedDatabase: Ping must fail when the lookup of a token fails.
+// Some queries still work then: "SELECT 1" does not look at the file, and the
+// value of a column with an index can come from that index.
 func TestPingDamagedDatabase(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "proxy.db")
-	s, err := New(path)
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
-	}
-	defer s.Close()
-	if err := os.Truncate(path, 0); err != nil {
-		t.Fatalf("Truncate failed: %v", err)
-	}
-	if err := s.Ping(t.Context()); err == nil {
-		t.Error("expected Ping to fail with a damaged database, got nil")
-	}
-	if _, err := s.ListTokens(t.Context()); err == nil {
-		t.Fatal("the database still works: this test damages nothing")
+	for name, damage := range map[string]func(data []byte, pageSize, tokensPage int) []byte{
+		"empty file": func([]byte, int, int) []byte { return nil },
+		"table of the tokens": func(data []byte, pageSize, tokensPage int) []byte {
+			copy(data[(tokensPage-1)*pageSize:], bytes.Repeat([]byte{0xff}, pageSize))
+			return data
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "proxy.db")
+			s, err := New(path)
+			if err != nil {
+				t.Fatalf("New failed: %v", err)
+			}
+			if _, err := s.CreateToken(t.Context(), "admin", true, "hash"); err != nil {
+				t.Fatalf("CreateToken failed: %v", err)
+			}
+			var pageSize, tokensPage int
+			if err := s.db.QueryRow("SELECT page_size, rootpage FROM pragma_page_size, sqlite_master WHERE name = 'tokens'").Scan(&pageSize, &tokensPage); err != nil {
+				t.Fatalf("failed to find the table: %v", err)
+			}
+			if err := s.Close(); err != nil { // everything is in the file now
+				t.Fatalf("Close failed: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile failed: %v", err)
+			}
+			if err := os.WriteFile(path, damage(data, pageSize, tokensPage), 0o600); err != nil {
+				t.Fatalf("WriteFile failed: %v", err)
+			}
+
+			db, err := openDB(path) // New would create the missing tables
+			if err != nil {
+				t.Fatalf("openDB failed: %v", err)
+			}
+			s = &SQLiteStorage{db: db}
+			defer func() { _ = s.Close() }()
+			if err := s.Ping(t.Context()); err == nil {
+				t.Error("expected Ping to fail with a damaged database, got nil")
+			}
+			if _, err := s.GetTokenByHash(t.Context(), "hash"); err == nil || errors.Is(err, ErrNotFound) {
+				t.Errorf("the lookup of a token gave %v: this test damages nothing", err)
+			}
+		})
 	}
 }
 

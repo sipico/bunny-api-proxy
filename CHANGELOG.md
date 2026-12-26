@@ -65,7 +65,7 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
 - **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) use metrics that exist.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. If you copied them, replace them. `HighErrorRate` now also fires when one short run of a certificate client fails. Prometheus cannot see the first errors of a kind after a start of the proxy, so also alert on level `ERROR` in the log. There are two new alerts about refused requests.
 
 ### Fixes
-- **`/ready` answers `503` if the database is damaged.** It said `ok`, while every request with a token failed.
+- **`/ready` answers `503` if the proxy cannot read the tokens in its database**, for example because the file is damaged. It said `ok`, while every request with a token failed.
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
 - **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
 - **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
