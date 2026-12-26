@@ -114,10 +114,11 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
-	var redirect *bunny.RedirectError
+	var unusable *bunny.UnusableStatusError
 	var tooLarge *bunny.TooLargeError
 	var rateLimit *bunny.RateLimitError
 	var unexpected *bunny.UnexpectedStatusError
+	var unreadable *bunny.UnreadableAnswerError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -153,17 +154,30 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Default().Error("bunny.net unreachable", "error", err)
 		writeError(w, http.StatusBadGateway,
 			"could not reach bunny.net or the connection broke. "+mayHaveBeenApplied)
-	case errors.As(err, &redirect):
-		slog.Default().Error("bunny.net answered with a redirect, which the proxy does not follow", "status", redirect.StatusCode)
+	case errors.As(err, &unusable):
+		msg := "unexpected status from bunny.net"
+		if unusable.StatusCode >= 300 {
+			msg = "bunny.net answered with a redirect, which the proxy does not follow"
+		}
+		slog.Default().Error(msg, "status", unusable.StatusCode)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", redirect.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, mayHaveBeenApplied))
 	case errors.As(err, &tooLarge):
 		slog.Default().Error("answer from bunny.net is too large",
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unreadable):
+		slog.Default().Error("the answer from bunny.net is not readable", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unreadable.StatusCode, "error", unreadable.Err)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, mayHaveBeenApplied))
+	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
+		slog.Default().Warn("bunny.net refused the request without a message", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
+		writeError(w, unexpected.StatusCode, fmt.Sprintf("bunny.net refused the request (HTTP %d).", unexpected.StatusCode))
 	case errors.As(err, &unexpected):
-		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode)
+		slog.Default().Error("unexpected status from bunny.net", "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
@@ -182,15 +196,27 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
 		}
-		// Generic errors (parsing, etc.) - log for debugging
+		// Generic errors - log for debugging
 		slog.Default().Error("bunny.net API error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
 
-// mayHaveBeenApplied is added to every upstream failure except a 429: bunny.net may have
-// applied a change although it did not confirm it.
+// mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
+// may have applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
+
+// isRefusal reports a 4xx status that is about the client's own request, so
+// that the client can use it. Any other one (such as 407, 408 or 499) is about
+// the connection between the proxy and bunny.net.
+func isRefusal(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
 
 // isUpstreamTimeout reports a timeout while waiting for bunny.net,
 // including the deadline of the request itself.
@@ -285,7 +311,9 @@ func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zo
 // scopedRecord returns a record as a scoped token sees it. Two fields are
 // null, because they are not about the record but about another resource of
 // the account: the settings of an edge script, which may be secrets, and the
-// name of the resource the record is linked to.
+// name of the resource the record is linked to. AcceleratedPullZoneId stays on
+// purpose: it is only a number that says how this record is served, and scoped
+// tokens have always seen it.
 func scopedRecord(record bunny.Record) bunny.Record {
 	record.EnviromentalVariables = nil
 	record.LinkName = nil
@@ -372,9 +400,10 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
-// bunny.net key may not use. If the key may use none of the zones, or a zone
-// cannot be read for any other reason, it returns an error, so that an
-// incomplete list never looks complete. The first such error stops the rest.
+// bunny.net key may not use. If no zone could be read and the key was refused
+// for at least one, or if a zone cannot be read for any other reason, it
+// returns an error, so that an incomplete list never looks complete. A
+// failure of the second kind also stops the remaining reads.
 // All its goroutines have ended when it returns.
 func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
 	ctx, stop := context.WithCancel(ctx)
@@ -383,6 +412,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 	var (
 		wg      sync.WaitGroup
 		next    atomic.Int64
+		read    atomic.Bool // at least one zone
 		zones   = make([]*bunny.Zone, len(ids))
 		refused = make([]error, len(ids))
 
@@ -407,11 +437,17 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					return
 				}
 				zone, err := h.client.GetZone(ctx, ids[i])
+				if err == nil && (zone == nil || zone.ID != ids[i]) {
+					// Never show a zone that the token was not granted.
+					err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
+						Message: fmt.Sprintf("the answer for zone %d is not that zone", ids[i])}
+				}
 				switch {
 				case err == nil:
 					zones[i] = zone
+					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case errors.Is(err, bunny.ErrForbidden):
+				case bunny.IsKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })
@@ -431,13 +467,21 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 		return nil, err
 	}
 
-	if len(ids) > 0 && !slices.Contains(refused, nil) {
-		return nil, &allZonesRefusedError{refused[0], ids}
-	}
+	var refusedIDs []int64
+	var firstRefusal error
 	for i, err := range refused {
 		if err != nil {
-			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+			if firstRefusal == nil {
+				firstRefusal = err
+			}
+			refusedIDs = append(refusedIDs, ids[i])
 		}
+	}
+	if !read.Load() && firstRefusal != nil {
+		return nil, &zonesRefusedError{firstRefusal, refusedIDs}
+	}
+	for _, id := range refusedIDs {
+		h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", id)
 	}
 	return zones, nil
 }

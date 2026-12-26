@@ -109,3 +109,56 @@ func TestHandleListZones_Panic(t *testing.T) {
 	listZonesAs(client, &log, 1, 2, 3)
 	t.Error("no panic")
 }
+
+// TestHandleListZones_EndsBetweenReads: the request ends (deadline, client
+// gone) while every read that has started still succeeds. The zones that were
+// not read are missing, so this must not look like a complete list.
+func TestHandleListZones_EndsBetweenReads(t *testing.T) {
+	t.Parallel()
+	perms := make([]*storage.Permission, 0, zonesAtOnce+1)
+	for id := range zonesAtOnce + 1 {
+		perms = append(perms, &storage.Permission{ZoneID: int64(id + 1)})
+	}
+	r := newTestRequestWithKeyInfo("/dnszone", map[string]string{}, &auth.KeyInfo{KeyID: 1, Permissions: perms})
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	client := &mockBunnyClient{getZoneFunc: func(_ context.Context, id int64) (*bunny.Zone, error) {
+		cancel()
+		return &bunny.Zone{ID: id, Domain: "own.example"}, nil
+	}}
+	w := httptest.NewRecorder()
+	NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).HandleListZones(w, r.WithContext(ctx))
+	if w.Code < 500 || strings.Contains(w.Body.String(), "own.example") {
+		t.Errorf("answer %d %s, want an error", w.Code, w.Body)
+	}
+}
+
+// TestHandleListZones_NoAnswer: a zone without an answer is a failure, not a
+// deleted zone.
+func TestHandleListZones_NoAnswer(t *testing.T) {
+	t.Parallel()
+	client := &mockBunnyClient{getZoneFunc: func(context.Context, int64) (*bunny.Zone, error) { return nil, nil }}
+	if w := listZonesAs(client, io.Discard, 1); w.Code != http.StatusBadGateway {
+		t.Errorf("answer %d %s, want 502", w.Code, w.Body)
+	}
+}
+
+// TestHandleListZones_MaxPerPage: a page has at most 1000 zones, bunny.net's
+// maximum, whatever the client asks for.
+func TestHandleListZones_MaxPerPage(t *testing.T) {
+	t.Parallel()
+	keyInfo := &auth.KeyInfo{KeyID: 1}
+	for id := range 1001 {
+		keyInfo.Permissions = append(keyInfo.Permissions, &storage.Permission{ZoneID: int64(id + 1)})
+	}
+	client := &mockBunnyClient{getZoneFunc: func(_ context.Context, id int64) (*bunny.Zone, error) {
+		return &bunny.Zone{ID: id}, nil
+	}}
+	w := httptest.NewRecorder()
+	NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).
+		HandleListZones(w, newTestRequestWithKeyInfo("/dnszone?perPage=5000", map[string]string{}, keyInfo))
+	var got bunny.ListZonesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 1000 || got.TotalItems != 1001 || !got.HasMoreItems {
+		t.Errorf("%d zones, total %d, more %v (%v); want 1000 of 1001 and more", len(got.Items), got.TotalItems, got.HasMoreItems, err)
+	}
+}

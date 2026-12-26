@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,14 +43,15 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("bunny: server error (status %d)", e.StatusCode)
 }
 
-// RedirectError is a 3xx answer. The Client does not follow it.
-type RedirectError struct {
+// UnusableStatusError is an answer with a 1xx or 3xx status. The Client does
+// not follow redirects.
+type UnusableStatusError struct {
 	StatusCode int
 }
 
-// Error implements the error interface for RedirectError.
-func (e *RedirectError) Error() string {
-	return fmt.Sprintf("bunny: redirect (status %d), not followed", e.StatusCode)
+// Error implements the error interface for UnusableStatusError.
+func (e *UnusableStatusError) Error() string {
+	return fmt.Sprintf("bunny: unexpected status %d", e.StatusCode)
 }
 
 // TooLargeError is an answer with more than MaxResponseSize bytes.
@@ -97,11 +99,24 @@ func checkedRetryAfter(value string) string {
 // the Client does not expect. A 5xx is a *ServerError.
 type UnexpectedStatusError struct {
 	StatusCode int
+	ErrorKey   string // as bunny.net sent it, often empty
 }
 
 // Error implements the error interface for UnexpectedStatusError.
 func (e *UnexpectedStatusError) Error() string {
 	return fmt.Sprintf("bunny: request failed (status %d)", e.StatusCode)
+}
+
+// UnreadableAnswerError is an answer with a success status whose body is not
+// the JSON that the endpoint should send. A change was probably applied.
+type UnreadableAnswerError struct {
+	StatusCode int
+	Err        error // for the log
+}
+
+// Error implements the error interface for UnreadableAnswerError.
+func (e *UnreadableAnswerError) Error() string {
+	return fmt.Sprintf("bunny: cannot read the answer (status %d): %v", e.StatusCode, e.Err)
 }
 
 // Sentinel errors for common API error cases.
@@ -113,3 +128,12 @@ var (
 	// address. The error itself is an *APIError with bunny.net's own text.
 	ErrForbidden = errors.New("bunny: forbidden (the API key is not allowed to do this)")
 )
+
+// IsKeyRefusal reports bunny.net's own refusal of a scoped API key: it lacks
+// the permission or the zone. A 403 without this error key comes from
+// something else, such as a gateway, and says nothing about the zone.
+func IsKeyRefusal(err error) bool {
+	var apiErr *APIError
+	return errors.Is(err, ErrForbidden) && errors.As(err, &apiErr) &&
+		strings.EqualFold(apiErr.ErrorKey, "scopedApiKey.forbidden")
+}

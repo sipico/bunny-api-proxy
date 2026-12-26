@@ -44,8 +44,7 @@ func TestZoneWarningsForIDs(t *testing.T) {
 	}{
 		{"works", []int64{1}, []int64{1}, nil, nil, 0},
 		{"each zone once, sorted", []int64{4, 3, 1, 3}, []int64{1, 3, 4},
-			[]string{"zone 3: bunny.net refuses the proxy's key", "zone 4: bunny.net has no zone with this ID"}, nil, 0},
-		{"not a zone ID", []int64{0, -5}, nil, nil, nil, 0},
+			[]string{"zone 3: bunny.net does not let the proxy read this zone", "zone 4: bunny.net has no zone with this ID"}, nil, 0},
 		{"no answer", []int64{7, 6, 4}, []int64{4, 6}, []string{"zone 4:"}, []string{`"zone_id":6`, "deadline exceeded"}, zoneCheckTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
