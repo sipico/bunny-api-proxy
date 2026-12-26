@@ -123,7 +123,7 @@ func TestCreateToken_MasterKeyAfterBootstrap(t *testing.T) {
 	} {
 		w := httptest.NewRecorder()
 		h.HandleCreateUnifiedToken(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/tokens", strings.NewReader(body)))
-		if w.Code != http.StatusUnauthorized || w.Body.String() != "Invalid token\n" {
+		if w.Code != http.StatusUnauthorized || w.Body.String() != `{"error":"invalid_credentials","message":"Invalid token"}`+"\n" {
 			t.Errorf("%s: %d %s, want the 401 for any invalid key", body, w.Code, w.Body)
 		}
 	}

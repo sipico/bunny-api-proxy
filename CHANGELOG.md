@@ -18,6 +18,7 @@
 - **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
 - **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. Where the proxy logs such an error at another level, the line has the status or `error_key`. A 4xx answer that is passed on to the client has no line of its own, only the status in `Bunny API call` and `Request completed`.
 - Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
+- **The log says why `/ready` or `/admin/ready` answers `503`**: `database unavailable` (`ERROR`) with the reason, once and not for every check, and `database available again` (`INFO`) when it works. The answers are the same as before.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
 
@@ -81,6 +82,12 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
   | `RecordTypes` | `record_types` |
   | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
   | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
+- **The admin API answers a missing, invalid or expired key in JSON**, like all its other errors. **If a client compares the whole answer with the old plain text, change it.** The status codes are the same, and the text is now in `message`:
+
+  | Before (plain text) | Now |
+  |--------|-----|
+  | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
+  | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
 
 ### Documentation
 - **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.

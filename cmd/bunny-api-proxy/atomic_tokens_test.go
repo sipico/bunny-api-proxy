@@ -105,7 +105,7 @@ func TestAtomicTokens_Bootstrap(t *testing.T) {
 		create := func(body string) func() int {
 			return func() int {
 				status, answer := e.do("bootstrap", http.MethodPost, "/admin/api/tokens", body)
-				if status == http.StatusUnauthorized && string(answer) != "Invalid token\n" {
+				if status == http.StatusUnauthorized && string(answer) != `{"error":"invalid_credentials","message":"Invalid token"}`+"\n" {
 					t.Errorf("round %d: 401 with %q, want the answer for any invalid key", round, answer)
 				}
 				return status
