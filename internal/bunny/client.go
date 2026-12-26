@@ -56,6 +56,18 @@ func NewClient(apiKey string, opts ...Option) *Client {
 	return c
 }
 
+// readBody reads the whole answer to req. An answer that breaks off gives a
+// *url.Error, the type http.Client uses for every other failure of the
+// connection. The errors below it depend on the HTTP version: HTTP/2 has its
+// own, unexported types.
+func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: err}
+	}
+	return body, nil
+}
+
 // ListZones retrieves all DNS zones, optionally filtered.
 // Returns the full paginated response.
 func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZonesResponse, error) {
@@ -104,7 +116,7 @@ func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZo
 	}()
 
 	// Read response body
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -161,8 +173,8 @@ func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecord
 		//nolint:errcheck
 		resp.Body.Close()
 	}()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil { // coverage-ignore: needs a connection that breaks mid-body
+	body, err := readBody(req, resp)
+	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
@@ -198,7 +210,7 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +273,7 @@ func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequ
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +321,7 @@ func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +368,7 @@ func (c *Client) DeleteRecord(ctx context.Context, zoneID, recordID int64) error
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return err
 	}
@@ -405,7 +417,7 @@ func (c *Client) CreateZone(ctx context.Context, domain string) (*Zone, error) {
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +456,7 @@ func (c *Client) DeleteZone(ctx context.Context, id int64) error {
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return err
 	}
@@ -488,7 +500,7 @@ func (c *Client) UpdateZone(ctx context.Context, id int64, req *UpdateZoneReques
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -534,7 +546,7 @@ func (c *Client) CheckZoneAvailability(ctx context.Context, name string) (*Check
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -573,7 +585,7 @@ func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -613,7 +625,7 @@ func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (string, error
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return "", fmt.Errorf("failed to read response: %w", err)
 	}
@@ -648,7 +660,7 @@ func (c *Client) EnableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespons
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -687,7 +699,7 @@ func (c *Client) DisableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECRespon
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -736,7 +748,7 @@ func (c *Client) IssueCertificate(ctx context.Context, zoneID int64, domain stri
 		resp.Body.Close()
 	}()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(httpReq, resp)
 	if err != nil {
 		return fmt.Errorf("failed to read response: %w", err)
 	}
@@ -783,7 +795,7 @@ func (c *Client) GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, 
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -869,7 +881,7 @@ func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanRes
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(httpReq, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -908,7 +920,7 @@ func (c *Client) GetDNSScanResult(ctx context.Context, zoneID int64) (*DNSScanRe
 		resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(req, resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

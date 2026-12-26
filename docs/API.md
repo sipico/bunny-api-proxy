@@ -651,8 +651,8 @@ When the proxy receives an error from the bunny.net API:
 - **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. bunny.net's error key and message are in the proxy's log. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
-- **5xx** (from bunny), or bunny.net unreachable → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.
-- **No answer within 30 seconds** → Returns `504 Gateway Timeout`
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged.
+- **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
 - **Other errors** → Returns `500 Internal Server Error`
 
 **A 502 or 504 does not mean nothing happened.** bunny.net may have applied a change without confirming it: measured against the real API, record additions whose answer timed out had created the record anyway. The message says so:
@@ -663,7 +663,7 @@ When the proxy receives an error from the bunny.net API:
 }
 ```
 
-The proxy retries reads and deletes itself, but never writes (adding a record twice creates two records). Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
+The proxy retries reads and deletes itself when bunny.net answers with 5xx: up to 3 times, after 1, 2 and 4 seconds, as far as the 30 seconds allow. It never retries after a timeout, and never retries writes (adding a record twice creates two records). Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
 
 ---
 

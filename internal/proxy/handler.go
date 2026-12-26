@@ -161,7 +161,7 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
 
 // isUpstreamTimeout reports a timeout while waiting for bunny.net,
-// including the proxy's own client timeout.
+// including the deadline of the request itself.
 func isUpstreamTimeout(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
@@ -190,7 +190,8 @@ func upstreamStatus(err error) int {
 }
 
 // isUpstreamUnreachable reports a transport failure talking to bunny.net
-// (connection refused, DNS, connection reset).
+// (connection refused, DNS, connection reset), or a connection that broke in
+// the middle of the answer.
 func isUpstreamUnreachable(err error) bool {
 	var urlErr *url.Error
 	return errors.As(err, &urlErr)

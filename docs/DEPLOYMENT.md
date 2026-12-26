@@ -170,6 +170,8 @@ volumes:
     driver: local
 ```
 
+When stopped, the proxy first finishes the requests in progress, for at most 45 seconds, but Docker kills it after 10 seconds. To give it the time, add `stop_grace_period: 50s` to the service.
+
 ### Environment File
 
 Create a `.env` file in the same directory:
@@ -746,7 +748,8 @@ server {
         # Timeouts
         proxy_connect_timeout 15s;
         proxy_send_timeout 15s;
-        proxy_read_timeout 15s;
+        # Longer than the 40s after which the proxy itself gives up
+        proxy_read_timeout 45s;
     }
 
     # Health check endpoint (no proxy needed)
