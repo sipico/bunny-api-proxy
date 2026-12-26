@@ -10,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -201,7 +203,36 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 	case resp.StatusCode == http.StatusNotFound && !r.plain404:
 		return nil, ErrNotFound
 	}
-	return nil, parseError(resp.StatusCode, respBody)
+	return nil, c.errorWithoutKey(parseError(resp.StatusCode, respBody))
+}
+
+// errorWithoutKey removes the key from all texts of bunny.net in an error of
+// parseError. They end up in the log and, for most 4xx, in the answer to the
+// client. This is only an extra safety measure, in case something between the
+// proxy and bunny.net repeats the request in its answer.
+func (c *Client) errorWithoutKey(err error) error {
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		apiErr.ErrorKey = c.withoutKey(apiErr.ErrorKey)
+		apiErr.Field = c.withoutKey(apiErr.Field)
+		apiErr.Message = c.withoutKey(apiErr.Message)
+	} else if unexpected, ok := errors.AsType[*UnexpectedStatusError](err); ok {
+		unexpected.ErrorKey = c.withoutKey(unexpected.ErrorKey)
+	}
+	return err
+}
+
+// withoutKey replaces the client's own key in text by [REDACTED], in capitals
+// or small letters. Use it for a text of bunny.net that is passed on and is
+// not the owner's data, such as the value of a record.
+func (c *Client) withoutKey(text string) string {
+	key := strings.TrimSpace(c.apiKey) // as net/http sends it
+	if key == "" {
+		return text
+	}
+	// The conversion to runes replaces bytes that are not UTF-8, which a
+	// regular expression cannot have.
+	pattern := regexp.MustCompile("(?i)" + regexp.QuoteMeta(string([]rune(key))))
+	return pattern.ReplaceAllLiteralString(text, "[REDACTED]")
 }
 
 // parseError parses API error responses and returns an appropriate error.
@@ -410,7 +441,10 @@ func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (*ExportRecord
 	if err != nil {
 		return nil, err
 	}
-	return &ExportRecordsResponse{ZoneFile: a.body, ContentDisposition: a.header.Get("Content-Disposition")}, nil
+	return &ExportRecordsResponse{
+		ZoneFile:           []byte(c.withoutKey(string(a.body))), // the body as it is, whatever sent it
+		ContentDisposition: c.withoutKey(a.header.Get("Content-Disposition")),
+	}, nil
 }
 
 // EnableDNSSEC enables DNSSEC for a DNS zone.
@@ -473,9 +507,13 @@ func (c *Client) TriggerDNSScan(ctx context.Context, req *DNSScanRequest) (*DNSS
 
 // GetDNSScanResult retrieves the latest DNS record scan result.
 func (c *Client) GetDNSScanResult(ctx context.Context, zoneID int64) (*DNSScanResult, error) {
-	return decoded[DNSScanResult](c.do(ctx, request{
+	result, err := decoded[DNSScanResult](c.do(ctx, request{
 		method: http.MethodGet,
 		path:   fmt.Sprintf("/dnszone/%d/records/scan", zoneID),
 		action: "get scan result",
 	}, http.StatusOK))
+	if err == nil && result.Error != nil {
+		*result.Error = c.withoutKey(*result.Error)
+	}
+	return result, err
 }

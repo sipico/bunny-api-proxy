@@ -8,6 +8,7 @@
 - **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
 - **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
+- **Extra safety measure: the proxy's bunny.net key is replaced by `[REDACTED]` in error texts of bunny.net** and in an exported zone file, before they go to a client or the log. This is not a known leak: there is no sign that bunny.net ever repeats a key.
 
 ## Release 2026.12.1
 
