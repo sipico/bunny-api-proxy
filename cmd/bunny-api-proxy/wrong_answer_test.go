@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
@@ -46,6 +47,7 @@ func TestWrongAnswer_AnotherZone(t *testing.T) {
 func TestWrongAnswer_EmptyPage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(100 * time.Millisecond) // so that an endless loop reaches the deadline of the fake clock
 			items := `{"Id":10,"Type":3,"Name":"n","Value":"v"}`
 			if r.URL.Query().Get("page") != "1" {
 				items = ""
