@@ -410,7 +410,7 @@ curl -X PUT http://localhost:8080/dnszone/12345/records \
 ```
 
 #### POST /dnszone/{zoneID}/records/{recordID}
-Update a record (requires `update_record` and the record type).
+Update a record (requires `update_record` and the record type). Send `Comment` again if the record has one: bunny.net erases it otherwise.
 
 ```bash
 curl -X POST http://localhost:8080/dnszone/12345/records/67890 \
