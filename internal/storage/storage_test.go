@@ -580,7 +580,7 @@ func TestConcurrentPermissionModifications(t *testing.T) {
 
 	// Create some tokens
 	numTokens := 5
-	var tokenIDs []int64
+	tokenIDs := make([]int64, 0, numTokens)
 	for i := range numTokens {
 		keyHash := fmt.Sprintf("perm_mod_hash_%d", i)
 		tokenStruct, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), false, keyHash)
@@ -701,7 +701,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 	ctx := context.Background()
 
 	// Pre-populate with data
-	var tokenIDs []int64
+	tokenIDs := make([]int64, 0, 30)
 	for i := range 30 {
 		keyHash := fmt.Sprintf("delete_list_hash_%d", i)
 		tokenStruct, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), false, keyHash)
