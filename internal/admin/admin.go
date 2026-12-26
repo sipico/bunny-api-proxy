@@ -25,6 +25,7 @@ type Handler struct {
 	logger    *slog.Logger
 	logLevel  *slog.LevelVar
 	bootstrap *auth.BootstrapService
+	zones     ZoneGetter // nil: zones of new tokens are not checked
 }
 
 // Storage interface for admin operations

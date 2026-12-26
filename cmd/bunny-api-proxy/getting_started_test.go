@@ -117,10 +117,43 @@ func readmeQuickstart(t *testing.T) string {
 func TestReadmeQuickstart(t *testing.T) {
 	requireTools(t, "bash", "curl", "jq")
 	proxyURL, mock := startDocsProxy(t)
-	script := strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL)
+	runQuickstart(t, strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL), matrixMasterKey, mock)
+}
 
+// TestReadmeQuickstart_LimitedKey runs the walkthrough with the key that the
+// README recommends, limited to the zone. The list to find the zone is
+// refused then, so ZONE_ID is filled in by hand, as the README says.
+func TestReadmeQuickstart_LimitedKey(t *testing.T) {
+	requireTools(t, "bash", "curl", "jq")
+	var zone int64
+	proxyURL, mock := startDocsProxyWithKey(t, scopedUpstreamKey, func(mock *mockbunny.Server, zoneID int64) {
+		zone = zoneID
+		key := upstreamKey(mockbunny.PermissionUpdate)
+		key.ZoneIDs = []int64{zoneID}
+		mock.AddScopedKey(*key)
+	})
+	raw, err := os.ReadFile(readmeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "set it yourself, for example `ZONE_ID=") {
+		t.Error("the README does not say how to go on with a limited key")
+	}
+	script := strings.ReplaceAll(readmeQuickstart(t), docsBaseURL, proxyURL)
+	start := strings.Index(script, "ZONE_ID=$(")
+	const lookupEnd = ".Id')\n"
+	end := strings.Index(script, lookupEnd)
+	if start < 0 || end < start {
+		t.Fatalf("no lookup of ZONE_ID in the walkthrough:\n%s", script)
+	}
+	runQuickstart(t, fmt.Sprintf("%sZONE_ID=%d\n%s", script[:start], zone, script[end+len(lookupEnd):]), scopedUpstreamKey, mock)
+}
+
+// runQuickstart runs the walkthrough and checks how it ends.
+func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
+	t.Helper()
 	cmd := exec.Command("bash", "-euo", "pipefail", "-c", script)
-	cmd.Env = append(os.Environ(), "BUNNY_API_KEY="+matrixMasterKey)
+	cmd.Env = append(os.Environ(), "BUNNY_API_KEY="+key)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {

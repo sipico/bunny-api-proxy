@@ -30,12 +30,20 @@ Use the proxy when a client should get less than bunny.net's keys can express:
 
 ### Which bunny.net key to give the proxy
 
-The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only these permissions is safer. Give it access to **all** DNS zones:
+The proxy itself needs a bunny.net key. Your account key works, but a scoped bunny.net key with only the permissions you need is safer:
 
-| Use | Permissions |
-|---|---|
-| Records only (ACME, scoped tokens) | `DnsZone.Read`, `DnsZone.Update` |
-| All admin endpoints as well | plus `DnsZone.Create`, `DnsZone.Delete`, `DnsZone.Statistics` |
+- **ACME and other record changes:** `DnsZone.Update`. It includes reading; adding `DnsZone.Read` does nothing extra, but is harmless.
+- **Reading only:** `DnsZone.Read`.
+- **All admin endpoints:** `DnsZone.Update`, `DnsZone.Create`, `DnsZone.Delete` and `DnsZone.Statistics`.
+
+Limit the key to the zones of your tokens. bunny.net does not let such a key list or create zones, so choose **all** DNS zones if admins must do that through the proxy. (Step 2 below lists zones once, to find a zone ID; with a limited key you look the ID up yourself.) A zone that you make later is not covered by a key limited to selected zones.
+
+| bunny.net key | Admin tokens can | Scoped tokens can |
+|---|---|---|
+| `DnsZone.Update` | Do everything except create zones, delete zones and read statistics | Do everything they were granted |
+| `DnsZone.Read` only | Only read, without statistics | Only read |
+| plus `DnsZone.Create`, `DnsZone.Delete` or `DnsZone.Statistics` | Also create zones, delete zones or read statistics | No difference |
+| Limited to selected zones | Use those zones by ID, and scan their domains. Not list or create zones, or check the availability of a domain | Do everything they were granted in those zones, also list them |
 
 See [docs/SECURITY.md](docs/SECURITY.md#bunnynet-master-api-key-management) for expiry, IP allow-list and how to replace the key.
 
@@ -78,6 +86,8 @@ ZONE_ID=$(curl -sf "$PROXY/dnszone?search=example.com" -H "AccessKey: $ADMIN_TOK
   | jq -r '.Items[] | select(.Domain == "example.com") | .Id')
 echo "Zone ID: $ZONE_ID"
 ```
+
+If your bunny.net key is limited to selected zones, bunny.net refuses this list and `ZONE_ID` stays empty. Take the ID of the zone from the bunny.net dashboard and set it yourself, for example `ZONE_ID=123456`.
 
 Create a scoped token for an ACME client: it may only add and delete TXT records in this zone.
 

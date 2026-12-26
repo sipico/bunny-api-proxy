@@ -268,6 +268,8 @@ type CreateUnifiedTokenResponse struct {
 	Token     string  `json:"token"` // Plain token, shown once
 	IsAdmin   bool    `json:"is_admin"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
+	// Warnings names zones the token will not work for (see zoneWarnings).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // HandleCreateUnifiedToken creates a new token (admin or scoped).
@@ -344,6 +346,12 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one zone")
 			return
 		}
+		for _, id := range req.Zones {
+			if id <= 0 {
+				WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Zone IDs must be greater than 0")
+				return
+			}
+		}
 		if len(req.Actions) == 0 {
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one action")
 			return
@@ -355,6 +363,11 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		if !validatePermissionValues(w, req.Actions, req.RecordTypes) {
 			return
 		}
+	}
+
+	var warnings []string
+	if !req.IsAdmin {
+		warnings = h.zoneWarnings(ctx, req.Zones)
 	}
 
 	// Generate secure token
@@ -412,6 +425,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		Token:     plainToken, // Return plaintext once
 		IsAdmin:   req.IsAdmin,
 		ExpiresAt: formatExpiry(token.ExpiresAt),
+		Warnings:  warnings,
 	})
 	if encErr != nil {
 		_ = encErr
@@ -547,6 +561,8 @@ type PermissionResponse struct {
 	ZoneID         int64    `json:"zone_id"`
 	AllowedActions []string `json:"allowed_actions"`
 	RecordTypes    []string `json:"record_types"`
+	// Warnings says why the permission will not work (see zoneWarnings).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // HandleAddTokenPermission adds a permission to a token.
@@ -605,6 +621,8 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	warnings := h.zoneWarnings(ctx, []int64{req.ZoneID})
+
 	perm := &storage.Permission{
 		ZoneID:         req.ZoneID,
 		AllowedActions: req.AllowedActions,
@@ -627,6 +645,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		ZoneID:         createdPerm.ZoneID,
 		AllowedActions: createdPerm.AllowedActions,
 		RecordTypes:    createdPerm.RecordTypes,
+		Warnings:       warnings,
 	})
 	if encErr != nil {
 		_ = encErr

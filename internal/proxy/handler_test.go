@@ -314,7 +314,7 @@ func TestWriteError_VariousStatuses(t *testing.T) {
 func TestHandleBunnyError_NotFound(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	handleBunnyError(w, bunny.ErrNotFound)
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), bunny.ErrNotFound)
 
 	// Check status code
 	if w.Code != http.StatusNotFound {
@@ -335,7 +335,7 @@ func TestHandleBunnyError_NotFound(t *testing.T) {
 func TestHandleBunnyError_Unauthorized(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	handleBunnyError(w, bunny.ErrUnauthorized)
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), bunny.ErrUnauthorized)
 
 	// Check status code
 	if w.Code != http.StatusBadGateway {
@@ -361,7 +361,7 @@ func TestHandleBunnyError_Forbidden(t *testing.T) { // not parallel: replaces th
 	defer slog.SetDefault(old)
 
 	w := httptest.NewRecorder()
-	handleBunnyError(w, fmt.Errorf("list zones: %w", &bunny.APIError{
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), fmt.Errorf("list zones: %w", &bunny.APIError{
 		StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden", Message: "No permission."}))
 
 	if w.Code != http.StatusBadGateway {
@@ -384,7 +384,7 @@ func TestHandleBunnyError_GenericError(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("network timeout")
-	handleBunnyError(w, err)
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), err)
 
 	// Check status code
 	if w.Code != http.StatusInternalServerError {
@@ -406,7 +406,7 @@ func TestHandleBunnyError_WrappedErrors(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("failed: %w", bunny.ErrNotFound)
-	handleBunnyError(w, err)
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), err)
 
 	// Check status code - should still map to 404 because errors.Is unwraps
 	if w.Code != http.StatusNotFound {
@@ -433,7 +433,7 @@ func TestHandleBunnyError_APIError400(t *testing.T) {
 		Field:      "Value",
 		Message:    "Value is required",
 	}
-	handleBunnyError(w, apiErr)
+	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), apiErr)
 
 	// Check status code - should be 400
 	if w.Code != http.StatusBadRequest {
@@ -2677,7 +2677,7 @@ func TestHandleBunnyError_UpstreamFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			w := httptest.NewRecorder()
-			handleBunnyError(w, tt.err)
+			handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), tt.err)
 
 			if w.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)

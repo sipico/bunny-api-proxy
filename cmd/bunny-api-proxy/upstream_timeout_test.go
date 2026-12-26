@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/config"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 // These tests run the whole production stack (initializeComponents and the
@@ -70,9 +72,26 @@ func newTimeoutProxyHTTP(t *testing.T, logLevel string, http2 bool, bunnyNet htt
 	server.Config = createServer(cfg, c.mainRouter)
 	p := &timeoutProxy{serverComponents: c, client: server.Client()}
 	p.admin = p.createToken(t, masterKey, `{"name":"admin","is_admin":true}`)
-	p.scoped = p.createToken(t, p.admin, `{"name":"scoped","is_admin":false,"zones":[1],`+
-		`"actions":["list_records","add_record","update_record","delete_record"],"record_types":["TXT"]}`)
+	p.scoped = p.storeToken(t, "timeout-scoped", 1)
 	return p
+}
+
+// storeToken writes a token for TXT records in the given zones to the
+// database. The admin API would check the zones at the fake bunny.net, which
+// may be slow and counts its requests.
+func (p *timeoutProxy) storeToken(t *testing.T, key string, zones ...int64) string {
+	t.Helper()
+	token, err := p.store.CreateToken(t.Context(), key, false, auth.HashToken(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range zones {
+		if _, err := p.store.AddPermissionForToken(t.Context(), token.ID, &storage.Permission{ZoneID: id,
+			AllowedActions: []string{"list_records", "add_record", "update_record", "delete_record"}, RecordTypes: []string{"TXT"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return key
 }
 
 func (p *timeoutProxy) createToken(t *testing.T, key, body string) string {

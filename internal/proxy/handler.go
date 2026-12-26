@@ -113,7 +113,7 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
-func handleBunnyError(w http.ResponseWriter, err error) {
+func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -122,17 +122,7 @@ func handleBunnyError(w http.ResponseWriter, err error) {
 		slog.Default().Error("upstream authentication failed", "error", err)
 		writeError(w, http.StatusBadGateway, "upstream authentication failed")
 	case errors.Is(err, bunny.ErrForbidden):
-		// bunny.net refuses the proxy's own key (a scoped key without the
-		// permission or zone, or a disallowed IP address). Not a 403: that
-		// would tell the client that its own token lacks permission.
-		var apiErr *bunny.APIError
-		if !errors.As(err, &apiErr) {
-			apiErr = &bunny.APIError{}
-		}
-		slog.Default().Error("bunny.net refused the proxy's API key",
-			"error_key", apiErr.ErrorKey, "error_message", apiErr.Message)
-		writeError(w, http.StatusBadGateway,
-			"the proxy's bunny.net key is not allowed to do this. Your own token is not the problem; ask the administrator of the proxy.")
+		handleRefusedKey(w, r, err)
 	case isUpstreamTimeout(err):
 		// The request may have reached bunny.net and been applied: measured
 		// against the real API, PUTs whose client timed out had created
@@ -226,7 +216,7 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	}
 	zone, err := h.client.GetZone(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return false
 	}
 	for _, rec := range zone.Records {
@@ -326,15 +316,6 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 	}, nil
 }
 
-// isKeyRefusal reports bunny.net's own refusal of a scoped API key: it lacks
-// the permission or the zone. A 403 without this error key comes from
-// something else, such as a gateway, and says nothing about the zone.
-func isKeyRefusal(err error) bool {
-	var apiErr *bunny.APIError
-	return errors.Is(err, bunny.ErrForbidden) && errors.As(err, &apiErr) &&
-		strings.EqualFold(apiErr.ErrorKey, "scopedApiKey.forbidden")
-}
-
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
 // bunny.net key may not use. If no zone could be read and the key was refused
@@ -384,7 +365,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					zones[i] = zone
 					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case isKeyRefusal(err):
+				case bunny.IsKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })
@@ -404,13 +385,21 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 		return nil, err
 	}
 
+	var refusedIDs []int64
+	var firstRefusal error
 	for i, err := range refused {
 		if err != nil {
-			if !read.Load() {
-				return nil, err
+			if firstRefusal == nil {
+				firstRefusal = err
 			}
-			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+			refusedIDs = append(refusedIDs, ids[i])
 		}
+	}
+	if !read.Load() && firstRefusal != nil {
+		return nil, &zonesRefusedError{firstRefusal, refusedIDs}
+	}
+	for _, id := range refusedIDs {
+		h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", id)
 	}
 	return zones, nil
 }
@@ -452,7 +441,7 @@ func (h *Handler) HandleListZones(w http.ResponseWriter, r *http.Request) {
 		result, err = h.client.ListZones(r.Context(), opts)
 	}
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -493,7 +482,7 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 	// Create zone via bunny client
 	zone, err := h.client.CreateZone(r.Context(), req.Domain)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -521,7 +510,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 	// Call client to get zone
 	zone, err := h.client.GetZone(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -553,7 +542,7 @@ func (h *Handler) HandleDeleteZone(w http.ResponseWriter, r *http.Request) {
 
 	// Delete zone via bunny client
 	if err := h.client.DeleteZone(r.Context(), zoneID); err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -588,7 +577,7 @@ func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
 
 	zone, err := h.client.UpdateZone(r.Context(), zoneID, &req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -615,7 +604,7 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 
 	result, err := h.client.CheckZoneAvailability(r.Context(), req.Name)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -642,7 +631,7 @@ func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.ImportRecords(r.Context(), zoneID, r.Body, r.Header.Get("Content-Type"))
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -669,7 +658,7 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.ExportRecords(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -716,7 +705,7 @@ func (h *Handler) HandleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.EnableDNSSEC(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -743,7 +732,7 @@ func (h *Handler) HandleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.DisableDNSSEC(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -777,7 +766,7 @@ func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.client.IssueCertificate(r.Context(), zoneID, req.Domain); err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -807,7 +796,7 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.GetZoneStatistics(r.Context(), zoneID, dateFrom, dateTo)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -835,7 +824,7 @@ func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.TriggerDNSScan(r.Context(), req.Domain)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -862,7 +851,7 @@ func (h *Handler) HandleGetScanResult(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.client.GetDNSScanResult(r.Context(), zoneID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -927,7 +916,7 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		upstream.Page = p
 		resp, err := h.client.ListRecords(r.Context(), zoneID, &upstream)
 		if err != nil {
-			handleBunnyError(w, err)
+			handleBunnyError(w, r, err)
 			return
 		}
 		all = append(all, resp.Items...)
@@ -975,7 +964,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	// Call client to add record
 	record, err := h.client.AddRecord(r.Context(), zoneID, &req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -1029,7 +1018,7 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	// (bunny.net API has nuanced validation rules per record type)
 	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, &req)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 
@@ -1080,7 +1069,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	// Call client to delete record
 	err = h.client.DeleteRecord(r.Context(), zoneID, recordID)
 	if err != nil {
-		handleBunnyError(w, err)
+		handleBunnyError(w, r, err)
 		return
 	}
 

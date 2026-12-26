@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -458,6 +459,9 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 			t.Errorf("%s %s: scoped token sees data outside its scope: %s", method, path, leak)
 		}
 	}
+	if role != roleAdmin && saysHowKeyIsSetUp(resp) {
+		t.Errorf("%s %s: %s learns how the proxy's bunny.net key is set up: %s", method, path, role, resp)
+	}
 	if role == roleAdmin && c.adminCheck != nil && status < 300 {
 		c.adminCheck(t, e, resp)
 	}
@@ -548,6 +552,20 @@ func leakCheck(e *matrixEnv, body []byte) []string {
 	}
 	walk(v)
 	return leaks
+}
+
+// generalKeyMessage is all that anyone but an admin may learn when bunny.net
+// refuses the proxy's own key.
+const generalKeyMessage = "the proxy's bunny.net key is not allowed to do this. " +
+	"Your own token is not the problem; ask the administrator of the proxy."
+
+// saysHowKeyIsSetUp reports whether an answer says more about the proxy's
+// bunny.net key than generalKeyMessage: its permissions, its zones, or from
+// where it may be used.
+func saysHowKeyIsSetUp(body []byte) bool {
+	rest := strings.ToLower(strings.ReplaceAll(string(body), generalKeyMessage, ""))
+	return slices.ContainsFunc([]string{"dnszone.", "bnyscpd_", "scopedapikey", "bunny.net key", "proxy's key", "ip address", "selected zones"},
+		func(part string) bool { return strings.Contains(rest, part) })
 }
 
 func containsZone(body []byte, id int64) bool {
