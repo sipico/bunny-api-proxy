@@ -684,6 +684,38 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 	}
 }
 
+// TestRequestLog_UpdateKeepsType: an update never changes the type of a record
+// at bunny.net, so the log has the type of the record that the proxy looked up,
+// like its name. For an admin there is no look-up, only the request.
+func TestRequestLog_UpdateKeepsType(t *testing.T) {
+	for msg, answer := range map[string]http.HandlerFunc{"update record": answerAfter(0, 204, ""), "change not confirmed": answerAfter(0, 500, "")} {
+		t.Run(msg, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet {
+						_, _ = io.WriteString(w, `{"Id":1,"Domain":"a.example","Records":[{"Id":10,"Type":0,"Name":"home","Value":"192.0.2.7"}]}`)
+						return
+					}
+					answer(w, r)
+				})
+				both := p.createToken(t, p.admin, `{"name":"both","is_admin":false,"zones":[1],"actions":["update_record"],"record_types":["A","TXT"]}`)
+				for token, want := range map[string]string{both: "A", p.admin: "TXT"} {
+					before := len(logs())
+					if _, _, err := p.do(t, token, http.MethodPost, "/dnszone/1/records/10", `{"Type":3,"Name":"home","Value":"v"}`); err != nil {
+						t.Fatal(err)
+					}
+					lines := map[string]map[string]any{}
+					for _, entry := range parseLog(t, logs()[before:]) {
+						lines[fmt.Sprint(entry["msg"])] = entry
+					}
+					wantLine(t, lines, msg, map[string]any{"record_id": 10, "name": "home", "record_type": want})
+				}
+			})
+		})
+	}
+}
+
 // TestRequestLog_ChangeAfterRetry: the first attempt to delete may have worked,
 // so a refusal of the second one does not mean that nothing changed.
 func TestRequestLog_ChangeAfterRetry(t *testing.T) {

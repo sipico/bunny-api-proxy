@@ -1195,8 +1195,8 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
-	recordType := typeOf(existing)
-	if req.Type != nil {
+	recordType := typeOf(existing) // an update does not change it, whatever the request says
+	if existing == nil && req.Type != nil {
 		recordType = recordTypeName(*req.Type)
 	}
 	name := updatedName(existing, req.Name)
