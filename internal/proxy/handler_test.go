@@ -140,7 +140,7 @@ func (m *mockBunnyClient) DisableDNSSEC(ctx context.Context, zoneID int64) (*bun
 	return nil, nil
 }
 
-// newTestRequest creates a test request with Chi URL parameters
+// newTestRequest creates a test request of an admin with Chi URL parameters
 func newTestRequest(method, path string, body io.Reader, params map[string]string) *http.Request {
 	r := httptest.NewRequest(method, path, body)
 
@@ -151,7 +151,12 @@ func newTestRequest(method, path string, body io.Reader, params map[string]strin
 	}
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 
-	return r
+	return asAdmin(r)
+}
+
+// asAdmin returns r as the authentication passes it on for an admin.
+func asAdmin(r *http.Request) *http.Request {
+	return r.WithContext(auth.WithAdmin(r.Context(), true))
 }
 
 // newTestRequestWithKeyInfo creates a GET test request with Chi URL parameters and KeyInfo in context
@@ -165,6 +170,7 @@ func newTestRequestWithKeyInfo(path string, params map[string]string, keyInfo *a
 		IsAdmin: false, // Tests can override if needed
 	}
 	ctx := auth.WithToken(r.Context(), token)
+	ctx = auth.WithAdmin(ctx, false)
 	ctx = auth.WithPermissions(ctx, keyInfo.Permissions)
 	return r.WithContext(ctx)
 }
@@ -314,7 +320,7 @@ func TestWriteError_VariousStatuses(t *testing.T) {
 func TestHandleBunnyError_NotFound(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), bunny.ErrNotFound)
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), bunny.ErrNotFound)
 
 	// Check status code
 	if w.Code != http.StatusNotFound {
@@ -335,7 +341,7 @@ func TestHandleBunnyError_NotFound(t *testing.T) {
 func TestHandleBunnyError_Unauthorized(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), bunny.ErrUnauthorized)
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), bunny.ErrUnauthorized)
 
 	// Check status code
 	if w.Code != http.StatusBadGateway {
@@ -361,7 +367,7 @@ func TestHandleBunnyError_Forbidden(t *testing.T) { // not parallel: replaces th
 	defer slog.SetDefault(old)
 
 	w := httptest.NewRecorder()
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), fmt.Errorf("list zones: %w", &bunny.APIError{
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), fmt.Errorf("list zones: %w", &bunny.APIError{
 		StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden", Message: "No permission."}))
 
 	if w.Code != http.StatusBadGateway {
@@ -384,7 +390,7 @@ func TestHandleBunnyError_GenericError(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("network timeout")
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), err)
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), err)
 
 	// Check status code
 	if w.Code != http.StatusInternalServerError {
@@ -406,7 +412,7 @@ func TestHandleBunnyError_WrappedErrors(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("failed: %w", bunny.ErrNotFound)
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), err)
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), err)
 
 	// Check status code - should still map to 404 because errors.Is unwraps
 	if w.Code != http.StatusNotFound {
@@ -433,7 +439,7 @@ func TestHandleBunnyError_APIError400(t *testing.T) {
 		Field:      "Value",
 		Message:    "Value is required",
 	}
-	handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), apiErr)
+	handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), apiErr)
 
 	// Check status code - should be 400
 	if w.Code != http.StatusBadRequest {
@@ -468,7 +474,7 @@ func TestHandleListZones_Success(t *testing.T) {
 
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -501,7 +507,7 @@ func TestHandleListZones_WithParams(t *testing.T) {
 
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone?page=2&perPage=10&search=test", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone?page=2&perPage=10&search=test", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -516,7 +522,7 @@ func TestHandleListZones_InvalidPage(t *testing.T) {
 	client := &mockBunnyClient{}
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone?page=invalid", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone?page=invalid", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -544,7 +550,7 @@ func TestHandleListZones_ClientError(t *testing.T) {
 
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -564,7 +570,7 @@ func TestHandleListZones_NotFound(t *testing.T) {
 
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -1443,57 +1449,6 @@ func TestHandleListZones_FiltersToPermittedZones(t *testing.T) {
 	}
 }
 
-// TestHandleListZones_AllZonesPermission tests that all zones permission returns all zones.
-func TestHandleListZones_AllZonesPermission(t *testing.T) {
-	t.Parallel()
-	zones := &bunny.ListZonesResponse{
-		Items: []bunny.Zone{
-			{ID: 1, Domain: "example.com"},
-			{ID: 2, Domain: "test.com"},
-			{ID: 3, Domain: "other.com"},
-		},
-		TotalItems: 3,
-	}
-
-	client := &mockBunnyClient{
-		listZonesFunc: func(ctx context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			return zones, nil
-		},
-	}
-
-	// Key with all zones permission (ZoneID = 0)
-	keyInfo := &auth.KeyInfo{
-		KeyID:   1,
-		KeyName: "test-key",
-		Permissions: []*storage.Permission{
-			{ID: 1, TokenID: 1, ZoneID: 0}, // All zones
-		},
-	}
-
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w := httptest.NewRecorder()
-	r := newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo)
-
-	handler.HandleListZones(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, w.Code)
-	}
-
-	var result bunny.ListZonesResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-
-	if len(result.Items) != 3 {
-		t.Errorf("expected 3 zones (all zones), got %d", len(result.Items))
-	}
-
-	if result.TotalItems != 3 {
-		t.Errorf("expected TotalItems=3, got %d", result.TotalItems)
-	}
-}
-
 // TestHandleListZones_EmptyAfterFilter tests that filtering can result in empty zones.
 func TestHandleListZones_EmptyAfterFilter(t *testing.T) {
 	t.Parallel()
@@ -1600,8 +1555,8 @@ func TestHandleGetZone_FiltersRecordTypes(t *testing.T) {
 	}
 }
 
-// TestHandleGetZone_AllRecordTypes tests that empty RecordTypes allows all types.
-func TestHandleGetZone_AllRecordTypes(t *testing.T) {
+// TestHandleGetZone_NoRecordTypes tests that empty RecordTypes allows no type.
+func TestHandleGetZone_NoRecordTypes(t *testing.T) {
 	t.Parallel()
 	zone := &bunny.Zone{
 		ID:     123,
@@ -1618,7 +1573,7 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 		},
 	}
 
-	// Key with all record types allowed (empty RecordTypes)
+	// Key without a record type
 	keyInfo := &auth.KeyInfo{
 		KeyID:   1,
 		KeyName: "test-key",
@@ -1627,7 +1582,7 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 				ID:          1,
 				TokenID:     1,
 				ZoneID:      123,
-				RecordTypes: []string{}, // All types
+				RecordTypes: []string{},
 			},
 		},
 	}
@@ -1647,8 +1602,8 @@ func TestHandleGetZone_AllRecordTypes(t *testing.T) {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
 
-	if len(result.Records) != 2 {
-		t.Errorf("expected 2 records (all types allowed), got %d", len(result.Records))
+	if len(result.Records) != 0 {
+		t.Errorf("expected 0 records (no type allowed), got %d", len(result.Records))
 	}
 }
 
@@ -1710,7 +1665,7 @@ func TestHandleListZones_InvalidPerPage(t *testing.T) {
 	client := &mockBunnyClient{}
 	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/dnszone?perPage=invalid", nil)
+	r := newTestRequest(http.MethodGet, "/dnszone?perPage=invalid", nil, nil)
 
 	handler.HandleListZones(w, r)
 
@@ -2677,7 +2632,7 @@ func TestHandleBunnyError_UpstreamFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			w := httptest.NewRecorder()
-			handleBunnyError(w, httptest.NewRequest(http.MethodGet, "/dnszone", nil), tt.err)
+			handleBunnyError(w, newTestRequest(http.MethodGet, "/dnszone", nil, nil), tt.err)
 
 			if w.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
@@ -2701,6 +2656,7 @@ func TestHandleBunnyError_UpstreamFailures(t *testing.T) {
 func scopedTXTRequest(method, path string, body io.Reader, params map[string]string) *http.Request {
 	r := newTestRequest(method, path, body, params)
 	ctx := auth.WithToken(r.Context(), &storage.Token{ID: 7, Name: "acme"})
+	ctx = auth.WithAdmin(ctx, false)
 	ctx = auth.WithPermissions(ctx, []*storage.Permission{{
 		ZoneID: 1, AllowedActions: []string{"list_records", "update_record", "delete_record"}, RecordTypes: []string{"TXT"},
 	}})

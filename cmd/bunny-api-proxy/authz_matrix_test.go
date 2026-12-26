@@ -68,7 +68,7 @@ const fillerZones = 6
 type matrixEnv struct {
 	handler http.Handler
 	mock    *mockbunny.Server
-	store   storage.Storage
+	store   *storage.SQLiteStorage
 
 	allowedZone, otherZone int64
 	txtRecord, aRecord     int64 // in the allowed zone
@@ -160,17 +160,11 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	return e
 }
 
-func createExpiredToken(t *testing.T, store storage.Storage, zone int64) string {
+func createExpiredToken(t *testing.T, store *storage.SQLiteStorage, zone int64) string {
 	t.Helper()
-	withExpiry, ok := store.(interface {
-		CreateTokenWithExpiry(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error)
-	})
-	if !ok {
-		t.Fatalf("store %T cannot set an expiry", store)
-	}
 	const token = "matrix-expired-token"
 	past := time.Now().Add(-time.Hour)
-	tok, err := withExpiry.CreateTokenWithExpiry(context.Background(), "matrix-expired", false, auth.HashToken(token), &past)
+	tok, err := store.CreateTokenWithExpiry(context.Background(), "matrix-expired", false, auth.HashToken(token), &past)
 	if err != nil {
 		t.Fatalf("create expired token: %v", err)
 	}

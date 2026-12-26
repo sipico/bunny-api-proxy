@@ -5,20 +5,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipico/bunny-api-proxy/internal/admin"
+	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// TestMockStorage_ImplementsStorageInterface verifies that MockStorage implements storage.Storage.
-func TestMockStorage_ImplementsStorageInterface(t *testing.T) {
-	t.Parallel()
-	var _ storage.Storage = (*MockStorage)(nil)
-}
-
-// TestMockStorage_ImplementsTokenStoreInterface verifies that MockStorage implements storage.TokenStore.
-func TestMockStorage_ImplementsTokenStoreInterface(t *testing.T) {
-	t.Parallel()
-	var _ storage.TokenStore = (*MockStorage)(nil)
-}
+// The interfaces of the packages that use MockStorage.
+var (
+	_ admin.Storage          = (*MockStorage)(nil)
+	_ auth.TokenStore        = (*MockStorage)(nil)
+	_ auth.AdminTokenChecker = (*MockStorage)(nil)
+)
 
 // TestMockStorage_DefaultBehavior verifies default return values when no function fields are set.
 func TestMockStorage_DefaultBehavior(t *testing.T) {
@@ -145,11 +142,6 @@ func TestMockStorage_PermissionMethods(t *testing.T) {
 		t.Errorf("AddPermissionForToken should set ID and TokenID, got ID=%d TokenID=%d", result.ID, result.TokenID)
 	}
 
-	// Test RemovePermission default
-	if err := mock.RemovePermission(ctx, 1); err != nil {
-		t.Errorf("RemovePermission default should not error, got %v", err)
-	}
-
 	// Test RemovePermissionForToken default
 	if err := mock.RemovePermissionForToken(ctx, 1, 1); err != nil {
 		t.Errorf("RemovePermissionForToken default should not error, got %v", err)
@@ -210,9 +202,6 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 		AddPermissionForTokenFunc: func(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error) {
 			return &storage.Permission{ID: 99, TokenID: tokenID}, customErr
 		},
-		RemovePermissionFunc: func(ctx context.Context, permID int64) error {
-			return customErr
-		},
 		RemovePermissionForTokenFunc: func(ctx context.Context, tokenID, permID int64) error {
 			return customErr
 		},
@@ -249,10 +238,6 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 
 	if perm, err := mock.AddPermissionForToken(ctx, 1, &storage.Permission{}); perm.ID != 99 || err != customErr {
 		t.Error("AddPermissionForToken custom function not called")
-	}
-
-	if err := mock.RemovePermission(ctx, 1); err != customErr {
-		t.Error("RemovePermission custom function not called")
 	}
 
 	if err := mock.RemovePermissionForToken(ctx, 1, 1); err != customErr {

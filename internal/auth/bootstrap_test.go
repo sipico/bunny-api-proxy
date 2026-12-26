@@ -293,33 +293,6 @@ func TestValidateMasterKey_Error(t *testing.T) {
 	}
 }
 
-func TestBootstrapStateString_Unconfigured(t *testing.T) {
-	t.Parallel()
-	s := StateUnconfigured
-	expected := "UNCONFIGURED"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
-	}
-}
-
-func TestBootstrapStateString_Configured(t *testing.T) {
-	t.Parallel()
-	s := StateConfigured
-	expected := "CONFIGURED"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
-	}
-}
-
-func TestBootstrapStateString_Unknown(t *testing.T) {
-	t.Parallel()
-	s := BootstrapState(999)
-	expected := "UNKNOWN"
-	if s.String() != expected {
-		t.Errorf("expected %s, got %s", expected, s.String())
-	}
-}
-
 func TestIsMasterKey_UsesConstantTimeComparison(t *testing.T) {
 	t.Parallel()
 	// This test verifies that IsMasterKey uses subtle.ConstantTimeCompare

@@ -38,7 +38,7 @@ func clientWithZones(t *testing.T, zones ...bunny.Zone) *mockBunnyClient {
 }
 
 // listZonesAs runs HandleListZones for a token with permissions for the
-// given zones (0 = all zones), all without a limit of record types.
+// given zones.
 func listZonesAs(client BunnyClient, log io.Writer, zoneIDs ...int64) *httptest.ResponseRecorder {
 	keyInfo := &auth.KeyInfo{KeyID: 1}
 	for _, id := range zoneIDs {
@@ -48,38 +48,6 @@ func listZonesAs(client BunnyClient, log io.Writer, zoneIDs ...int64) *httptest.
 	NewHandler(client, slog.New(slog.NewTextHandler(log, nil))).
 		HandleListZones(w, newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo))
 	return w
-}
-
-// TestHandleListZones_AllZonesAndNamedZone: a permission for all zones makes
-// the list bunny.net's own, also next to a permission for a named zone. In
-// that zone the record types of the named permission count, in the others
-// those of the permission for all zones, whatever their order.
-func TestHandleListZones_AllZonesAndNamedZone(t *testing.T) {
-	t.Parallel()
-	all := &storage.Permission{ZoneID: 0, RecordTypes: []string{"A"}}
-	named := &storage.Permission{ZoneID: 1, RecordTypes: []string{"TXT"}}
-	for _, perms := range [][]*storage.Permission{{all, named}, {named, all}} {
-		client := &mockBunnyClient{listZonesFunc: func(_ context.Context, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
-			if *opts != (bunny.ListZonesOptions{Page: 2, PerPage: 5, Search: "x"}) {
-				t.Errorf("bunny.net was asked for %+v", *opts)
-			}
-			second := zoneWithTXTAndA()
-			second.ID = 2
-			return &bunny.ListZonesResponse{CurrentPage: 2, TotalItems: 99, HasMoreItems: true, Items: []bunny.Zone{*zoneWithTXTAndA(), *second}}, nil
-		}}
-		w := httptest.NewRecorder()
-		NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).HandleListZones(w,
-			newTestRequestWithKeyInfo("/dnszone?page=2&perPage=5&search=x", map[string]string{}, &auth.KeyInfo{KeyID: 1, Permissions: perms}))
-		var got bunny.ListZonesResponse
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 2 || got.TotalItems != 99 || got.CurrentPage != 2 || !got.HasMoreItems {
-			t.Fatalf("want bunny.net's page 2 of 99 zones, got %s (%v)", w.Body, err)
-		}
-		for i, want := range []int{3, 0} {
-			if recs := got.Items[i].Records; len(recs) != 1 || recs[0].Type != want {
-				t.Errorf("zone %d shows %+v, want one record of type %d", got.Items[i].ID, recs, want)
-			}
-		}
-	}
 }
 
 // TestHandleListZones_RefusedZone: zones that the proxy's bunny.net key may
@@ -192,5 +160,56 @@ func TestHandleListZones_MaxPerPage(t *testing.T) {
 	var got bunny.ListZonesResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 1000 || got.TotalItems != 1001 || !got.HasMoreItems {
 		t.Errorf("%d zones, total %d, more %v (%v); want 1000 of 1001 and more", len(got.Items), got.TotalItems, got.HasMoreItems, err)
+	}
+}
+
+// TestHandlers_WithoutToken: a request that no authentication has seen, which
+// no route allows today, is not an admin. It sees no zones and no records,
+// and cannot change or delete one.
+func TestHandlers_WithoutToken(t *testing.T) {
+	t.Parallel()
+	client := &mockBunnyClient{
+		getZoneFunc: func(context.Context, int64) (*bunny.Zone, error) { return zoneWithTXTAndA(), nil },
+		listRecordsFunc: func(context.Context, int64, *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
+			return &bunny.ListRecordsResponse{Items: zoneWithTXTAndA().Records}, nil
+		},
+		listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
+			return &bunny.ListZonesResponse{Items: []bunny.Zone{*zoneWithTXTAndA()}}, nil
+		},
+		updateRecordFunc: func(context.Context, int64, int64, *bunny.AddRecordRequest) (*bunny.Record, error) {
+			t.Error("the record was updated")
+			return &bunny.Record{}, nil
+		},
+		deleteRecordFunc: func(context.Context, int64, int64) error {
+			t.Error("the record was deleted")
+			return nil
+		},
+	}
+	noAuth := func(next http.Handler) http.Handler { return next }
+	logger := slog.New(slog.DiscardHandler)
+	router := NewRouter(NewHandler(client, logger), noAuth, logger)
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/dnszone", "", http.StatusOK},
+		{http.MethodGet, "/dnszone/1", "", http.StatusOK},
+		{http.MethodGet, "/dnszone/1/records", "", http.StatusOK},
+		{http.MethodPost, "/dnszone/1/records/10", `{"Value":"w"}`, http.StatusNotFound},
+		{http.MethodDelete, "/dnszone/1/records/10", "", http.StatusNotFound},
+		{http.MethodPost, "/dnszone", `{"Domain":"new.example"}`, http.StatusForbidden},
+		{http.MethodPost, "/dnszone/1", `{"SoaEmail":"new@example.com"}`, http.StatusForbidden},
+		{http.MethodDelete, "/dnszone/1", "", http.StatusForbidden},
+		{http.MethodPost, "/dnszone/1/import", "new 300 IN A 192.0.2.1", http.StatusForbidden},
+		{http.MethodPost, "/dnszone/checkavailability", `{"Name":"new.example"}`, http.StatusForbidden},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		if w.Code != tc.want || strings.Contains(w.Body.String(), "_acme-challenge") || strings.Contains(w.Body.String(), "www") {
+			t.Errorf("%s %s: %d %s, want %d without records", tc.method, tc.path, w.Code, w.Body, tc.want)
+		}
+		if tc.path == "/dnszone" && strings.Contains(w.Body.String(), "example.com") {
+			t.Errorf("a zone is listed: %s", w.Body)
+		}
 	}
 }

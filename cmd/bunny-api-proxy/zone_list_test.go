@@ -175,8 +175,7 @@ func TestZoneList_SameItemAsGetZone(t *testing.T) {
 }
 
 // TestZoneList_Permissions: a token sees the record types of its permission
-// for each zone, and without a permission no zones at all. (Permissions for
-// all zones are tested in internal/proxy: they can no longer be created.)
+// for each zone, and without a permission no zones at all.
 func TestZoneList_Permissions(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newMatrixEnv(t)

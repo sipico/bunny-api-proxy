@@ -20,11 +20,17 @@ const (
 	maxCheckedZones = 20
 )
 
+// tokenLister is what the check reads from the storage.
+type tokenLister interface {
+	ListTokens(ctx context.Context) ([]*storage.Token, error)
+	GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*storage.Permission, error)
+}
+
 // checkBunnyKey tries the proxy's bunny.net key with harmless reads and logs
 // the result in one line, so that a wrong, expired or too narrow key is
 // noticed at startup. A key cannot look up its own permissions. When ctx ends
 // (shutdown) it returns without logging.
-func checkBunnyKey(ctx context.Context, client *bunny.Client, store storage.Storage, key string, logger *slog.Logger) {
+func checkBunnyKey(ctx context.Context, client *bunny.Client, store tokenLister, key string, logger *slog.Logger) {
 	keyType := "account"
 	if strings.HasPrefix(key, scopedKeyPrefix) {
 		keyType = "scoped"
@@ -54,7 +60,7 @@ func checkBunnyKey(ctx context.Context, client *bunny.Client, store storage.Stor
 // work. refusal is bunny.net's answer to the zone list. The log has the text of
 // one 403: preferably one that does not name the key as the cause, because
 // that one may come from something else, such as a gateway.
-func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.Storage, refusal error, logger *slog.Logger) {
+func checkTokenZones(ctx context.Context, client *bunny.Client, store tokenLister, refusal error, logger *slog.Logger) {
 	zones, err := tokenZones(ctx, store)
 	checked := min(len(zones), maxCheckedZones)
 	ok, refused, notFound := []int64{}, []int64{}, []int64{}
@@ -116,7 +122,7 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store storage.St
 }
 
 // tokenZones returns the IDs of all zones named in a token, sorted.
-func tokenZones(ctx context.Context, store storage.Storage) ([]int64, error) {
+func tokenZones(ctx context.Context, store tokenLister) ([]int64, error) {
 	tokens, err := store.ListTokens(ctx)
 	if err != nil {
 		return nil, err
@@ -128,7 +134,7 @@ func tokenZones(ctx context.Context, store storage.Storage) ([]int64, error) {
 			return nil, err
 		}
 		for _, p := range perms {
-			if p.ZoneID > 0 { // 0 stood for all zones in old versions
+			if p.ZoneID > 0 { // a permission for zone 0 allows nothing
 				ids = append(ids, p.ZoneID)
 			}
 		}

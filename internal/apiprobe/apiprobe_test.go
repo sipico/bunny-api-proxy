@@ -77,9 +77,6 @@ func TestNewValidator_Errors(t *testing.T) {
 	if _, err := NewValidator([]byte("not json")); err == nil {
 		t.Error("expected a parse error")
 	}
-	if _, err := LoadValidator("/no/such/spec.json"); err == nil {
-		t.Error("expected a read error")
-	}
 }
 
 func TestSanitize(t *testing.T) {

@@ -31,8 +31,8 @@ _Tracked in GitHub Issues: Update DNS Record (#235), Import/Export (#238, #239).
 
 - [ ] **Zone name patterns** - e.g., "all .nl domains", "zones containing 'prod'"
 - [ ] **Record name patterns** - Regex filters on record names (e.g., `^_acme-challenge\.`)
-- [ ] **Wildcard zone access** - `zone_id: *` for all zones (auth layer supports ZoneID=0, needs storage/API support)
-- [ ] **No record-type limit** - `auth` treats a permission without record types as "all types", but the API and storage require at least one type, so that branch (like ZoneID=0) is unreachable (found by the record-type matrix). Either support both through the API, with their own matrix cases, or remove the branches. Granting all 16 types explicitly works today.
+- [ ] **Wildcard zone access** - `zone_id: *` for all zones. Not supported at any layer: the API and the storage refuse zone 0, and `auth` treats a permission for it as one for no zone. Must be explicit, with its own matrix cases, and must not give existing permissions more rights.
+- [ ] **No record-type limit** - a permission for all record types, also future ones. Today the API and the storage require at least one type, and `auth` allows nothing for a permission without types. Granting all 16 types explicitly works. Must be explicit too, never an empty list.
 
 ### Advanced Scoping
 

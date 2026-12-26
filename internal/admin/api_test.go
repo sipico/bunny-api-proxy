@@ -20,6 +20,9 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockstore"
 )
 
+// errDatabase is an error of the database that the API does not know.
+var errDatabase = errors.New("database error")
+
 func TestHandleSetLogLevel(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -533,7 +536,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 				Name:    "admin-token",
 				IsAdmin: true,
 			},
-			mockCreateErr: storage.ErrDecryption,
+			mockCreateErr: errDatabase,
 			wantStatus:    http.StatusInternalServerError,
 		},
 		{
@@ -556,7 +559,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 				RecordTypes: []string{"TXT"},
 			},
 			mockToken:   &storage.Token{ID: 2, Name: "scoped-token", IsAdmin: false},
-			mockPermErr: storage.ErrDecryption,
+			mockPermErr: errDatabase,
 			wantStatus:  http.StatusInternalServerError,
 		},
 	}
@@ -663,14 +666,14 @@ func TestHandleGetUnifiedToken(t *testing.T) {
 		{
 			name:       "storage error",
 			tokenID:    "1",
-			mockErr:    storage.ErrDecryption,
+			mockErr:    errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:        "permission load error",
 			tokenID:     "2",
 			mockToken:   &storage.Token{ID: 2, Name: "scoped", IsAdmin: false, CreatedAt: time.Now()},
-			mockPermErr: storage.ErrDecryption,
+			mockPermErr: errDatabase,
 			wantStatus:  http.StatusInternalServerError,
 		},
 	}
@@ -764,21 +767,21 @@ func TestHandleDeleteUnifiedToken(t *testing.T) {
 		{
 			name:       "storage error on get",
 			tokenID:    "1",
-			mockGetErr: storage.ErrDecryption,
+			mockGetErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "storage error on delete",
 			tokenID:    "1",
 			mockToken:  &storage.Token{ID: 1, Name: "scoped", IsAdmin: false},
-			mockDelErr: storage.ErrDecryption,
+			mockDelErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "count error",
 			tokenID:    "1",
 			mockToken:  &storage.Token{ID: 1, Name: "admin", IsAdmin: true},
-			countErr:   storage.ErrDecryption,
+			countErr:   errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -940,7 +943,7 @@ func TestHandleAddTokenPermission(t *testing.T) {
 				AllowedActions: []string{"list_records"},
 				RecordTypes:    []string{"TXT"},
 			},
-			mockAddErr: storage.ErrDecryption,
+			mockAddErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -1070,7 +1073,7 @@ func TestHandleDeleteTokenPermission(t *testing.T) {
 			tokenID:    "2",
 			permID:     "1",
 			mockToken:  &storage.Token{ID: 2, Name: "scoped", IsAdmin: false},
-			mockDelErr: storage.ErrDecryption,
+			mockDelErr: errDatabase,
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
