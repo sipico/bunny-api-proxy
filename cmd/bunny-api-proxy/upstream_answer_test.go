@@ -285,6 +285,45 @@ func TestUpstreamSwitchingProtocols(t *testing.T) {
 	}
 }
 
+// TestUpstreamBrokenBody: when an answer breaks off, its status decides, not
+// the log level: a 429 stays a 429, and only a read is tried again after a 5xx.
+func TestUpstreamBrokenBody(t *testing.T) {
+	for _, tc := range []struct {
+		method, path              string
+		status, wantStatus, calls int
+		want                      string
+	}{
+		{http.MethodGet, "/dnszone/1", http.StatusTooManyRequests, http.StatusTooManyRequests, 1, "limits the number of requests"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusTooManyRequests, http.StatusTooManyRequests, 1, "limits the number of requests"},
+		{http.MethodGet, "/dnszone/1", http.StatusServiceUnavailable, http.StatusBadGateway, 4, "may have been applied"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusServiceUnavailable, http.StatusBadGateway, 1, "may have been applied"},
+		{http.MethodPut, "/dnszone/1/records", http.StatusCreated, http.StatusBadGateway, 1, "the connection broke"},
+	} {
+		for _, level := range []string{"info", "debug"} {
+			t.Run(fmt.Sprintf("%s %d at %s level", tc.method, tc.status, level), func(t *testing.T) {
+				captureStdout(t)
+				synctest.Test(t, func(t *testing.T) {
+					var calls atomic.Int32
+					p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
+						calls.Add(1)
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, `{"Id":1,`)
+						_ = http.NewResponseController(w).Flush()
+						panic(http.ErrAbortHandler)
+					})
+					status, body, err := p.do(t, p.admin, tc.method, tc.path, recordBody)
+					if err != nil || status != tc.wantStatus || !strings.Contains(body, tc.want) {
+						t.Errorf("answer %d %s (error %v), want %d with %q", status, body, err, tc.wantStatus, tc.want)
+					}
+					if n := int(calls.Load()); n != tc.calls {
+						t.Errorf("%d calls to bunny.net, want %d", n, tc.calls)
+					}
+				})
+			})
+		}
+	}
+}
+
 // TestUpstreamAnswerSize: an answer up to the limit reaches the client
 // complete. A larger one gives 502, never a part of it, at any log level, and
 // the proxy stops reading it.

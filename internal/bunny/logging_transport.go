@@ -90,22 +90,23 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	// Only buffer response body if DEBUG logging is enabled
 	respBody := "(not read: unexpected status)"
 	if isDebug && !unusable {
-		read, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
-		if err != nil {
-			//nolint:errcheck // the read error counts
-			resp.Body.Close()
-			return nil, err
-		}
+		read, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 		respBody = string(read)
+		var rest io.Reader = resp.Body
+		if readErr != nil {
+			respBody += fmt.Sprintf(" (broke off: %v)", readErr)
+			rest = failedReader{readErr}
+		}
 		if len(read) > MaxResponseSize {
 			respBody = fmt.Sprintf("(not logged: larger than %d bytes)", MaxResponseSize)
 		}
 		// The caller gets the body as bunny.net sent it, also one that is too
-		// large: what to do with it must not depend on the log level.
+		// large or breaks off: what to do with it must not depend on the log
+		// level.
 		resp.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(bytes.NewReader(read), resp.Body), resp.Body}
+		}{io.MultiReader(bytes.NewReader(read), rest), resp.Body}
 	}
 
 	// INFO: Log operational summary
@@ -132,6 +133,11 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 	return resp, nil
 }
+
+// failedReader gives the error with which reading a body ended.
+type failedReader struct{ err error }
+
+func (r failedReader) Read([]byte) (int, error) { return 0, r.err }
 
 // transport returns the underlying transport or DefaultTransport if nil
 func (t *LoggingTransport) transport() http.RoundTripper {
