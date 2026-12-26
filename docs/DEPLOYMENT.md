@@ -890,7 +890,11 @@ sudo systemctl stop bunny-api-proxy
 sudo sqlite3 /var/lib/bunny-api-proxy/proxy.db "DELETE FROM tokens WHERE is_admin = 1"
 ```
 
-**Then** start the proxy again (after `docker rm` or `down` with the same command as the first time, otherwise with `docker start bunny-api-proxy`) and create a new admin token with the bunny.net key, as in [Step 1](#step-1-bootstrap---create-first-admin-token).
+**Then** start the proxy again and create a new admin token with the bunny.net key, as in [Step 1](#step-1-bootstrap---create-first-admin-token). To start it:
+
+- after `docker rm` or `docker compose down`: the same command as the first time
+- after only `docker stop`: `docker start bunny-api-proxy`
+- with systemd: `sudo systemctl start bunny-api-proxy`
 
 ## Upgrading
 

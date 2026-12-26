@@ -139,7 +139,7 @@ Run the proxy behind HTTPS when the ACME client is on another machine (see [docs
 
 ### 4. Use it with your tools
 
-bunny.net's own CLI and Terraform provider work with the proxy: set `BUNNYNET_API_URL` to its address and `BUNNYNET_API_KEY` to a token. [docs/TOOLS.md](docs/TOOLS.md) has examples, the permissions that they need, and a list of other tools. Many of them, such as lego, Traefik, acme.sh and Caddy, cannot use the proxy, because the address of bunny.net is fixed in them.
+bunny.net's own CLI and Terraform provider work with the proxy: set `BUNNYNET_API_URL` to its address and `BUNNYNET_API_KEY` to a token. [docs/TOOLS.md](docs/TOOLS.md) has examples, the permissions that they need, and a list of other tools. Terraform and changing records with the CLI need a release newer than 2026.12.1, or the `latest` image. The bunny.net support of many other tools, such as lego, Traefik, acme.sh and Caddy, cannot use the proxy, because the address of bunny.net is fixed in it.
 
 ### Configuration
 
@@ -269,8 +269,6 @@ curl -X POST http://localhost:8080/admin/api/tokens \
   }'
 ```
 
-A scoped token can have an expiry date: add for example `"expires_at": "2027-06-30T00:00:00Z"`. After that time it gets `401`. Admin tokens cannot expire. See [docs/API.md](docs/API.md#post-adminapitokens).
-
 Response:
 ```json
 {
@@ -282,6 +280,8 @@ Response:
 ```
 
 **Note:** The `token` is shown only once. Store it securely.
+
+A scoped token can have an expiry date: add for example `"expires_at": "2027-06-30T00:00:00Z"`. After that time it gets `401`. Admin tokens cannot expire. See [docs/API.md](docs/API.md#post-adminapitokens).
 
 #### GET /admin/api/tokens/{id}
 Get token details (admin only).

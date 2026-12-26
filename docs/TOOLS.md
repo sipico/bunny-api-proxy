@@ -11,15 +11,17 @@ If the tool runs on another machine, put HTTPS in front of the proxy ([DEPLOYMEN
 
 Checked on 2026-12-26. "Tried" means that we ran it with a scoped token against the proxy and our mock of bunny.net, not against the real bunny.net. "Only read" means that we only looked at its source code.
 
+**Release 2026.12.1 of the proxy is too old for two of them:** with a scoped token, Terraform and `dns record update` of bunny.net's CLI fail there with `Only an admin token may set these fields`. Use a newer release, or the `latest` image.
+
 | Tool | Setting for the address | Status |
 |------|-------------------------|--------|
 | certbot | `BUNNY_PROXY_URL` of [our hook](../examples/certbot/bunny-proxy-hook.sh) | The hook is tried by our tests, without certbot itself. See [below](#certbot) |
 | [bunny.net's CLI](https://github.com/BunnyWay/cli) (`@bunny.net/cli`) | `BUNNYNET_API_URL`, or `api_url` in the profile | Tried with 0.25.1. See [below](#bunnynets-cli) |
 | [bunny.net's Terraform provider](https://github.com/BunnyWay/terraform-provider-bunnynet) | `BUNNYNET_API_URL`, or `api_url` | Tried with 0.21.1 and Terraform 1.17.3. See [below](#terraform) |
-| [built-fast/bunny-cli](https://github.com/built-fast/bunny-cli) (unofficial) | `BUNNY_API_URL` | Tried with commit `c48451c`: list zones; list, add, update and delete records. The setting is meant for its own tests and is not in its documentation |
+| [built-fast/bunny-cli](https://github.com/built-fast/bunny-cli) (unofficial) | `BUNNY_API_URL`, with the token in `BUNNY_API_KEY` | Tried with commit `c48451c`: list zones; list, add, update and delete records. The address setting is meant for its own tests and is not in its documentation. The proxy itself reads variables with the same two names, so set them in another shell than the one that starts the proxy |
 | [BunnyWay/external-dns-bunny](https://github.com/BunnyWay/external-dns-bunny) (Kubernetes) | `BUNNYNET_API_URL` | Only read. Its authors call it work in progress and unsupported; last change March 2025 |
 
-These tools **cannot use the proxy** without a change, because `https://api.bunny.net` is fixed in their source code (only read):
+The bunny.net support of these tools **cannot use the proxy** without a change, because `https://api.bunny.net` is fixed in the source code (only read):
 
 - **Certificates:** [lego](https://github.com/go-acme/lego) and what is built on it, such as Traefik; [acme.sh](https://github.com/acmesh-official/acme.sh); [certbot-dns-bunny](https://github.com/mwt/certbot-dns-bunny); [libdns/bunny](https://github.com/libdns/bunny), which Caddy uses; the cert-manager webhooks of [aardbol](https://github.com/aardbol/cert-manager-webhook-bunny) and [cvandesande](https://github.com/cvandesande/cert-manager-webhook-bunny)
 - **DNS records:** [DNSControl](https://github.com/DNSControl/dnscontrol), [octodns-bunny](https://github.com/relkian/octodns-bunny), [ddns-updater](https://github.com/qdm12/ddns-updater), the external-dns webhooks of [contaimlabs](https://github.com/contaimlabs/external-dns-bunny-webhook) and [MengiCloud](https://github.com/MengiCloud/external-dns-bunny-webhook)
@@ -38,9 +40,9 @@ export BUNNYNET_API_KEY=$(curl -sf -X POST "$PROXY/admin/api/tokens" \
 echo "Token: $BUNNYNET_API_KEY"
 ```
 
-Both the CLI and Terraform read these two variables. The names start with `BUNNYNET`; `BUNNY_API_KEY` is the bunny.net key of the proxy itself.
+Both the CLI and Terraform read these two variables. **Always set both.** With only the token, they send it to bunny.net instead of the proxy. The names start with `BUNNYNET`; `BUNNY_API_KEY` is the bunny.net key of the proxy itself.
 
-Every token may read its zones, with the records of its record types. So no action is needed for reading.
+These tools read the records together with the zone (`GET /dnszone/{zoneID}`). Every token may do that for its zones and sees the records of its record types, so the examples need no action for reading. A tool that uses the separate list of records (`GET /dnszone/{zoneID}/records`) needs `list_records`.
 
 ## bunny.net's CLI
 
@@ -58,6 +60,8 @@ A record type that the token does not have is refused with `Forbidden`:
 bunny dns record add example.com blog CNAME example.net
 ```
 
+The CLI then advises you to run `bunny login`. **Do not do that:** it saves a key of bunny.net itself and removes the address of the proxy from your profile. Without `BUNNYNET_API_URL`, the CLI then goes around the proxy. Give the token the missing permission instead.
+
 To change or remove a record, use its ID from the list:
 
 ```bash
@@ -71,7 +75,7 @@ bunny dns record remove example.com 12345
 | `dns record add` | `add_record` and the record type |
 | `dns record update` | `update_record` and the record type |
 | `dns record remove` | `delete_record` and the record type |
-| Create, delete or change a zone, import, export, DNSSEC, statistics | An admin token |
+| Create, delete or change a zone, scan (`dns record scan`), import, export, DNSSEC, statistics | An admin token |
 
 The commands for other products of bunny.net (storage, scripts, apps and so on) do not work: the proxy is only for DNS.
 
@@ -88,7 +92,7 @@ You do not need `bunny login`. To keep the settings, write them in `~/.config/bu
 }
 ```
 
-The two variables above win over this file. Only you should be able to read it: `chmod 600 ~/.config/bunnynet.json`.
+**With this file, set both variables or neither.** If only `BUNNYNET_API_KEY` is set, the CLI ignores the whole profile, also `api_url`, and sends the token to bunny.net. Only you should be able to read it: `chmod 600 ~/.config/bunnynet.json`.
 
 ## Terraform
 
@@ -123,7 +127,7 @@ terraform apply
 ```
 
 - **The token needs all three actions**, `add_record`, `update_record` and `delete_record`, and every record type in your configuration. The provider updates each record directly after it adds it. Without `update_record`, `terraform apply` fails, but the record stays in the zone and Terraform does not know about it.
-- **Give the token a new record type before you use it.** To change the type of a record, Terraform deletes it and adds a new one. If the token does not have the new type, the old record is gone and the new one is refused.
+- **Give the token a new record type before you use it.** To change the type of a record, Terraform usually deletes it and adds a new one. If the token does not have the new type, the old record is gone and the new one is refused.
 - **Zones need an admin token**: a scoped token can use `data "bunnynet_dns_zone"`, but not `resource "bunnynet_dns_zone"`.
 - Some fields of a record are only for admin tokens, such as `pullzone_id` and `accelerated`. See [API.md](API.md#put-dnszonezoneidrecords).
 
