@@ -63,3 +63,22 @@ func TestWrongAnswer_RecordWithoutType(t *testing.T) {
 		})
 	}
 }
+
+// TestWrongAnswer_SameIDTwice: if two records of a zone have the same ID,
+// nobody knows which one a change is for. A scoped token must be allowed to
+// use both of them.
+func TestWrongAnswer_SameIDTwice(t *testing.T) {
+	const txt, mx = `{"Id":13,"Type":3,"Name":"n","Value":"v"}`, `{"Id":13,"Type":4,"Name":"n","Value":"secret"}`
+	for name, records := range map[string]string{"allowed one first": txt + "," + mx, "allowed one last": mx + "," + txt} {
+		t.Run(name, func(t *testing.T) {
+			recordProxyWith(t, records, func(t *testing.T, p *timeoutProxy, written func() []string) {
+				for _, method := range []string{http.MethodDelete, http.MethodPost} {
+					status, body, err := p.do(t, p.scoped, method, "/dnszone/1/records/13", `{"Value":"x"}`)
+					if got := written(); err != nil || status != http.StatusNotFound || len(got) != 0 {
+						t.Errorf("%s: %d %s (%v), bunny.net got %q, want 404 and no change", method, status, body, err, got)
+					}
+				}
+			})
+		})
+	}
+}

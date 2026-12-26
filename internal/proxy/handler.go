@@ -351,35 +351,41 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	if update != nil && update.Name != nil && !h.authorizeNewName(w, r, auth.ActionUpdateRecord, zoneID, update.Name, zone) {
 		return nil, false
 	}
-	for _, rec := range zone.Records {
+	refused := func(rec *bunny.Record, msg string, attrs ...any) {
+		action := auth.ActionUpdateRecord
+		if update == nil {
+			action = auth.ActionDeleteRecord
+		}
+		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs, "action", string(action),
+			"zone_id", zoneID, "record_id", recordID, "record_type", auth.MapRecordTypeToString(rec.Type), "name", text(rec.Name))...)
+	}
+	// It does not stop at the first one: if two records had the same ID, the
+	// change could be for either of them.
+	for i := range zone.Records {
+		rec := &zone.Records[i]
 		if rec.ID != recordID {
 			continue
 		}
-		recType := auth.MapRecordTypeToString(rec.Type)
-		refused := func(msg string, attrs ...any) {
-			action := auth.ActionUpdateRecord
-			if update == nil {
-				action = auth.ActionDeleteRecord
-			}
-			auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs,
-				"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType, "name", text(rec.Name))...)
-		}
-		if why := auth.RecordRefusal(keyInfo, zoneID, &rec); why != "" {
-			refused(why)
+		if why := auth.RecordRefusal(keyInfo, zoneID, rec); why != "" {
+			refused(rec, why)
+			existing = nil
 			break
 		}
-		if update != nil {
-			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
-				refused("permission denied", "fields", strings.Join(changed, ", "))
-				auth.WriteAdminOnlyFields(w, changed)
-				return nil, false
-			}
-			auth.RemoveAdminOnlyFields(update)
-		}
-		return &rec, true
+		existing = rec
 	}
-	writeError(w, http.StatusNotFound, "resource not found")
-	return nil, false
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "resource not found")
+		return nil, false
+	}
+	if update != nil {
+		if changed := auth.ChangedAdminOnlyFields(update, existing); len(changed) > 0 {
+			refused(existing, "permission denied", "fields", strings.Join(changed, ", "))
+			auth.WriteAdminOnlyFields(w, changed)
+			return nil, false
+		}
+		auth.RemoveAdminOnlyFields(update)
+	}
+	return existing, true
 }
 
 // authorizeNewName checks the name that a scoped token gives a record in this
