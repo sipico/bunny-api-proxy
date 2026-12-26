@@ -89,7 +89,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 
 	const (
 		wantBody  = `{"error":"internal server error"}`
-		status500 = "Internal Server Error"
+		status500 = "500"
 	)
 	for _, tc := range []struct {
 		path      string
@@ -104,7 +104,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 		{path: "/panic/runtime", answered: true, wantPanic: "assignment to entry in nil map", wantStack: "TestPanic_ProductionChain"},
 		{path: "/panic/sent", wantPanic: "boom", wantStack: "TestPanic_ProductionChain"},
 		{path: "/panic/abort"},
-		{path: "/panic/none", status: "Not Found"},
+		{path: "/panic/none", status: "404"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			before := len(logs())

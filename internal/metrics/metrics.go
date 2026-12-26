@@ -3,9 +3,7 @@ package metrics
 
 import (
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -21,8 +19,11 @@ var (
 )
 
 // Init initializes all Prometheus metrics and registers them with the provided registry.
-// This should be called once at application startup.
-func Init(reg prometheus.Registerer) error {
+// This should be called once at application startup. version is the version of
+// the proxy. authFailureReasons are the values that RecordAuthFailure is called
+// with: they start at 0, or Prometheus would not see the first failure as an
+// increase.
+func Init(reg prometheus.Registerer, version string, authFailureReasons ...string) error {
 	// HTTP request counter: tracks all requests by method, path (normalized), and status code
 	requestsTotalVec := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -52,18 +53,21 @@ func Init(reg prometheus.Registerer) error {
 		return fmt.Errorf("failed to register requestDuration: %w", err)
 	}
 
-	// Auth failures counter: tracks failed authentication attempts
+	// Auth failures counter: tracks requests refused because of their key or its permissions
 	authFailuresTotalVec := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "bunny",
 			Subsystem: "proxy",
 			Name:      "auth_failures_total",
-			Help:      "Total number of authentication failures",
+			Help:      "Total number of requests refused because of their key or its permissions",
 		},
 		[]string{"reason"},
 	)
 	if err := reg.Register(authFailuresTotalVec); err != nil {
 		return fmt.Errorf("failed to register authFailuresTotal: %w", err)
+	}
+	for _, reason := range authFailureReasons {
+		authFailuresTotalVec.WithLabelValues(reason)
 	}
 
 	// Info gauge: static metric with constant label values for build info
@@ -76,7 +80,7 @@ func Init(reg prometheus.Registerer) error {
 		},
 		[]string{"version"},
 	)
-	infoGaugeInstance := infoGaugeVec.WithLabelValues("1.0.0")
+	infoGaugeInstance := infoGaugeVec.WithLabelValues(version)
 	if err := reg.Register(infoGaugeVec); err != nil {
 		return fmt.Errorf("failed to register infoGauge: %w", err)
 	}
@@ -110,7 +114,7 @@ func RecordRequestDuration(method, path, statusCode string, durationSeconds floa
 }
 
 // RecordAuthFailure increments the auth failures counter for the given reason.
-// Common reasons: "invalid_key", "permission_denied", "missing_key"
+// The reasons are the fixed set in internal/auth/log.go, never text from a request.
 // Uses atomic.Pointer for lock-free nil checks; Prometheus operations themselves are thread-safe.
 func RecordAuthFailure(reason string) {
 	if counter := authFailuresTotal.Load(); counter != nil {
@@ -122,23 +126,4 @@ func RecordAuthFailure(reason string) {
 // This handler should be registered at /metrics endpoint.
 func Handler() http.Handler {
 	return promhttp.Handler()
-}
-
-// GetMetricsText returns the Prometheus text-format output from a registry.
-// This is useful for testing and debugging.
-func GetMetricsText(reg prometheus.Gatherer) (string, error) {
-	handler := promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
-
-	// Use httptest to capture the handler output
-	req := httptest.NewRequest("GET", "/metrics", nil)
-	w := httptest.NewRecorder()
-
-	handler.ServeHTTP(w, req)
-
-	body, err := io.ReadAll(w.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read metrics output: %w", err)
-	}
-
-	return string(body), nil
 }

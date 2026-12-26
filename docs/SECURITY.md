@@ -388,7 +388,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - ✅ Every request: method, path, status, remote address, and the ID and name of its token
    - ✅ Failed authentication, with the reason: missing, invalid or expired
    - ✅ Denied requests, with the token and, in the DNS API, the action, zone and record type
-   - ✅ Every change of a zone, record, token or permission, with the token that made it
+   - ✅ Every change of a record, token or permission, with the token that made it. If bunny.net did not confirm the change of a record, a line `change not confirmed` says who tried what
+   - ✅ Every other change of a zone, including imports, that bunny.net confirmed, with the token that made it. For one that was not confirmed, there is only the line about the request: token, method, path and status
    - ✅ Errors of the proxy and of bunny.net
    - ❌ Tokens and keys, not even in part (but do not put one into the path of a URL: paths are logged)
    - ❌ Values of records, headers, queries, bodies and bunny.net's error texts (only at level `debug`, and only of requests with a valid token)

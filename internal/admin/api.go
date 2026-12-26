@@ -415,10 +415,14 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	keyHash := hex.EncodeToString(hash[:])
 
 	// Create the token with all its permissions, or nothing
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
 	var token *storage.Token
 	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
 		// Bootstrap: only one admin token can be created with the master key
-		token, err = h.storage.CreateFirstAdminToken(ctx, req.Name, keyHash)
+		token, err = h.storage.CreateFirstAdminToken(changeCtx, req.Name, keyHash)
 	} else {
 		var perms []*storage.Permission
 		if !req.IsAdmin {
@@ -430,7 +434,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 				})
 			}
 		}
-		token, err = h.storage.CreateTokenWithPermissions(ctx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
+		token, err = h.storage.CreateTokenWithPermissions(changeCtx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrAdminExists) { // created by another request in the meantime
@@ -532,9 +536,11 @@ func (h *Handler) HandleDeleteUnifiedToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ctx := r.Context()
-
-	err = h.storage.DeleteToken(ctx, id)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	err = h.storage.DeleteToken(changeCtx, id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
@@ -550,7 +556,7 @@ func (h *Handler) HandleDeleteUnifiedToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	h.log(ctx).Info("token deleted", "id", id)
+	h.log(r.Context()).Info("token deleted", "id", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -646,7 +652,11 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		RecordTypes:    req.RecordTypes,
 	}
 
-	createdPerm, err := h.storage.AddPermissionForToken(ctx, tokenID, perm)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	createdPerm, err := h.storage.AddPermissionForToken(changeCtx, tokenID, perm)
 	if errors.Is(err, storage.ErrDuplicate) { // added by another request in the meantime
 		writeDuplicatePermission(w, req.ZoneID)
 		return
@@ -716,7 +726,11 @@ func (h *Handler) HandleDeleteTokenPermission(w http.ResponseWriter, r *http.Req
 	}
 
 	// Delete the permission (only if it belongs to this token)
-	err = h.storage.RemovePermissionForToken(ctx, tokenID, permID)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	err = h.storage.RemovePermissionForToken(changeCtx, tokenID, permID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Permission not found for this token")

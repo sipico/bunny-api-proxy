@@ -67,6 +67,7 @@ const fillerZones = 6
 // tokens of every role.
 type matrixEnv struct {
 	handler http.Handler
+	metrics http.Handler // the second listener
 	mock    *mockbunny.Server
 	store   *storage.SQLiteStorage
 
@@ -130,7 +131,7 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		t.Fatalf("initializeComponents: %v", err)
 	}
 	t.Cleanup(func() { _ = c.store.Close() })
-	e.handler, e.store = c.mainRouter, c.store
+	e.handler, e.metrics, e.store = c.mainRouter, c.metricsRouter, c.store
 
 	admin := e.createToken(t, upstreamKey, `{"name":"matrix-admin","is_admin":true}`)
 	e.tokens[roleAdmin] = admin.Token
