@@ -303,7 +303,8 @@ func isUpstreamUnreachable(err error) bool {
 }
 
 // getZone reads a zone, and makes sure that the answer is that zone: a scoped
-// token must never see, or be checked with, a zone that it was not granted.
+// token must never see, or be checked with, a zone that it was not granted, and
+// an admin must not work on the wrong one.
 func (h *Handler) getZone(ctx context.Context, id int64) (*bunny.Zone, error) {
 	zone, err := h.client.GetZone(ctx, id)
 	if err == nil && (zone == nil || zone.ID != id) {
@@ -670,8 +671,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Call client to get zone
-	zone, err := h.client.GetZone(r.Context(), zoneID)
+	zone, err := h.getZone(r.Context(), zoneID)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
