@@ -422,6 +422,10 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "validation_error", "Name", "The domain name is not valid")
 		return
 	}
+	if zone.cnameConflict(typ, name) {
+		s.writeError(w, http.StatusBadRequest, "validation_error", "Value", "The record with the same name already exists.")
+		return
+	}
 	record := s.newRecord(addRecordRequestInput{Type: typ, Name: name})
 	req.applyTo(&record)
 	s.state.nextRecordID++

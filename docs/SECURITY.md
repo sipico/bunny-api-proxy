@@ -134,10 +134,11 @@ For each request:
 
 Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
 
-Three limits of these checks:
+Four limits of these checks:
 - **Changes at the same moment.** The proxy reads a record and then sends the change, and the API of bunny.net cannot make a change depend on what was read. If an admin updates the same record in between, the later update wins. The token still cannot reach a record with another type or name this way: an update at bunny.net changes neither of them (measured), and a record that is deleted and added again has another ID.
 - **A token can see that something in its zone changed**, also in records that are hidden from it: `DateModified` of the zone is visible. It does not say what changed.
 - **A list of records does not name its zone.** The proxy checks that a zone in an answer of bunny.net is the one that was asked for. The answer to `GET /dnszone/{id}/records` does not say which zone the records belong to, so the proxy cannot check it there. The limits to types and names still apply. This is not a known leak: bunny.net has never been seen to answer with another zone.
+- **A token can notice that a name is in use.** bunny.net refuses a `CNAME` record next to a record of another type with the same name, and the reverse, except for the zone itself. It says only "The record with the same name already exists". A token that may add records can learn this way that a hidden record has that name, but not its value. If the token added another type than `CNAME`, it also knows that the hidden record is a `CNAME`. With `record_names`, it can only notice this for the names that it may use.
 
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))

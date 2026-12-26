@@ -489,6 +489,84 @@ func TestMeasured_InvalidName(t *testing.T) {
 	}
 }
 
+const cnameRefused = `{"ErrorKey":"validation_error","Field":"Value","Message":"The record with the same name already exists.\r"}`
+
+// A CNAME and another record with the same name (CI run 51936440710, issue
+// #553). The refused record is not stored.
+func TestMeasured_CNAMEConflict(t *testing.T) {
+	t.Parallel()
+	const a, cname, txt, ns = 0, 2, 3, 12
+	type row struct {
+		new, existing int
+		newName, name string
+		conflict      bool
+	}
+	rows := []row{
+		{cname, 4, "@", "", false}, // MX for the zone itself
+	}
+	for _, existing := range []int{a, 1, txt, 4, 8, 9, ns} {
+		rows = append(rows, row{cname, existing, "n", "n", true})
+	}
+	for _, added := range []int{a, txt, ns} {
+		rows = append(rows, row{added, cname, "n", "n", true}, row{added, cname, "below.n", "n", false})
+		for _, existing := range []int{a, 1, txt, 4, 8, 9, ns} {
+			if existing != added {
+				rows = append(rows, row{added, existing, "n", "n", false})
+			}
+		}
+	}
+	for _, r := range rows {
+		s := New()
+		zone := s.AddZoneWithRecords("example.com", []Record{{Type: r.existing, Name: r.name, Value: "old"}})
+		status, _, body := call(t, s, "PUT", fmt.Sprintf("/dnszone/%d/records", zone), fmt.Sprintf(`{"Type":%d,"Name":%q,"Value":"new"}`, r.new, r.newName))
+		stored := len(s.GetZone(zone).Records)
+		s.Close()
+		if r.conflict && (status != http.StatusBadRequest || body != cnameRefused || stored != 1) {
+			t.Errorf("%+v: got %d %q and %d records, want 400 %q and only the old one", r, status, body, stored, cnameRefused)
+		}
+		if !r.conflict && (status != http.StatusCreated || stored != 2) {
+			t.Errorf("%+v: got %d %q and %d records, want 201 and both", r, status, body, stored)
+		}
+	}
+}
+
+// The same with a second CNAME, capitals, disabled records and the zone itself
+// (CI run 51938192277). Both records are added through the API.
+func TestMeasured_CNAMEConflictMore(t *testing.T) {
+	t.Parallel()
+	const (
+		txt, txtOff              = `{"Type":3,"Name":"n","Value":"v"}`, `{"Type":3,"Name":"n","Value":"v","Disabled":true}`
+		cname, cnameUp, cnameOff = `{"Type":2,"Name":"n","Value":"v"}`, `{"Type":2,"Name":"N","Value":"v"}`, `{"Type":2,"Name":"n","Value":"v","Disabled":true}`
+		cname2                   = `{"Type":2,"Name":"n","Value":"w"}`
+		zoneA, zoneTXT           = `{"Type":0,"Name":"@","Value":"v"}`, `{"Type":3,"Name":"@","Value":"v"}`
+		zoneCNAME, zoneCNAME2    = `{"Type":2,"Name":"@","Value":"v"}`, `{"Type":2,"Name":"@","Value":"w"}`
+	)
+	for _, tc := range []struct {
+		existing, added string
+		conflict        bool
+	}{
+		{cname, cname, false}, {cname, cname2, false},
+		{txt, cnameUp, true}, {cnameUp, txt, true},
+		{txtOff, cname, true}, {txt, cnameOff, true}, {cnameOff, txt, true}, {cname, txtOff, true},
+		{zoneA, zoneCNAME, false}, {zoneTXT, zoneCNAME, false}, {zoneCNAME, zoneA, false}, {zoneCNAME, zoneTXT, false}, {zoneCNAME, zoneCNAME2, false},
+	} {
+		s := New()
+		zone := s.AddZone("example.com")
+		path := fmt.Sprintf("/dnszone/%d/records", zone)
+		first, _, _ := call(t, s, "PUT", path, tc.existing)
+		status, _, body := call(t, s, "PUT", path, tc.added)
+		wantStatus, wantStored := http.StatusCreated, 2
+		if tc.conflict {
+			wantStatus, wantStored = http.StatusBadRequest, 1
+		}
+		stored := len(s.GetZone(zone).Records)
+		s.Close()
+		if first != http.StatusCreated || status != wantStatus || stored != wantStored || tc.conflict && body != cnameRefused {
+			t.Errorf("%s after %s: got %d (first %d) %q and %d records, want %d and %d", tc.added, tc.existing, status, first, body, stored, wantStatus, wantStored)
+		}
+	}
+}
+
 // The order of names within a type (CI run 51928068420, a zone that begins with
 // a digit). For a zone that begins with a letter, it follows from the rule that
 // fits that list, see sortRecords.
