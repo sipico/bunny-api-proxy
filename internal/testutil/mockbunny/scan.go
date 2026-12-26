@@ -2,8 +2,7 @@ package mockbunny
 
 import (
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Statuses of a scan job. The spec also has 3, Failed; the mock never fails.
@@ -53,7 +52,7 @@ func (s *Server) StartScan(zoneID int64) {
 // scan of a domain that is not in the account has zone 0 and is not kept: no
 // endpoint shows it. The caller holds the lock.
 func (st *State) startScan(zoneID int64) *scanJob {
-	job := &scanJob{JobID: uuid.NewString(), ZoneID: zoneID, CreatedAt: scanTime()}
+	job := &scanJob{JobID: uuid.NewV4().String(), ZoneID: zoneID, CreatedAt: scanTime()}
 	if zoneID != 0 {
 		st.scans[zoneID] = job
 	}

@@ -59,7 +59,7 @@ func MaskJSONBody(body []byte, allowlist []string) []byte {
 	}
 
 	// Parse JSON
-	var data interface{}
+	var data any
 	if err := json.Unmarshal(body, &data); err != nil {
 		// Parsing failed - return original
 		return body
@@ -85,11 +85,11 @@ func MaskJSONBody(body []byte, allowlist []string) []byte {
 }
 
 // maskJSONValue recursively masks JSON values based on allowlist
-func maskJSONValue(value interface{}, allowlist map[string]bool) interface{} {
+func maskJSONValue(value any, allowlist map[string]bool) any {
 	switch v := value.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		// Process object - always recurse, apply allowlist to each field
-		result := make(map[string]interface{})
+		result := make(map[string]any)
 		for key, val := range v {
 			if allowlist[key] {
 				// Field is in allowlist - keep it, and recursively process its value
@@ -97,7 +97,7 @@ func maskJSONValue(value interface{}, allowlist map[string]bool) interface{} {
 			} else {
 				// Field not in allowlist
 				switch val.(type) {
-				case map[string]interface{}, []interface{}:
+				case map[string]any, []any:
 					// For objects/arrays: still recurse to process nested fields
 					result[key] = maskJSONValue(val, allowlist)
 				default:
@@ -107,9 +107,9 @@ func maskJSONValue(value interface{}, allowlist map[string]bool) interface{} {
 			}
 		}
 		return result
-	case []interface{}:
+	case []any:
 		// Process array - keep structure, redact non-allowlisted fields
-		result := make([]interface{}, len(v))
+		result := make([]any, len(v))
 		for i, item := range v {
 			result[i] = maskJSONValue(item, allowlist)
 		}

@@ -50,7 +50,7 @@ func TestDeprecatedRecordTypes(t *testing.T) {
 	}
 	// Every name MapRecordTypeToString can produce must be grantable, and no
 	// deprecated name may be produced.
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		name := MapRecordTypeToString(i)
 		if !ValidRecordTypes[name] {
 			t.Errorf("type %d maps to %q, which cannot be granted", i, name)

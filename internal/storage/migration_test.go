@@ -547,7 +547,7 @@ func TestMigrate_ConcurrentStarts(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	stores := make([]*SQLiteStorage, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -555,7 +555,7 @@ func TestMigrate_ConcurrentStarts(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if errs[i] != nil {
 			t.Fatalf("open %d: %v", i, errs[i])
 		}

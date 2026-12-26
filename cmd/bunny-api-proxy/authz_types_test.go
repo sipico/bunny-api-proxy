@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -129,12 +130,7 @@ func (p scopeProfile) permits(t *testing.T, z, typ int) bool {
 		return true
 	}
 	name := specTypeName(t, typ)
-	for _, granted := range types {
-		if granted == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(types, name)
 }
 
 type typeEnv struct {
@@ -149,7 +145,7 @@ func newTypeEnv(t *testing.T, p scopeProfile) *typeEnv {
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
 	e := &typeEnv{matrixEnv: &matrixEnv{mock: mock, tokens: map[string]string{}}}
-	for z := 0; z < 2; z++ {
+	for z := range 2 {
 		recs := make([]mockbunny.Record, 0, len(recordTypeNumbers))
 		for _, typ := range recordTypeNumbers {
 			recs = append(recs, sampleRecord(typ))
@@ -257,7 +253,7 @@ func TestAuthzRecordTypes_Visibility(t *testing.T) {
 	for _, p := range scopeProfiles(t) {
 		t.Run(p.name, func(t *testing.T) {
 			e := newTypeEnv(t, p)
-			for z := 0; z < 2; z++ {
+			for z := range 2 {
 				want := p.expectedTypes(t, z)
 				_, inScope := p.types[z]
 				reads := []struct{ name, path string }{
@@ -309,7 +305,7 @@ func TestAuthzRecordTypes_Visibility(t *testing.T) {
 func TestAuthzRecordTypes_Changes(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	for _, p := range scopeProfiles(t) {
-		for z := 0; z < 2; z++ {
+		for z := range 2 {
 			for _, typ := range recordTypeNumbers {
 				name := fmt.Sprintf("%s/zone %d/%s", p.name, z, specTypeName(t, typ))
 				t.Run(name, func(t *testing.T) {

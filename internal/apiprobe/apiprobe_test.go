@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -509,9 +510,7 @@ func TestProber_PullZoneCleanup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := &fakeBunny{pullZones: map[int64]string{}, keepPZ: tc.keep, paged: tc.paged}
-			for id, host := range tc.stale {
-				f.pullZones[id] = host
-			}
+			maps.Copy(f.pullZones, tc.stale)
 			srv := httptest.NewServer(f)
 			defer srv.Close()
 			p := New(Config{BaseURL: srv.URL, APIKey: "k", RunID: "t5"})

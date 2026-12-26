@@ -98,7 +98,7 @@ func TestListZones(t *testing.T) {
 		server := mockbunny.New()
 		defer server.Close()
 
-		for i := 0; i < 25; i++ {
+		for i := range 25 {
 			server.AddZone(fmt.Sprintf("zone%d.com", i))
 		}
 
@@ -2383,8 +2383,7 @@ func TestParseError_ServerErrorWithoutJSON(t *testing.T) {
 		}
 	}
 	// A 4xx without a structured body stays a plain error.
-	var se *ServerError
-	if errors.As(parseError(http.StatusTeapot, nil), &se) {
+	if _, ok := errors.AsType[*ServerError](parseError(http.StatusTeapot, nil)); ok {
 		t.Error("418: unexpected *ServerError")
 	}
 }

@@ -192,7 +192,7 @@ func TestWriteErrorWithHintOmitsEmptyHint(t *testing.T) {
 
 	// Check that "hint" key is not present in the response when empty
 	body := rec.Body.String()
-	var rawResp map[string]interface{}
+	var rawResp map[string]any
 	if err := json.Unmarshal([]byte(body), &rawResp); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}

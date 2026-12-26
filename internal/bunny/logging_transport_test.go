@@ -150,7 +150,7 @@ func TestLoggingTransport_Success(t *testing.T) {
 	decoder := json.NewDecoder(&buf)
 
 	// Log 1: DEBUG request
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestLoggingTransport_Success(t *testing.T) {
 	}
 
 	// Log 2: INFO summary
-	var summaryLog map[string]interface{}
+	var summaryLog map[string]any
 	if err := decoder.Decode(&summaryLog); err != nil {
 		t.Fatalf("Failed to decode summary log: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestLoggingTransport_Success(t *testing.T) {
 	}
 
 	// Log 3: DEBUG response
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -238,13 +238,13 @@ func TestLoggingTransport_RedactsAPIKeys(t *testing.T) {
 
 	// Parse and verify logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Check that headers are logged and redacted
-	headers := requestLog["headers"].(map[string]interface{})
+	headers := requestLog["headers"].(map[string]any)
 
 	// AccessKey should be redacted
 	if accessKey, ok := headers["AccessKey"]; ok {
@@ -311,7 +311,7 @@ func TestLoggingTransport_HandlesErrors(t *testing.T) {
 
 	// Verify error is logged
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestLoggingTransport_HandlesErrors(t *testing.T) {
 	}
 
 	// Parse error log
-	var errorLog map[string]interface{}
+	var errorLog map[string]any
 	if err := decoder.Decode(&errorLog); err != nil {
 		t.Fatalf("Failed to decode error log: %v", err)
 	}
@@ -384,7 +384,7 @@ func TestLoggingTransport_PreservesRequestBody(t *testing.T) {
 
 	// Parse logs to verify body was logged
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -444,13 +444,13 @@ func TestLoggingTransport_PreservesResponseBody(t *testing.T) {
 
 	// Parse logs to verify body was logged
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Skip to response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestLoggingTransport_WithPrefix(t *testing.T) {
 
 			// Parse logs and verify prefix
 			decoder := json.NewDecoder(&buf)
-			var requestLog map[string]interface{}
+			var requestLog map[string]any
 			if err := decoder.Decode(&requestLog); err != nil {
 				t.Fatalf("Failed to decode request log: %v", err)
 			}
@@ -527,7 +527,7 @@ func TestLoggingTransport_WithPrefix(t *testing.T) {
 			}
 
 			// Verify response log also has correct prefix
-			var responseLog map[string]interface{}
+			var responseLog map[string]any
 			if err := decoder.Decode(&responseLog); err != nil {
 				t.Fatalf("Failed to decode response log: %v", err)
 			}
@@ -609,13 +609,13 @@ func TestLoggingTransport_LogsRequestDuration(t *testing.T) {
 
 	// Parse logs and check duration
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Skip request log, get response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -669,14 +669,14 @@ func TestLoggingTransport_LogsAllRequestHeaders(t *testing.T) {
 
 	// Parse logs and verify headers
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Verify headers are in the log
 	if headers, ok := requestLog["headers"]; ok {
-		headersMap := headers.(map[string]interface{})
+		headersMap := headers.(map[string]any)
 		if _, ok := headersMap["User-Agent"]; !ok {
 			t.Error("Expected User-Agent header in log")
 		}
@@ -734,26 +734,26 @@ func TestLoggingTransport_LogsAllResponseHeaders(t *testing.T) {
 	// Parse logs and verify response headers
 	// DEBUG level produces 3 logs: request, summary, response
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Skip INFO summary log
-	var summaryLog map[string]interface{}
+	var summaryLog map[string]any
 	if err := decoder.Decode(&summaryLog); err != nil {
 		t.Fatalf("Failed to decode summary log: %v", err)
 	}
 
 	// Decode DEBUG response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
 
 	// Verify response headers are in the log
 	if headers, ok := responseLog["headers"]; ok {
-		headersMap := headers.(map[string]interface{})
+		headersMap := headers.(map[string]any)
 		if _, ok := headersMap["Content-Type"]; !ok {
 			t.Error("Expected Content-Type header in response log")
 		}
@@ -817,7 +817,7 @@ func TestLoggingTransport_IncludesRequestID(t *testing.T) {
 	decoder := json.NewDecoder(&buf)
 
 	// Check request log
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -827,7 +827,7 @@ func TestLoggingTransport_IncludesRequestID(t *testing.T) {
 	}
 
 	// Check response log
-	var responseLog map[string]interface{}
+	var responseLog map[string]any
 	if err := decoder.Decode(&responseLog); err != nil {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
@@ -872,7 +872,7 @@ func TestLoggingTransport_RequestIDEmpty(t *testing.T) {
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
@@ -926,13 +926,13 @@ func TestLoggingTransport_RequestIDInErrorLog(t *testing.T) {
 	decoder := json.NewDecoder(&buf)
 
 	// Skip request log
-	var requestLog map[string]interface{}
+	var requestLog map[string]any
 	if err := decoder.Decode(&requestLog); err != nil {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
 	// Check error log
-	var errorLog map[string]interface{}
+	var errorLog map[string]any
 	if err := decoder.Decode(&errorLog); err != nil {
 		t.Fatalf("Failed to decode error log: %v", err)
 	}
@@ -977,7 +977,7 @@ func TestLoggingTransport_InfoLevel(t *testing.T) {
 
 	// At INFO level, should only see one log entry (the summary)
 	decoder := json.NewDecoder(&buf)
-	var summaryLog map[string]interface{}
+	var summaryLog map[string]any
 	if err := decoder.Decode(&summaryLog); err != nil {
 		t.Fatalf("Failed to decode summary log: %v", err)
 	}
@@ -1011,7 +1011,7 @@ func TestLoggingTransport_InfoLevel(t *testing.T) {
 	}
 
 	// Should not be able to decode another log (only one summary at INFO)
-	var extraLog map[string]interface{}
+	var extraLog map[string]any
 	if err := decoder.Decode(&extraLog); err == nil {
 		t.Error("Expected only one log at INFO level, but found more")
 	}

@@ -56,7 +56,7 @@ func TestInitSchemaIdempotent(t *testing.T) {
 	defer db.Close()
 
 	// Call InitSchema multiple times
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if err := InitSchema(db); err != nil {
 			t.Fatalf("InitSchema call %d failed: %v", i+1, err)
 		}
@@ -433,7 +433,7 @@ func TestSchemaIndexUsage(t *testing.T) {
 	}
 
 	// Insert multiple tokens
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		_, err := db.Exec("INSERT INTO tokens (key_hash, name, is_admin) VALUES (?, ?, ?)", fmt.Sprintf("hash_%d", i), fmt.Sprintf("key_%d", i), false)
 		if err != nil {
 			t.Fatalf("failed to insert token %d: %v", i, err)

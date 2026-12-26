@@ -1962,7 +1962,7 @@ func TestHandleExportRecords_ConcurrentExportNoRace(t *testing.T) {
 
 	// Goroutine 1: continuously export records (stress the read lock path)
 	go func() {
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/export", s.URL(), zoneID))
 			if err != nil {
 				errChan <- fmt.Errorf("export request failed: %w", err)
@@ -1977,7 +1977,7 @@ func TestHandleExportRecords_ConcurrentExportNoRace(t *testing.T) {
 
 	// Goroutine 2: continuously export records (additional concurrent reads)
 	go func() {
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/export", s.URL(), zoneID))
 			if err != nil {
 				errChan <- fmt.Errorf("export request failed: %w", err)

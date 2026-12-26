@@ -28,7 +28,7 @@ func TestE2E_UpdateRecord_Success(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Step 1: Create a TXT record
-	addBody := map[string]interface{}{
+	addBody := map[string]any{
 		"Type":  3,
 		"Name":  "_acme-challenge",
 		"Value": "original-token",
@@ -50,7 +50,7 @@ func TestE2E_UpdateRecord_Success(t *testing.T) {
 	require.NotZero(t, created.ID)
 
 	// Step 2: Update the record's value and TTL
-	updateBody := map[string]interface{}{
+	updateBody := map[string]any{
 		"Type":  3,
 		"Name":  "_acme-challenge",
 		"Value": "updated-token",
@@ -103,7 +103,7 @@ func TestE2E_UpdateRecord_PreservesRecordID(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create record
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "v1"}
+	addBody := map[string]any{"Type": 3, "Name": "test", "Value": "v1"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
 	defer addResp.Body.Close()
@@ -117,7 +117,7 @@ func TestE2E_UpdateRecord_PreservesRecordID(t *testing.T) {
 
 	// Update record multiple times
 	for i := range 3 {
-		updateBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": fmt.Sprintf("v%d", i+2)}
+		updateBody := map[string]any{"Type": 3, "Name": "test", "Value": fmt.Sprintf("v%d", i+2)}
 		body, _ = json.Marshal(updateBody)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, originalID), apiKey, body)
 		resp.Body.Close()
@@ -156,7 +156,7 @@ func TestE2E_UpdateRecord_DoesNotAffectOtherRecords(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create two records
-	add1 := map[string]interface{}{"Type": 3, "Name": "rec1", "Value": "value1"}
+	add1 := map[string]any{"Type": 3, "Name": "rec1", "Value": "value1"}
 	body1, _ := json.Marshal(add1)
 	resp1 := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body1)
 	defer resp1.Body.Close()
@@ -166,7 +166,7 @@ func TestE2E_UpdateRecord_DoesNotAffectOtherRecords(t *testing.T) {
 	}
 	require.NoError(t, json.NewDecoder(resp1.Body).Decode(&rec1))
 
-	add2 := map[string]interface{}{"Type": 3, "Name": "rec2", "Value": "value2"}
+	add2 := map[string]any{"Type": 3, "Name": "rec2", "Value": "value2"}
 	body2, _ := json.Marshal(add2)
 	resp2 := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body2)
 	defer resp2.Body.Close()
@@ -177,7 +177,7 @@ func TestE2E_UpdateRecord_DoesNotAffectOtherRecords(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&rec2))
 
 	// Update only record 1
-	updateBody := map[string]interface{}{"Type": 3, "Name": "rec1", "Value": "updated-value1"}
+	updateBody := map[string]any{"Type": 3, "Name": "rec1", "Value": "updated-value1"}
 	body, _ := json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, rec1.ID), apiKey, body)
 	updateResp.Body.Close()
@@ -223,7 +223,7 @@ func TestE2E_UpdateRecord_ForbiddenWithoutUpdatePermission(t *testing.T) {
 		[]string{"TXT", "A", "CNAME"})
 
 	// Create a record (allowed)
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "original"}
+	addBody := map[string]any{"Type": 3, "Name": "test", "Value": "original"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), addOnlyKey, body)
 	defer addResp.Body.Close()
@@ -235,7 +235,7 @@ func TestE2E_UpdateRecord_ForbiddenWithoutUpdatePermission(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Try to update (should be forbidden)
-	updateBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "updated"}
+	updateBody := map[string]any{"Type": 3, "Name": "test", "Value": "updated"}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), addOnlyKey, body)
 	defer updateResp.Body.Close()
@@ -256,7 +256,7 @@ func TestE2E_UpdateRecord_ForbiddenWrongZone(t *testing.T) {
 	key2 := createScopedKey(t, env.AdminToken, zone2.ID)
 
 	// Create a record in zone2 using key2
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "zone2-record"}
+	addBody := map[string]any{"Type": 3, "Name": "test", "Value": "zone2-record"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone2.ID), key2, body)
 	defer addResp.Body.Close()
@@ -268,7 +268,7 @@ func TestE2E_UpdateRecord_ForbiddenWrongZone(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Try to update zone2's record using key1 (scoped to zone1)
-	updateBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "hacked"}
+	updateBody := map[string]any{"Type": 3, "Name": "test", "Value": "hacked"}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone2.ID, created.ID), key1, body)
 	defer updateResp.Body.Close()
@@ -289,7 +289,7 @@ func TestE2E_UpdateRecord_RecordTypeEnforcement(t *testing.T) {
 	txtOnlyKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT"})
 
 	// Create a TXT record
-	addBody := map[string]interface{}{"Type": 3, "Name": "_acme", "Value": "token1"}
+	addBody := map[string]any{"Type": 3, "Name": "_acme", "Value": "token1"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 	defer addResp.Body.Close()
@@ -302,7 +302,7 @@ func TestE2E_UpdateRecord_RecordTypeEnforcement(t *testing.T) {
 
 	// Updating with Type=TXT should succeed
 	t.Run("TXT-only key can update TXT record", func(t *testing.T) {
-		updateBody := map[string]interface{}{"Type": 3, "Name": "_acme", "Value": "token2"}
+		updateBody := map[string]any{"Type": 3, "Name": "_acme", "Value": "token2"}
 		body, _ := json.Marshal(updateBody)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -312,7 +312,7 @@ func TestE2E_UpdateRecord_RecordTypeEnforcement(t *testing.T) {
 
 	// Updating with Type=A should be forbidden (record type in request body is checked)
 	t.Run("TXT-only key cannot update record to A type", func(t *testing.T) {
-		updateBody := map[string]interface{}{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
+		updateBody := map[string]any{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
 		body, _ := json.Marshal(updateBody)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -322,7 +322,7 @@ func TestE2E_UpdateRecord_RecordTypeEnforcement(t *testing.T) {
 
 	// Updating with Type=CNAME should be forbidden
 	t.Run("TXT-only key cannot update record to CNAME type", func(t *testing.T) {
-		updateBody := map[string]interface{}{"Type": 2, "Name": "alias", "Value": "target.example.com"}
+		updateBody := map[string]any{"Type": 2, "Name": "alias", "Value": "target.example.com"}
 		body, _ := json.Marshal(updateBody)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -344,7 +344,7 @@ func TestE2E_UpdateRecord_NonExistentRecord(t *testing.T) {
 
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
-	updateBody := map[string]interface{}{"Type": 3, "Name": "ghost", "Value": "does-not-exist"}
+	updateBody := map[string]any{"Type": 3, "Name": "ghost", "Value": "does-not-exist"}
 	body, _ := json.Marshal(updateBody)
 	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/999999999", zone.ID), apiKey, body)
 	defer resp.Body.Close()
@@ -363,7 +363,7 @@ func TestE2E_UpdateRecord_NonExistentZone(t *testing.T) {
 
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
-	updateBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "test"}
+	updateBody := map[string]any{"Type": 3, "Name": "test", "Value": "test"}
 	body, _ := json.Marshal(updateBody)
 	resp := proxyRequest(t, "POST", "/dnszone/999999999/records/1", apiKey, body)
 	defer resp.Body.Close()
@@ -383,7 +383,7 @@ func TestE2E_UpdateRecord_InvalidJSON(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create a record first so we have a valid ID
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "v1"}
+	addBody := map[string]any{"Type": 3, "Name": "test", "Value": "v1"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
 	defer addResp.Body.Close()
@@ -540,7 +540,7 @@ func TestE2E_UpdateRecord_ChangeRecordType(t *testing.T) {
 	multiTypeKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT", "A"})
 
 	// Create a TXT record
-	addBody := map[string]interface{}{"Type": 3, "Name": "changeme", "Value": "txt-value"}
+	addBody := map[string]any{"Type": 3, "Name": "changeme", "Value": "txt-value"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), multiTypeKey, body)
 	defer addResp.Body.Close()
@@ -552,7 +552,7 @@ func TestE2E_UpdateRecord_ChangeRecordType(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Try to update it to be an A record — the API accepts the request but ignores Type
-	updateBody := map[string]interface{}{"Type": 0, "Name": "changeme", "Value": "1.2.3.4"}
+	updateBody := map[string]any{"Type": 0, "Name": "changeme", "Value": "1.2.3.4"}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), multiTypeKey, body)
 	defer updateResp.Body.Close()
@@ -590,7 +590,7 @@ func TestE2E_UpdateRecord_SRVFields(t *testing.T) {
 	srvKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"SRV"})
 
 	// Create an SRV record
-	addBody := map[string]interface{}{
+	addBody := map[string]any{
 		"Type":     8, // SRV
 		"Name":     "_sip._tcp",
 		"Value":    "sip.example.com",
@@ -609,7 +609,7 @@ func TestE2E_UpdateRecord_SRVFields(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Update SRV-specific fields
-	updateBody := map[string]interface{}{
+	updateBody := map[string]any{
 		"Type":     8,
 		"Name":     "_sip._tcp",
 		"Value":    "sip2.example.com",
@@ -656,7 +656,7 @@ func TestE2E_UpdateRecord_MXPriority(t *testing.T) {
 	mxKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"MX"})
 
 	// Create MX record
-	addBody := map[string]interface{}{
+	addBody := map[string]any{
 		"Type":     4, // MX
 		"Name":     "",
 		"Value":    "mail.example.com",
@@ -677,7 +677,7 @@ func TestE2E_UpdateRecord_MXPriority(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Update priority
-	updateBody := map[string]interface{}{
+	updateBody := map[string]any{
 		"Type":     4,
 		"Name":     "",
 		"Value":    "mail2.example.com",
@@ -699,7 +699,7 @@ func TestE2E_UpdateRecord_CAAFields(t *testing.T) {
 	caaKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"CAA"})
 
 	// Create CAA record
-	addBody := map[string]interface{}{
+	addBody := map[string]any{
 		"Type":  9, // CAA
 		"Name":  "@",
 		"Value": "letsencrypt.org",
@@ -717,7 +717,7 @@ func TestE2E_UpdateRecord_CAAFields(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Update to issuewild with different flags
-	updateBody := map[string]interface{}{
+	updateBody := map[string]any{
 		"Type":  9,
 		"Name":  "@",
 		"Value": "letsencrypt.org",
@@ -758,7 +758,7 @@ func TestE2E_UpdateRecord_DisabledField(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create record (Disabled defaults to false)
-	addBody := map[string]interface{}{"Type": 3, "Name": "toggle", "Value": "v1"}
+	addBody := map[string]any{"Type": 3, "Name": "toggle", "Value": "v1"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
 	defer addResp.Body.Close()
@@ -772,7 +772,7 @@ func TestE2E_UpdateRecord_DisabledField(t *testing.T) {
 	assert.False(t, created.Disabled, "newly created record should not be disabled")
 
 	// Update to disabled=true
-	updateBody := map[string]interface{}{"Type": 3, "Name": "toggle", "Value": "v1", "Disabled": true}
+	updateBody := map[string]any{"Type": 3, "Name": "toggle", "Value": "v1", "Disabled": true}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, body)
 	updateResp.Body.Close()
@@ -805,7 +805,7 @@ func TestE2E_UpdateRecord_CommentField(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create record without comment
-	addBody := map[string]interface{}{"Type": 3, "Name": "commented", "Value": "v1"}
+	addBody := map[string]any{"Type": 3, "Name": "commented", "Value": "v1"}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
 	defer addResp.Body.Close()
@@ -817,7 +817,7 @@ func TestE2E_UpdateRecord_CommentField(t *testing.T) {
 	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
 
 	// Add a comment
-	updateBody := map[string]interface{}{"Type": 3, "Name": "commented", "Value": "v1", "Comment": "ACME challenge for cert renewal"}
+	updateBody := map[string]any{"Type": 3, "Name": "commented", "Value": "v1", "Comment": "ACME challenge for cert renewal"}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, body)
 	updateResp.Body.Close()
@@ -859,7 +859,7 @@ func TestE2E_UpdateRecord_ACMETokenRotation(t *testing.T) {
 
 	// Step 1: Initial certificate request — create the challenge record
 	token1 := fmt.Sprintf("challenge-token-1-%d", time.Now().UnixNano())
-	addBody := map[string]interface{}{
+	addBody := map[string]any{
 		"Type":  3,
 		"Name":  "_acme-challenge",
 		"Value": token1,
@@ -879,7 +879,7 @@ func TestE2E_UpdateRecord_ACMETokenRotation(t *testing.T) {
 
 	// Step 2: Certificate renewal — update the token without delete+recreate
 	token2 := fmt.Sprintf("challenge-token-2-%d", time.Now().UnixNano())
-	updateBody := map[string]interface{}{
+	updateBody := map[string]any{
 		"Type":  3,
 		"Name":  "_acme-challenge",
 		"Value": token2,
@@ -928,7 +928,7 @@ func TestE2E_UpdateRecord_CreateUpdateDelete_FullLifecycle(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Create
-	addBody := map[string]interface{}{"Type": 0, "Name": "lifecycle", "Value": "1.1.1.1", "Ttl": 300}
+	addBody := map[string]any{"Type": 0, "Name": "lifecycle", "Value": "1.1.1.1", "Ttl": 300}
 	body, _ := json.Marshal(addBody)
 	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
 	defer addResp.Body.Close()
@@ -947,7 +947,7 @@ func TestE2E_UpdateRecord_CreateUpdateDelete_FullLifecycle(t *testing.T) {
 	require.Equal(t, 200, listResp1.StatusCode)
 
 	// Update
-	updateBody := map[string]interface{}{"Type": 0, "Name": "lifecycle", "Value": "2.2.2.2", "Ttl": 600}
+	updateBody := map[string]any{"Type": 0, "Name": "lifecycle", "Value": "2.2.2.2", "Ttl": 600}
 	body, _ = json.Marshal(updateBody)
 	updateResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, body)
 	updateResp.Body.Close()

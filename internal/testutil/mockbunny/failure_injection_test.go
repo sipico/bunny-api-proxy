@@ -57,7 +57,7 @@ func TestSetNextError_MultipleErrors(t *testing.T) {
 	s.SetNextError(http.StatusInternalServerError, "Internal Server Error", 3)
 
 	// First 3 requests should fail
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
 		if err != nil {
 			t.Fatalf("request %d failed: %v", i+1, err)
@@ -154,7 +154,7 @@ func TestSetRateLimit_SuccessfulThenLimit(t *testing.T) {
 	s.SetRateLimit(2)
 
 	// First 2 requests should succeed
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
 		if err != nil {
 			t.Fatalf("request %d failed: %v", i+1, err)
@@ -232,7 +232,7 @@ func TestSetMalformedResponse_Multiple(t *testing.T) {
 	// Schedule 2 malformed responses
 	s.SetMalformedResponse(2)
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
 		if err != nil {
 			t.Fatalf("request %d failed: %v", i+1, err)

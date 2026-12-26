@@ -27,7 +27,7 @@ func TestHandleSetLogLevel(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		body       interface{}
+		body       any
 		wantStatus int
 		wantLevel  slog.Level
 		wantBody   string // substring to check in response
@@ -417,7 +417,7 @@ func TestHandleCreateUnifiedToken(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name          string
-		body          interface{}
+		body          any
 		mockToken     *storage.Token
 		mockCreateErr error
 		mockPermErr   error
@@ -831,7 +831,7 @@ func TestHandleAddTokenPermission(t *testing.T) {
 	tests := []struct {
 		name       string
 		tokenID    string
-		body       interface{}
+		body       any
 		mockToken  *storage.Token
 		mockGetErr error
 		mockAddErr error

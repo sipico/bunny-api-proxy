@@ -354,8 +354,8 @@ func TestIsMasterKey_UsesConstantTimeComparison(t *testing.T) {
 
 	// Also verify that it doesn't use insecure comparison operators
 	// Check for == comparison on the hash (excluding comments)
-	lines := strings.Split(funcBody, "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(funcBody, "\n")
+	for line := range lines {
 		// Skip comments
 		if idx := strings.Index(line, "//"); idx >= 0 {
 			line = line[:idx]

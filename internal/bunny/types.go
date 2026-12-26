@@ -153,7 +153,7 @@ type Zone struct {
 	Nameserver1              string    `json:"Nameserver1"`
 	Nameserver2              string    `json:"Nameserver2"`
 	SoaEmail                 string    `json:"SoaEmail"`
-	NameserversNextCheck     BunnyTime `json:"NameserversNextCheck,omitempty"`
+	NameserversNextCheck     BunnyTime `json:"NameserversNextCheck"`
 	LoggingEnabled           bool      `json:"LoggingEnabled"`
 	LoggingIPAnonymization   bool      `json:"LoggingIPAnonymizationEnabled"`
 	LogAnonymizationType     int       `json:"LogAnonymizationType"` // 0 = OneDigit, 1 = Drop

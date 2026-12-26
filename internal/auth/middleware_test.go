@@ -574,7 +574,7 @@ func TestExtractAccessKey_SpecialChars(t *testing.T) {
 func TestExtractAccessKey_LongKey(t *testing.T) {
 	t.Parallel()
 	longKey := ""
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		longKey += "abcdefghij"
 	}
 	req := httptest.NewRequest("GET", "/dnszone", nil)

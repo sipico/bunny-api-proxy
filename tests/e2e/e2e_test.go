@@ -240,7 +240,7 @@ func TestE2E_AddAndDeleteRecord(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Add a TXT record via proxy
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme-challenge",
 		"Value": "test-challenge-token",
@@ -278,7 +278,7 @@ func TestE2E_ListRecords(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Add test records via proxy (using the scoped key)
-	addRecord1 := map[string]interface{}{
+	addRecord1 := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme",
 		"Value": "acme-value-1",
@@ -289,7 +289,7 @@ func TestE2E_ListRecords(t *testing.T) {
 	resp1.Body.Close()
 	require.Equal(t, http.StatusCreated, resp1.StatusCode)
 
-	addRecord2 := map[string]interface{}{
+	addRecord2 := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_verify",
 		"Value": "acme-value-2",
@@ -380,7 +380,7 @@ func TestE2E_ForbiddenWrongRecordType(t *testing.T) {
 	apiKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT"})
 
 	// Try to add an A record (not allowed)
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  0, // A
 		"Name":  "www",
 		"Value": "1.2.3.4",
@@ -474,7 +474,7 @@ func TestE2E_AdminTokenLifecycle(t *testing.T) {
 	zone := zones[0]
 
 	// Step 1: Create a scoped token
-	tokenBody := map[string]interface{}{
+	tokenBody := map[string]any{
 		"name":         "lifecycle-test-key",
 		"is_admin":     false,
 		"zones":        []int64{zone.ID},
@@ -671,7 +671,7 @@ func TestE2E_ForbiddenWrongZone_AllEndpoints(t *testing.T) {
 
 	// Test: AddRecord to unauthorized zone should be forbidden
 	t.Run("AddRecord to wrong zone", func(t *testing.T) {
-		recordBody := map[string]interface{}{
+		recordBody := map[string]any{
 			"Type":  3, // TXT
 			"Name":  "_acme-challenge",
 			"Value": "should-not-be-added",
@@ -768,7 +768,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key can add TXT records
 	t.Run("TXT-only key can add TXT records", func(t *testing.T) {
-		addTXT := map[string]interface{}{"Type": 3, "Name": "_acme", "Value": "acme-token"}
+		addTXT := map[string]any{"Type": 3, "Name": "_acme", "Value": "acme-token"}
 		body, _ := json.Marshal(addTXT)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -777,7 +777,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key cannot add A records
 	t.Run("TXT-only key cannot add A records", func(t *testing.T) {
-		addA := map[string]interface{}{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
+		addA := map[string]any{"Type": 0, "Name": "www", "Value": "1.2.3.4"}
 		body, _ := json.Marshal(addA)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -787,7 +787,7 @@ func TestE2E_RecordTypeEnforcement(t *testing.T) {
 
 	// TXT-only key cannot add CNAME records
 	t.Run("TXT-only key cannot add CNAME records", func(t *testing.T) {
-		addCNAME := map[string]interface{}{"Type": 2, "Name": "alias", "Value": "target.example.com"}
+		addCNAME := map[string]any{"Type": 2, "Name": "alias", "Value": "target.example.com"}
 		body, _ := json.Marshal(addCNAME)
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), txtOnlyKey, body)
 		defer resp.Body.Close()
@@ -855,7 +855,7 @@ func TestE2E_MissingRecordFields(t *testing.T) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 
 	// Send record with missing required fields
-	emptyRecord := map[string]interface{}{
+	emptyRecord := map[string]any{
 		"Type": 3,
 		// Missing Name and Value
 	}
@@ -976,7 +976,7 @@ func TestE2E_ACMEWorkflowSimulation(t *testing.T) {
 
 	// Step 1: Add the ACME challenge record
 	challengeToken := fmt.Sprintf("challenge-token-%d", time.Now().UnixNano())
-	addRecordBody := map[string]interface{}{
+	addRecordBody := map[string]any{
 		"Type":  3, // TXT
 		"Name":  "_acme-challenge",
 		"Value": challengeToken,
@@ -1081,7 +1081,7 @@ func TestE2E_PermissionScopeEnforcement(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp4.StatusCode, "should NOT list records in zone2")
 
 	// Can add record to zone1
-	addBody := map[string]interface{}{"Type": 3, "Name": "_test", "Value": "test-val"}
+	addBody := map[string]any{"Type": 3, "Name": "_test", "Value": "test-val"}
 	body, _ := json.Marshal(addBody)
 	resp5 := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone1.ID), apiKey, body)
 	resp5.Body.Close()
@@ -1112,7 +1112,7 @@ func TestE2E_ScopedTokenAdminAPIRestrictions(t *testing.T) {
 
 	// Scoped token CANNOT create tokens (admin-only operation)
 	t.Run("Cannot create tokens", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "evil-token",
 			"is_admin": true,
 		}
@@ -1227,7 +1227,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 	// Step 2: Bootstrap first admin token
 	var adminToken string
 	t.Run("Step 2: Master key creates first admin token", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "bootstrap-admin",
 			"is_admin": true,
 		}
@@ -1252,7 +1252,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 
 	// Step 3: Verify master key is locked out
 	t.Run("Step 3: Master key is locked out after admin token created", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":     "should-fail",
 			"is_admin": true,
 		}
@@ -1277,7 +1277,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 	// Step 5: Admin token can create scoped tokens
 	var scopedToken string
 	t.Run("Step 4: Admin token can create scoped tokens", func(t *testing.T) {
-		tokenBody := map[string]interface{}{
+		tokenBody := map[string]any{
 			"name":         "bootstrap-scoped",
 			"is_admin":     false,
 			"zones":        []int64{zone.ID},
@@ -1334,7 +1334,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 			"scoped token should be able to get zone details")
 
 		// 5c: Add a TXT record
-		recordBody := map[string]interface{}{
+		recordBody := map[string]any{
 			"Type":  3, // TXT
 			"Name":  "_bootstrap-test",
 			"Value": "bootstrap-verification-token",

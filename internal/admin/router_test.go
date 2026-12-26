@@ -183,7 +183,7 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 
 				// Verify the error response contains appropriate message
 				if w.Code == http.StatusForbidden {
-					var errResp map[string]interface{}
+					var errResp map[string]any
 					if err := json.NewDecoder(w.Body).Decode(&errResp); err == nil {
 						// Check that error response mentions admin requirement
 						if msg, ok := errResp["message"].(string); ok {
