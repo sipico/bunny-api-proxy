@@ -104,6 +104,7 @@ func TestE2E_RecordFields_UnchangedAdminOnly(t *testing.T) {
 	send("POST", path, env.AdminToken, `{"Type":3,"Name":"unchanged","Value":"one","Ttl":300,"AutoSslIssuance":false}`)
 	before := read()
 	t.Logf("before the update of the scoped token: %+v", before)
+	require.False(t, before.AutoSslIssuance, "with the default value, this test would prove nothing")
 	send("POST", path, key, fmt.Sprintf(`{"Type":3,"Name":"unchanged","Value":"two","Ttl":300,"Accelerated":%t,"MonitorType":%d,"AutoSslIssuance":%t}`,
 		before.Accelerated, before.MonitorType, before.AutoSslIssuance))
 	after := read()
