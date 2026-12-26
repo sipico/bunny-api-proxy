@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
@@ -97,6 +99,37 @@ func TestReadyLog_ClientDisconnects(t *testing.T) {
 	}
 	if got := logs(); len(got) != 0 {
 		t.Errorf("log %q, want nothing", got)
+	}
+}
+
+// TestReadyLog_NoAnswer: the database hangs. That is a problem of the database,
+// also if the client (such as Kubernetes) gives up before the proxy does. A
+// client that leaves at once has not waited for it.
+func TestReadyLog_NoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		wait time.Duration // of the client
+		want string
+	}{
+		{100 * time.Millisecond, ""},
+		{time.Second, "ERROR database unavailable: no answer after 1s: context canceled"},
+		{time.Minute, "ERROR database unavailable: no answer after 5s: context deadline exceeded"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			logs := readyLog(t)
+			h := readyHandler(pinger(func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}))
+			for range 3 {
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(tc.wait, cancel)
+				probe(ctx, h)
+				cancel()
+			}
+			if got := strings.Join(logs(), "\n"); got != tc.want {
+				t.Errorf("client waits %v: log %q, want %q", tc.wait, got, tc.want)
+			}
+		})
 	}
 }
 
