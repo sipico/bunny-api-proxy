@@ -449,69 +449,51 @@ func recordFieldsByID(t *testing.T, records, key string) map[any]map[string]any 
 	return byID
 }
 
-// TestE2E_UpdateRecord_OtherFieldsLeftOut only logs what an update does to
-// the other fields when they are left out. That is not measured yet, and
-// neither is whether bunny.net accepts all of these records, so a refusal is
-// logged too.
+// TestE2E_UpdateRecord_OtherFieldsLeftOut verifies that an update keeps the
+// fields it leaves out, other than the Comment (measured at the real API).
+// Above all Disabled: an update must not switch a record on again.
 func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 	env := testenv.Setup(t)
 	records := fmt.Sprintf("/dnszone/%d/records", env.CreateTestZones(t, 1)[0].ID)
 
-	send := func(method, path string, fields map[string]any) (int, map[string]any) {
+	send := func(method, path string, fields map[string]any) map[string]any {
 		body, err := json.Marshal(fields)
 		require.NoError(t, err)
 		resp := proxyRequest(t, method, path, env.AdminToken, body)
 		defer resp.Body.Close()
 		var answer map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&answer) // an update has no body
-		if resp.StatusCode >= 300 {
-			t.Logf("%s %s: refused with %d %v", method, body, resp.StatusCode, answer)
-		}
-		return resp.StatusCode, answer
+		require.Less(t, resp.StatusCode, 300, "%s %s: %v", method, body, answer)
+		return answer
 	}
 
-	type sample struct {
+	leftOut := make(map[any]map[string]any) // by record ID
+	for _, sample := range []struct {
 		typ         int
 		name, value string
 		fields      map[string]any // in the add, but not in the update
-		id          any
-	}
-	few := func(s sample) map[string]any {
-		return map[string]any{"Type": s.typ, "Name": s.name, "Value": s.value, "Ttl": 300}
-	}
-	var added, updated []sample
-	for _, s := range []sample{
-		{typ: 3, name: "disabled", value: "v1", fields: map[string]any{"Disabled": true}},
-		{typ: 8, name: "_sip._tcp", value: "sip.example.com", fields: map[string]any{"Priority": 10, "Weight": 5, "Port": 5060}},
-		{typ: 9, name: "caa", value: "letsencrypt.org", fields: map[string]any{"Flags": 128, "Tag": "issue"}},
-		{typ: 0, name: "latency", value: "192.0.2.10", fields: map[string]any{"SmartRoutingType": 1, "LatencyZone": "DE"}},
-		{typ: 0, name: "geolocation", value: "192.0.2.11", fields: map[string]any{"SmartRoutingType": 2, "GeolocationLatitude": 52.5, "GeolocationLongitude": 13.25}},
+	}{
+		{3, "disabled", "v1", map[string]any{"Disabled": true}},
+		{8, "_sip._tcp", "sip.example.com", map[string]any{"Priority": 10, "Weight": 5, "Port": 5060}},
+		{9, "caa", "letsencrypt.org", map[string]any{"Flags": 128, "Tag": "issue"}},
+		{0, "latency", "192.0.2.10", map[string]any{"SmartRoutingType": 1, "LatencyZone": "DE"}},
+		{0, "geolocation", "192.0.2.11", map[string]any{"SmartRoutingType": 2, "GeolocationLatitude": 52.5, "GeolocationLongitude": 13.25}},
 	} {
-		all := few(s)
-		maps.Copy(all, s.fields)
-		if status, answer := send("PUT", records, all); status == 201 {
-			s.id = answer["Id"]
-			added = append(added, s)
-		}
+		update := map[string]any{"Type": sample.typ, "Name": sample.name, "Value": sample.value, "Ttl": 120}
+		add := maps.Clone(update)
+		add["Ttl"] = 300
+		maps.Copy(add, sample.fields)
+		id := send("PUT", records, add)["Id"]
+		send("POST", fmt.Sprintf("%s/%.0f", records, id), update)
+		leftOut[id] = sample.fields
 	}
 
-	// Read, not taken from the answers to the adds: those could repeat a
-	// value that bunny.net did not store.
-	before := recordFieldsByID(t, records, env.AdminToken)
-	for _, s := range added {
-		if status, _ := send("POST", fmt.Sprintf("%s/%.0f", records, s.id), few(s)); status < 300 {
-			updated = append(updated, s)
-		}
-	}
 	after := recordFieldsByID(t, records, env.AdminToken)
-	for _, s := range updated {
-		if before[s.id] == nil || after[s.id] == nil {
-			t.Logf("%s: the record is gone (in the list before the update: %t, after: %t)", s.name, before[s.id] != nil, after[s.id] != nil)
-			continue
-		}
-		for field, sent := range s.fields {
-			was, is := before[s.id][field], after[s.id][field]
-			t.Logf("%s, %s left out: kept = %t (sent %v, before %v, after %v)", s.name, field, was == is, sent, was, is)
+	for id, fields := range leftOut {
+		require.Contains(t, after, id)
+		require.EqualValues(t, 120, after[id]["Ttl"], "the update of %v", after[id]["Name"])
+		for field, sent := range fields {
+			require.EqualValues(t, sent, after[id][field], "%s of %v", field, after[id]["Name"])
 		}
 	}
 }
