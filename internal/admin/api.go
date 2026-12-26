@@ -351,7 +351,12 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 			}
 		} else {
 			// System is CONFIGURED - master key is locked out
-			// Master key lockout is enforced by TokenAuthMiddleware
+			// Master key lockout is enforced by TokenAuthMiddleware, but the
+			// first admin token can be created after it let this request through
+			if auth.IsMasterKeyFromContext(ctx) {
+				h.refuseMasterKey(w, r)
+				return
+			}
 			// Only admin tokens can manage tokens
 			if !auth.IsAdminFromContext(ctx) {
 				WriteError(w, http.StatusForbidden, ErrCodeAdminRequired, "Admin token required to manage tokens")
@@ -411,9 +416,29 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	hash := sha256.Sum256([]byte(plainToken))
 	keyHash := hex.EncodeToString(hash[:])
 
-	// Create the token
-	token, err := h.storage.CreateTokenWithExpiry(ctx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt)
+	// Create the token with all its permissions, or nothing
+	var token *storage.Token
+	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
+		// Bootstrap: only one admin token can be created with the master key
+		token, err = h.storage.CreateFirstAdminToken(ctx, req.Name, keyHash)
+	} else {
+		var perms []*storage.Permission
+		if !req.IsAdmin {
+			for _, zoneID := range req.Zones {
+				perms = append(perms, &storage.Permission{
+					ZoneID:         zoneID,
+					AllowedActions: req.Actions,
+					RecordTypes:    req.RecordTypes,
+				})
+			}
+		}
+		token, err = h.storage.CreateTokenWithPermissions(ctx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
+	}
 	if err != nil {
+		if errors.Is(err, storage.ErrAdminExists) { // created by another request in the meantime
+			h.refuseMasterKey(w, r)
+			return
+		}
 		if errors.Is(err, storage.ErrDuplicate) {
 			WriteErrorWithHint(w, http.StatusConflict, "duplicate_token",
 				"A token with this hash already exists", "Try creating the token again.")
@@ -422,26 +447,6 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		h.logger.Error("failed to create token", "error", err)
 		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to create token")
 		return
-	}
-
-	// Add permissions for scoped tokens
-	if !req.IsAdmin && len(req.Zones) > 0 {
-		for _, zoneID := range req.Zones {
-			perm := &storage.Permission{
-				ZoneID:         zoneID,
-				AllowedActions: req.Actions,
-				RecordTypes:    req.RecordTypes,
-			}
-			if _, err := h.storage.AddPermissionForToken(ctx, token.ID, perm); err != nil {
-				h.logger.Error("failed to add permission", "error", err, "token_id", token.ID, "zone_id", zoneID)
-				// Clean up the token we just created
-				if delErr := h.storage.DeleteToken(ctx, token.ID); delErr != nil {
-					h.logger.Error("failed to clean up token after permission error", "error", delErr)
-				}
-				WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to add permissions")
-				return
-			}
-		}
 	}
 
 	h.logger.Info("token created", "id", token.ID, "name", req.Name, "is_admin", req.IsAdmin)
@@ -534,38 +539,16 @@ func (h *Handler) HandleDeleteUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 	ctx := r.Context()
 
-	// Get the token to check if it's an admin
-	token, err := h.storage.GetTokenByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
-			return
-		}
-		h.logger.Error("failed to get token", "error", err, "id", id)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get token")
-		return
-	}
-
-	// Last-admin protection: check if this is the last admin token
-	if token.IsAdmin {
-		count, err := h.storage.CountAdminTokens(ctx)
-		if err != nil {
-			h.logger.Error("failed to count admin tokens", "error", err)
-			WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to check admin count")
-			return
-		}
-		if count <= 1 {
-			WriteErrorWithHint(w, http.StatusConflict, ErrCodeCannotDeleteLastAdmin,
-				"Cannot delete the last admin token. Create another admin first.",
-				"Create a new admin token before deleting this one.")
-			return
-		}
-	}
-
 	err = h.storage.DeleteToken(ctx, id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
+			return
+		}
+		if errors.Is(err, storage.ErrLastAdmin) {
+			WriteErrorWithHint(w, http.StatusConflict, ErrCodeCannotDeleteLastAdmin,
+				"Cannot delete the last admin token. Create another admin first.",
+				"Create a new admin token before deleting this one.")
 			return
 		}
 		h.logger.Error("failed to delete token", "error", err, "id", id)
@@ -674,6 +657,10 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	createdPerm, err := h.storage.AddPermissionForToken(ctx, tokenID, perm)
 	if errors.Is(err, storage.ErrDuplicate) { // added by another request in the meantime
 		writeDuplicatePermission(w, req.ZoneID)
+		return
+	}
+	if errors.Is(err, storage.ErrNotFound) { // deleted by another request in the meantime
+		WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
 		return
 	}
 	if err != nil {

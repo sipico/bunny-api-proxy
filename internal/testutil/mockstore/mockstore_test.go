@@ -24,20 +24,8 @@ func TestMockStorage_DefaultBehavior(t *testing.T) {
 	mock := &MockStorage{}
 	ctx := context.Background()
 
-	// Test CreateToken default
-	token, err := mock.CreateToken(ctx, "test", true, "hash123")
-	if err != nil {
-		t.Errorf("CreateToken default should not return error, got %v", err)
-	}
-	if token == nil {
-		t.Fatal("CreateToken default should return a token")
-	}
-	if token.Name != "test" {
-		t.Errorf("CreateToken default token name = %q, want %q", token.Name, "test")
-	}
-
 	// Test GetTokenByHash default
-	_, err = mock.GetTokenByHash(ctx, "hash")
+	_, err := mock.GetTokenByHash(ctx, "hash")
 	if !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("GetTokenByHash default should return ErrNotFound, got %v", err)
 	}
@@ -69,21 +57,7 @@ func TestMockStorage_CustomBehavior(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// Test custom CreateToken
-	customToken := &storage.Token{ID: 42, Name: "custom", IsAdmin: true, KeyHash: "customhash"}
-	mock := &MockStorage{
-		CreateTokenFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-			return customToken, nil
-		},
-	}
-
-	token, err := mock.CreateToken(ctx, "ignored", false, "ignored")
-	if err != nil {
-		t.Errorf("CreateToken with custom func should not return error, got %v", err)
-	}
-	if token != customToken {
-		t.Error("CreateToken should return custom token")
-	}
+	mock := &MockStorage{}
 
 	// Test custom error
 	customErr := storage.ErrDuplicate
@@ -91,7 +65,7 @@ func TestMockStorage_CustomBehavior(t *testing.T) {
 		return nil, customErr
 	}
 
-	_, err = mock.GetTokenByHash(ctx, "anything")
+	_, err := mock.GetTokenByHash(ctx, "anything")
 	if !errors.Is(err, customErr) {
 		t.Errorf("GetTokenByHash should return custom error %v, got %v", customErr, err)
 	}
@@ -112,15 +86,6 @@ func TestMockStorage_UnifiedTokenMethods(t *testing.T) {
 	// Test DeleteToken default
 	if err := mock.DeleteToken(ctx, 123); err != nil {
 		t.Errorf("DeleteToken default should not error, got %v", err)
-	}
-
-	// Test CountAdminTokens default
-	count, err := mock.CountAdminTokens(ctx)
-	if err != nil {
-		t.Errorf("CountAdminTokens default should not error, got %v", err)
-	}
-	if count != 0 {
-		t.Errorf("CountAdminTokens default should return 0, got %d", count)
 	}
 }
 
@@ -197,9 +162,6 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 		ListTokensFunc: func(ctx context.Context) ([]*storage.Token, error) {
 			return []*storage.Token{customToken}, customErr
 		},
-		CountAdminTokensFunc: func(ctx context.Context) (int, error) {
-			return 42, customErr
-		},
 		AddPermissionForTokenFunc: func(ctx context.Context, tokenID int64, perm *storage.Permission) (*storage.Permission, error) {
 			return &storage.Permission{ID: 99, TokenID: tokenID}, customErr
 		},
@@ -233,10 +195,6 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 		t.Error("ListTokens custom function not called")
 	}
 
-	if count, err := mock.CountAdminTokens(ctx); count != 42 || !errors.Is(err, customErr) {
-		t.Error("CountAdminTokens custom function not called")
-	}
-
 	if perm, err := mock.AddPermissionForToken(ctx, 1, &storage.Permission{}); perm.ID != 99 || !errors.Is(err, customErr) {
 		t.Error("AddPermissionForToken custom function not called")
 	}
@@ -262,33 +220,34 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 	}
 }
 
-func TestCreateTokenWithExpiry(t *testing.T) {
+func TestCreateTokens(t *testing.T) {
 	t.Parallel()
 	expires := time.Now().Add(time.Hour)
 
-	// Custom function is used when set.
-	m := &MockStorage{CreateTokenWithExpiryFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time) (*storage.Token, error) {
-		return &storage.Token{ID: 42, ExpiresAt: expiresAt}, nil
-	}}
-	tok, err := m.CreateTokenWithExpiry(context.Background(), "n", true, "h", &expires)
-	if err != nil || tok.ID != 42 || tok.ExpiresAt != &expires {
-		t.Errorf("custom func not used: tok=%+v err=%v", tok, err)
+	m := &MockStorage{}
+	tok, err := m.CreateTokenWithPermissions(context.Background(), "n", false, "h", &expires, nil)
+	if err != nil || tok.Name != "n" || tok.IsAdmin || tok.KeyHash != "h" || tok.ExpiresAt != &expires {
+		t.Errorf("default token: %+v, %v", tok, err)
+	}
+	tok, err = m.CreateFirstAdminToken(context.Background(), "n", "h")
+	if err != nil || tok.Name != "n" || !tok.IsAdmin || tok.KeyHash != "h" {
+		t.Errorf("default first admin token: %+v, %v", tok, err)
 	}
 
-	// Without it, CreateToken (and its CreateTokenFunc) is used and the expiry is set.
-	m = &MockStorage{CreateTokenFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-		return &storage.Token{ID: 7, Name: name}, nil
-	}}
-	tok, err = m.CreateTokenWithExpiry(context.Background(), "n", false, "h", &expires)
-	if err != nil || tok.ID != 7 || tok.ExpiresAt != &expires {
-		t.Errorf("fallback failed: tok=%+v err=%v", tok, err)
+	// Custom functions are used when set.
+	m = &MockStorage{
+		CreateTokenWithPermissionsFunc: func(_ context.Context, _ string, _ bool, _ string, _ *time.Time, perms []*storage.Permission) (*storage.Token, error) {
+			return &storage.Token{ID: int64(len(perms))}, storage.ErrDuplicate
+		},
+		CreateFirstAdminTokenFunc: func(context.Context, string, string) (*storage.Token, error) {
+			return nil, storage.ErrAdminExists
+		},
 	}
-
-	// Errors from the fallback are returned.
-	m = &MockStorage{CreateTokenFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
-		return nil, storage.ErrDuplicate
-	}}
-	if _, err := m.CreateTokenWithExpiry(context.Background(), "n", false, "h", nil); !errors.Is(err, storage.ErrDuplicate) {
-		t.Errorf("expected ErrDuplicate, got %v", err)
+	tok, err = m.CreateTokenWithPermissions(context.Background(), "n", true, "h", nil, make([]*storage.Permission, 3))
+	if !errors.Is(err, storage.ErrDuplicate) || tok.ID != 3 {
+		t.Errorf("custom token: %+v, %v", tok, err)
+	}
+	if _, err := m.CreateFirstAdminToken(context.Background(), "n", "h"); !errors.Is(err, storage.ErrAdminExists) {
+		t.Errorf("custom first admin token: %v", err)
 	}
 }

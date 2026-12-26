@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -20,7 +21,7 @@ import (
 // - Add permissions to each key
 // - Retrieve and verify everything
 // - Update master API key
-// - Delete a scoped key (verify cascade)
+// - Delete a scoped key with its permission
 func TestCompleteWorkflow(t *testing.T) {
 	t.Parallel()
 
@@ -122,9 +123,15 @@ func TestCompleteWorkflow(t *testing.T) {
 		t.Errorf("expected 0 remaining permissions, got %d", len(remainingPerms))
 	}
 
-	// Step 8: Delete token and verify it's removed
+	// Step 8: Delete token and verify it's removed with its permission
+	if _, err := s.AddPermissionForToken(ctx, acmeKeyID, acmePerm); err != nil {
+		t.Fatalf("failed to add ACME permission again: %v", err)
+	}
 	if err := s.DeleteToken(ctx, acmeKeyID); err != nil {
 		t.Fatalf("failed to delete token: %v", err)
+	}
+	if n := countPermissions(t, s); n != 2 {
+		t.Errorf("expected the 2 permissions of the admin key, got %d", n)
 	}
 
 	remainingTokens, err := s.ListTokens(ctx)
@@ -415,10 +422,7 @@ func TestAdminTokenWorkflow(t *testing.T) {
 	ctx := context.Background()
 
 	// Initially, no admin tokens
-	count, err := s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
+	count := countAdminTokens(t, s)
 	if count != 0 {
 		t.Errorf("expected 0 admin tokens initially, got %d", count)
 	}
@@ -431,10 +435,7 @@ func TestAdminTokenWorkflow(t *testing.T) {
 	}
 
 	// Verify count is 1
-	count, err = s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
+	count = countAdminTokens(t, s)
 	if count != 1 {
 		t.Errorf("expected 1 admin token, got %d", count)
 	}
@@ -446,10 +447,7 @@ func TestAdminTokenWorkflow(t *testing.T) {
 	}
 
 	// Verify admin count is still 1
-	count, err = s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
+	count = countAdminTokens(t, s)
 	if count != 1 {
 		t.Errorf("expected 1 admin token after creating regular token, got %d", count)
 	}
@@ -512,10 +510,7 @@ func TestLargeDataSet(t *testing.T) {
 	}
 
 	// Verify admin token count
-	adminCount, err := s.CountAdminTokens(ctx)
-	if err != nil {
-		t.Fatalf("failed to count admin tokens: %v", err)
-	}
+	adminCount := countAdminTokens(t, s)
 	expectedAdminCount := numTokens / 10
 	if adminCount != expectedAdminCount {
 		t.Errorf("expected %d admin tokens, got %d", expectedAdminCount, adminCount)
@@ -712,7 +707,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	errors := make(chan error, len(tokenIDs)+10)
+	errs := make(chan error, len(tokenIDs)+10)
 
 	// Delete half the tokens concurrently
 	for i := 0; i < len(tokenIDs)/2; i++ {
@@ -720,7 +715,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 		go func(index int) {
 			defer wg.Done()
 			if err := s.DeleteToken(ctx, tokenIDs[index]); err != nil {
-				errors <- fmt.Errorf("failed to delete token %d: %w", index, err)
+				errs <- fmt.Errorf("failed to delete token %d: %w", index, err)
 			}
 		}(i)
 	}
@@ -730,21 +725,32 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 		wg.Go(func() {
 			tokens, err := s.ListTokens(ctx)
 			if err != nil {
-				errors <- fmt.Errorf("failed to list tokens: %w", err)
+				errs <- fmt.Errorf("failed to list tokens: %w", err)
 				return
 			}
 			// Verify consistency: should have somewhere between 15 and 30 tokens
 			if len(tokens) < 15 || len(tokens) > 30 {
-				errors <- fmt.Errorf("unexpected token count: %d", len(tokens))
+				errs <- fmt.Errorf("unexpected token count: %d", len(tokens))
 			}
 		})
 	}
 
 	wg.Wait()
-	close(errors)
+	close(errs)
 
-	for err := range errors {
+	for err := range errs {
 		t.Errorf("concurrent delete/list error: %v", err)
+	}
+
+	// The deleted tokens are gone, the others are still there
+	for i, id := range tokenIDs {
+		var want error
+		if i < len(tokenIDs)/2 {
+			want = ErrNotFound
+		}
+		if _, err := s.GetTokenByID(ctx, id); !errors.Is(err, want) {
+			t.Errorf("token %d: %v, want %v", i, err, want)
+		}
 	}
 }
 

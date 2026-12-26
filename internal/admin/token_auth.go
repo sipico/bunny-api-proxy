@@ -60,11 +60,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		if isMasterKey {
-			// Locked master key: the hint goes to the server log only. The
-			// client gets the same 401 as any invalid token below.
-			h.logger.Warn("master API key used after bootstrap; it is locked, use an admin token instead",
-				"remote_addr", r.RemoteAddr)
-			http.Error(w, "Invalid token", http.StatusUnauthorized)
+			h.refuseMasterKey(w, r)
 			return
 		}
 
@@ -89,6 +85,14 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 		h.logger.Warn("invalid admin token attempt", "remote_addr", r.RemoteAddr)
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
 	})
+}
+
+// refuseMasterKey answers a request with the locked master key. The hint goes
+// to the server log only: the client gets the same 401 as any invalid token.
+func (h *Handler) refuseMasterKey(w http.ResponseWriter, r *http.Request) {
+	h.logger.Warn("master API key used after bootstrap; it is locked, use an admin token instead",
+		"remote_addr", r.RemoteAddr)
+	http.Error(w, "Invalid token", http.StatusUnauthorized)
 }
 
 // validateUnifiedToken validates a token against the unified token system.

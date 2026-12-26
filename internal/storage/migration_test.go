@@ -276,8 +276,9 @@ func TestMigrate_FromEveryVersion(t *testing.T) {
 				}
 
 				// Foreign keys are on again after the migration: cascade works ...
-				if err := s.DeleteToken(ctx, acme.ID); err != nil {
-					t.Fatalf("DeleteToken: %v", err)
+				// (Not with DeleteToken, which deletes the permissions itself.)
+				if _, err := s.db.Exec("DELETE FROM tokens WHERE id = ?", acme.ID); err != nil {
+					t.Fatalf("delete token: %v", err)
 				}
 				var left int
 				if err := s.db.QueryRow("SELECT COUNT(*) FROM permissions WHERE token_id = ?", acme.ID).Scan(&left); err != nil || left != 0 {
@@ -299,7 +300,7 @@ func TestMigrate_FromEveryVersion(t *testing.T) {
 
 			// New tokens use the current schema (expiry column present).
 			future := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-			if _, err := s.CreateTokenWithExpiry(ctx, "after-migration", false, hashToken("after"), &future); err != nil {
+			if _, err := s.CreateTokenWithPermissions(ctx, "after-migration", false, hashToken("after"), &future, nil); err != nil {
 				t.Errorf("create token after migration: %v", err)
 			}
 

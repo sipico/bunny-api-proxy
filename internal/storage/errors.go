@@ -8,4 +8,11 @@ var (
 
 	// ErrNotFound is returned when a requested resource does not exist.
 	ErrNotFound = errors.New("resource not found")
+
+	// ErrLastAdmin is returned when attempting to delete the last admin token.
+	ErrLastAdmin = errors.New("cannot delete the last admin token")
+
+	// ErrAdminExists is returned when attempting to create the first admin
+	// token while there is one.
+	ErrAdminExists = errors.New("an admin token already exists")
 )

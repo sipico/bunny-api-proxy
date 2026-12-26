@@ -390,6 +390,16 @@ func TestIntegration_TokenManagement(t *testing.T) {
 		if resp.StatusCode != http.StatusNoContent {
 			t.Fatalf("expected 204, got %d", resp.StatusCode)
 		}
+
+		// The token and its permissions are gone
+		if perms, err := ts.storage.GetPermissionsForToken(t.Context(), scopedTokenID); err != nil || len(perms) != 0 {
+			t.Errorf("expected no permissions of the deleted token, got %d (%v)", len(perms), err)
+		}
+		whoami := ts.doRequest(t, "GET", "/api/whoami", nil, scopedToken)
+		defer func() { _ = whoami.Body.Close() }()
+		if whoami.StatusCode != http.StatusUnauthorized {
+			t.Errorf("expected 401 for the deleted token, got %d", whoami.StatusCode)
+		}
 	})
 
 	// Test: Admin can delete other admin when multiple exist
