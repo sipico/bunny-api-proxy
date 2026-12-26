@@ -72,7 +72,7 @@ else
     PANIC_COUNT=$(grep -ci "panic" "$PROXY_LOG" 2>/dev/null || true)
     if [ "$PANIC_COUNT" -gt 0 ]; then
         report_critical "Found ${PANIC_COUNT} panic-related entries in proxy logs"
-        grep -i "panic" "$PROXY_LOG" | head -5
+        grep -i -m 5 "panic" "$PROXY_LOG"
     else
         report_ok "No panics detected in proxy logs"
     fi
@@ -91,12 +91,15 @@ else
     fi
 
     # -------------------------------------------------------------------------
-    # 1c. Check for upstream authentication failures
+    # 1c. Check for upstream authentication failures: bunny.net does not know
+    #     the proxy's key (401), or the key may not do something (403)
     # -------------------------------------------------------------------------
-    UPSTREAM_AUTH_FAIL=$(grep -c "upstream authentication failed" "$PROXY_LOG" 2>/dev/null || true)
+    UPSTREAM_AUTH_MSGS="upstream authentication failed|bunny\.net key is invalid|bunny\.net refused the proxy's API key|bunny\.net refused a request, without naming"
+    UPSTREAM_AUTH_FAIL=$(grep -cE "\"msg\":\"(${UPSTREAM_AUTH_MSGS})" "$PROXY_LOG" 2>/dev/null || true)
     if [ "$UPSTREAM_AUTH_FAIL" -gt 0 ]; then
         report_critical "Found ${UPSTREAM_AUTH_FAIL} upstream authentication failures"
-        report "  This indicates the proxy's bunny.net API key is invalid or expired"
+        report "  This indicates the proxy's bunny.net API key is invalid or expired, or lacks a permission or zone"
+        grep -E -m 3 "\"msg\":\"(${UPSTREAM_AUTH_MSGS})" "$PROXY_LOG"
     else
         report_ok "No upstream authentication failures"
     fi
@@ -104,9 +107,12 @@ else
     # -------------------------------------------------------------------------
     # 1d. Check for database errors
     # -------------------------------------------------------------------------
-    DB_ERROR_COUNT=$(grep -c "database" "$PROXY_LOG" 2>/dev/null | grep -ci "error\|fail\|corrupt" 2>/dev/null || true)
+    # Most of these lines do not have the word "database", only what failed
+    DB_ERRORS='"level":"ERROR".*(database|sqlite|storage)|"msg":"(failed to (check|look up|get|list|create|delete|add) |could not remove permissions)'
+    DB_ERROR_COUNT=$(grep -ciE "$DB_ERRORS" "$PROXY_LOG" 2>/dev/null || true)
     if [ "$DB_ERROR_COUNT" -gt 0 ]; then
         report_critical "Found ${DB_ERROR_COUNT} database-related errors in proxy logs"
+        grep -iE -m 3 "$DB_ERRORS" "$PROXY_LOG"
     else
         report_ok "No database errors detected"
     fi
@@ -126,7 +132,7 @@ else
     # 1f. Check for slow requests (>5 seconds)
     # -------------------------------------------------------------------------
     # Look for duration fields in structured logs that exceed 5s
-    SLOW_COUNT=$(grep -cP '"duration_ms":\s*[5-9]\d{3,}' "$PROXY_LOG" 2>/dev/null || true)
+    SLOW_COUNT=$(grep -cP '"duration_ms":\s*([5-9]\d{3}|\d{5,})' "$PROXY_LOG" 2>/dev/null || true)
     if [ "$SLOW_COUNT" -gt 0 ]; then
         report_warning "Found ${SLOW_COUNT} slow requests (>5s) in proxy logs"
     else
@@ -136,10 +142,11 @@ else
     # -------------------------------------------------------------------------
     # 1g. Check for connection refused/timeout to upstream
     # -------------------------------------------------------------------------
-    CONN_ERR_COUNT=$(grep -ci "connection refused\|dial tcp\|timeout\|deadline exceeded" "$PROXY_LOG" 2>/dev/null || true)
+    CONN_ERRORS="connection refused|dial tcp|timeout|deadline exceeded|bunny\.net unreachable|bunny\.net did not answer in time"
+    CONN_ERR_COUNT=$(grep -ciE "$CONN_ERRORS" "$PROXY_LOG" 2>/dev/null || true)
     if [ "$CONN_ERR_COUNT" -gt 0 ]; then
         report_warning "Found ${CONN_ERR_COUNT} connection errors to upstream in proxy logs"
-        grep -i "connection refused\|dial tcp\|timeout" "$PROXY_LOG" | head -3
+        grep -iE -m 3 "$CONN_ERRORS" "$PROXY_LOG"
     else
         report_ok "No connection errors to upstream"
     fi
