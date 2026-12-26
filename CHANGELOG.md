@@ -18,6 +18,7 @@
 - **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
 - **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. Where the proxy logs such an error at another level, the line has the status or `error_key`. A 4xx answer that is passed on to the client has no line of its own, only the status in `Bunny API call` and `Request completed`.
 - Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
+- **The log says why `/ready` answers `503`**: `database unavailable` (`ERROR`) with the reason, once and not for every check, and `database available again` (`INFO`) when it works. The answer is the same as before.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
 
