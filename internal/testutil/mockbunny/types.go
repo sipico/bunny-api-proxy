@@ -211,14 +211,18 @@ func (z *Zone) insertRecords(records ...Record) {
 }
 
 // sortRecords puts the records in the order in which the real API lists them:
-// by type number (measured for every type the API probe can add), and by name
-// within a type (measured in CI runs 51879940128 and 51881562339).
-// Assumed, not measured: equal names are in the order of creation, and names
-// are compared byte by byte. The lists measured so far have only names in lower
-// case, and no empty name beside another one of the same type.
+// by type number (measured for every type the API probe can add), by name
+// within a type, and equal names in the order of creation. The order of names
+// was measured with 18 TXT records in a zone that begins with a digit (CI run
+// 51928068420). It fits a comparison of the full names with the zone, in
+// capitals, byte by byte: "full-dot" is before "full", and "_" after all
+// letters. That this is the rule is a conclusion from this list.
 func (z *Zone) sortRecords() {
+	fullName := func(r Record) string {
+		return strings.ToUpper(strings.TrimPrefix(r.Name+"."+z.Domain, "."))
+	}
 	slices.SortFunc(z.Records, func(a, b Record) int {
-		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(fullName(a), fullName(b)), cmp.Compare(a.ID, b.ID))
 	})
 }
 

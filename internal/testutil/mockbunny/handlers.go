@@ -418,7 +418,7 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 	// Create record with defaults using shared helper
 	name, ok := recordName(orZero(req.Name), zone.Domain)
 	if !ok {
-		// Measured: the status and the text, not the other fields.
+		// Measured in CI runs 51922731871 and 51928068420.
 		s.writeError(w, http.StatusBadRequest, "validation_error", "Name", "The domain name is not valid")
 		return
 	}

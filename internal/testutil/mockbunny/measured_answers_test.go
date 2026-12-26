@@ -477,27 +477,52 @@ func TestMeasured_UpdateKeepsName(t *testing.T) {
 	}
 }
 
+// CI runs 51922731871 and 51928068420.
 func TestMeasured_InvalidName(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 	path := fmt.Sprintf("/dnszone/%d/records", s.AddZone("example.com"))
-	if status, _, body := call(t, s, "PUT", path, `{"Type":3,"Name":"a..b","Value":"v"}`); status != http.StatusBadRequest || !strings.Contains(body, "The domain name is not valid") {
+	if status, _, body := call(t, s, "PUT", path, `{"Type":3,"Name":"a..b","Value":"v"}`); status != http.StatusBadRequest ||
+		body != `{"ErrorKey":"validation_error","Field":"Name","Message":"The domain name is not valid\r"}` {
 		t.Errorf("got %d %q, want 400", status, body)
 	}
 }
 
-// Assumed, not measured: an empty name (the zone itself) comes first, and equal
-// names keep the order of creation.
-func TestRecordOrder_NotMeasured(t *testing.T) {
+// The order of names within a type (CI run 51928068420, a zone that begins with
+// a digit). For a zone that begins with a letter, it follows from the rule that
+// fits that list, see sortRecords.
+func TestMeasured_NameOrder(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	names := []string{"_under.score", "xn--bcher-kva", "upper-case", "update-me", "space", "plain", "mid.*.star", "inside", "full", "full-upper", "full-dot",
+		"dot", "b\u00fccher", "a.b.c", "", "", "*.wild", "*"}
+	for domain, want := range map[string][]string{
+		"1.example": {"*", "*.wild", "", "", "a.b.c", "b\u00fccher", "dot", "full-dot", "full-upper", "full", "inside", "mid.*.star", "plain", "space",
+			"update-me", "upper-case", "xn--bcher-kva", "_under.score"},
+		"example.com": {"*", "*.wild", "a.b.c", "b\u00fccher", "dot", "", "", "full-dot", "full-upper", "full", "inside", "mid.*.star", "plain", "space",
+			"update-me", "upper-case", "xn--bcher-kva", "_under.score"},
+	} {
+		records := make([]Record, len(names))
+		for i, name := range names {
+			records[i] = Record{Type: 3, Name: name}
+		}
+		checkRecordOrder(t, s, s.AddZoneWithRecords(domain, records), want...)
+	}
+}
+
+// Equal names keep the order of creation (CI run 51928068420, two records for
+// the zone itself).
+func TestMeasured_EqualNames(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 	seeded := s.AddZoneWithRecords("seeded.example", []Record{
 		{Name: "a", Value: "192.0.2.2"}, {Name: "a", Value: "192.0.2.1"}, {Name: "@", Value: "192.0.2.3"}, {Name: "", Value: "192.0.2.0"},
 	})
-	checkRecordOrder(t, s, seeded, "", "", "a", "a")
-	for i, want := range []string{"192.0.2.3", "192.0.2.0", "192.0.2.2", "192.0.2.1"} {
+	checkRecordOrder(t, s, seeded, "a", "a", "", "")
+	for i, want := range []string{"192.0.2.2", "192.0.2.1", "192.0.2.3", "192.0.2.0"} {
 		if got := s.GetZone(seeded).Records[i].Value; got != want {
 			t.Errorf("equal names, record %d: got %s, want %s: the order of creation", i, got, want)
 		}
