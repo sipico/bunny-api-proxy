@@ -137,6 +137,7 @@ func InitSchema(db *sql.DB) error {
 //
 // Permissions of tokens that no longer exist are removed on every call, also
 // when the schema is current; before a migration, the backup still has them.
+// If that fails, only a migration stops.
 func migrateDB(ctx context.Context, db *sql.DB, steps []migration, backupBase string) (res MigrationResult, err error) {
 	latest := 0
 	if len(steps) > 0 {
@@ -200,17 +201,22 @@ func migrateDB(ctx context.Context, db *sql.DB, steps []migration, backupBase st
 
 	// Before the steps, so that they and the foreign key check see clean data.
 	removed, err := removeOrphanedPermissions(ctx, conn)
-	if err != nil {
-		return res, err
-	}
-
 	if current == latest {
-		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil { // coverage-ignore: commit fails only on I/O errors
-			return res, fmt.Errorf("failed to finish schema check: %w", err)
+		if err == nil {
+			_, err = conn.ExecContext(ctx, "COMMIT")
+		}
+		if err != nil {
+			// No reason not to start: the leftovers grant nothing. The database
+			// may be read-only or the disk full. The deferred ROLLBACK cleans up.
+			slog.Warn("could not remove permissions of tokens that no longer exist", "error", err)
+			return res, nil
 		}
 		committed = true
 		logRemovedPermissions(removed)
 		return res, nil
+	}
+	if err != nil {
+		return res, err
 	}
 
 	for _, step := range steps {
@@ -250,7 +256,8 @@ func migrateDB(ctx context.Context, db *sql.DB, steps []migration, backupBase st
 // removeOrphanedPermissions deletes permissions whose token does not exist and
 // returns how many. Versions up to 2026.11.1 could leave them behind when a
 // token was deleted. They grant nothing (token IDs are never reused), but a
-// migration refuses a database that has them.
+// migration refuses a database that has them. It writes only when there are
+// any: a database that is read-only must work.
 func removeOrphanedPermissions(ctx context.Context, conn *sql.Conn) (int64, error) {
 	objects, err := schemaObjects(ctx, conn)
 	if err != nil { // coverage-ignore: iteration error on a healthy connection
@@ -259,8 +266,15 @@ func removeOrphanedPermissions(ctx context.Context, conn *sql.Conn) (int64, erro
 	if !objects["tokens"] || !objects["permissions"] {
 		return 0, nil // new, empty database
 	}
-	result, err := conn.ExecContext(ctx,
-		"DELETE FROM permissions WHERE NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.id = permissions.token_id)")
+	const orphaned = "FROM permissions WHERE NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.id = permissions.token_id)"
+	var found bool
+	if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 "+orphaned+")").Scan(&found); err != nil { // coverage-ignore: fails only on a damaged database
+		return 0, fmt.Errorf("failed to look for permissions of deleted tokens: %w", err)
+	}
+	if !found {
+		return 0, nil
+	}
+	result, err := conn.ExecContext(ctx, "DELETE "+orphaned)
 	if err != nil {
 		return 0, fmt.Errorf("failed to remove permissions of deleted tokens: %w", err)
 	}

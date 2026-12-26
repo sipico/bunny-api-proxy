@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // currentPragmas returns the settings of the current connection.
@@ -333,5 +335,117 @@ func TestNew_DatabasePaths(t *testing.T) {
 				t.Errorf("database file %q: %v (directory: %v)", tc.file, err, entries)
 			}
 		})
+	}
+}
+
+// currentDatabase returns a file with the current schema, with or without
+// permissions of a missing token.
+func currentDatabase(t *testing.T, leftovers bool) string {
+	t.Helper()
+	path := copyFixture(t, fixtureV2)
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_ = s.Close()
+	if leftovers {
+		deleteTokenWithoutCascade(t, path)
+	}
+	return path
+}
+
+// TestNew_LeftoversThatCannotBeRemoved: a database that cannot be written is
+// no reason not to start, because leftovers grant nothing. Only a migration
+// needs the clean-up. Not parallel: it captures the default logger.
+func TestNew_LeftoversThatCannotBeRemoved(t *testing.T) {
+	readOnly := func(path string) string { return "file:" + path + "?mode=ro" }
+	refuseDelete := func(t *testing.T, path string) {
+		if _, err := openRaw(t, path).Exec(`CREATE TRIGGER refuse BEFORE DELETE ON permissions
+			BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name            string
+		prepare         func(t *testing.T) string
+		permissions     int
+		warning, failed bool
+	}{
+		{"read-only", func(t *testing.T) string { return readOnly(currentDatabase(t, false)) }, 2, false, false},
+		{"read-only with leftovers", func(t *testing.T) string { return readOnly(currentDatabase(t, true)) }, 3, true, false},
+		{"delete fails", func(t *testing.T) string {
+			path := currentDatabase(t, true)
+			refuseDelete(t, path)
+			return path
+		}, 3, true, false},
+		{"migration and delete fails", func(t *testing.T) string {
+			path := copyFixture(t, fixtureV2)
+			deleteTokenWithoutCascade(t, path)
+			refuseDelete(t, path)
+			return path
+		}, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.prepare(t)
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(previous)
+
+			s, err := New(path)
+			if (err != nil) != tc.failed {
+				t.Fatalf("New: %v, want an error: %v", err, tc.failed)
+			}
+			if err != nil {
+				return
+			}
+			defer func() { _ = s.Close() }()
+			if n := countPermissions(t, s); n != tc.permissions {
+				t.Errorf("%d permissions, want %d", n, tc.permissions)
+			}
+			if got := strings.Contains(logs.String(), "level=WARN"); got != tc.warning || !tc.warning && logs.Len() != 0 {
+				t.Errorf("log %q, want a warning: %v", logs.String(), tc.warning)
+			}
+			checkConnectionPragmas(t, s)
+		})
+	}
+}
+
+// TestMigrateDB_CleanUpCommitFails: with WAL, a full disk shows only at the
+// commit. The clean-up is undone and the connection stays usable.
+func TestMigrateDB_CleanUpCommitFails(t *testing.T) {
+	db := openRaw(t, currentDatabase(t, true))
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := int32(1)
+	if err := conn.Raw(func(c any) error {
+		c.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 { return refuse })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	if _, err := migrateDB(t.Context(), db, migrations, ""); err != nil {
+		t.Fatalf("migrateDB: %v", err)
+	}
+	refuse = 0
+	count := func() (n int) {
+		if err := db.QueryRow("SELECT COUNT(*) FROM permissions").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != 3 {
+		t.Errorf("%d permissions after the failed clean-up, want 3", n)
+	}
+	if _, err := migrateDB(t.Context(), db, migrations, ""); err != nil {
+		t.Fatalf("second migrateDB: %v", err)
+	}
+	if n := count(); n != 1 {
+		t.Errorf("%d permissions after the next clean-up, want 1", n)
 	}
 }
