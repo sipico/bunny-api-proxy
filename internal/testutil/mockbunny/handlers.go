@@ -351,6 +351,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	for i, record := range zone.Records {
 		if record.ID == recordID {
 			req.applyTo(&zone.Records[i])
+			zone.sortRecords() // the name can be a new one
 
 			// Update zone's DateModified
 			zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}

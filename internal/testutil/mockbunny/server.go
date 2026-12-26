@@ -167,9 +167,6 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		records[i].AutoSslIssuance = true
 	}
 	zone.insertRecords(records...)
-	for i := range zone.Records {
-		zone.Records[i].Name = recordName(zone.Records[i].Name)
-	}
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
 	return id

@@ -428,25 +428,23 @@ func updateFewFields(t *testing.T, update string) {
 
 	want := map[string]any{"Type": 3.0, "Name": "test", "Value": "v1", "Ttl": 120.0, "Comment": nil}
 	require.NoError(t, json.Unmarshal([]byte(update), &want)) // sets the fields that were sent
-	after := recordFieldsByID(t, records, apiKey)[float64(created.ID)]
-	require.NotNil(t, after, "the record is gone")
+	list := recordFields(t, records, apiKey)
+	require.Len(t, list, 1)
+	after := list[0]
+	require.EqualValues(t, created.ID, after["Id"])
 	for field, value := range want {
 		assert.Equal(t, value, after[field], "%s after the update %s", field, update)
 	}
 }
 
-// recordFieldsByID returns the records of a zone with all fields, by their ID.
-func recordFieldsByID(t *testing.T, records, key string) map[any]map[string]any {
+// recordFields returns the records of a zone with all fields.
+func recordFields(t *testing.T, records, key string) []map[string]any {
 	t.Helper()
 	resp := proxyRequest(t, "GET", records, key, nil)
 	defer resp.Body.Close()
 	var list []map[string]any
 	require.NoError(t, decodeRecordList(resp.Body, &list))
-	byID := make(map[any]map[string]any, len(list))
-	for _, rec := range list {
-		byID[rec["Id"]] = rec
-	}
-	return byID
+	return list
 }
 
 // TestE2E_UpdateRecord_OtherFieldsLeftOut verifies that an update keeps the
@@ -488,14 +486,19 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		leftOut[id] = sample.fields
 	}
 
-	after := recordFieldsByID(t, records, env.AdminToken)
-	for id, fields := range leftOut {
-		require.Contains(t, after, id)
-		require.EqualValues(t, 120, after[id]["Ttl"], "the update of %v", after[id]["Name"])
-		for field, sent := range fields {
-			require.EqualValues(t, sent, after[id][field], "%s of %v", field, after[id]["Name"])
+	list := recordFields(t, records, env.AdminToken)
+	order := make([]any, 0, len(list))
+	for _, after := range list {
+		order = append(order, after["Name"])
+		require.Contains(t, leftOut, after["Id"])
+		require.EqualValues(t, 120, after["Ttl"], "the update of %v", after["Name"])
+		for field, sent := range leftOut[after["Id"]] {
+			require.EqualValues(t, sent, after[field], "%s of %v", field, after["Name"])
 		}
 	}
+	// bunny.net's order: by type, and by name within a type. "latency" was
+	// added before "geolocation".
+	require.Equal(t, []any{"geolocation", "latency", "disabled", "_sip._tcp", "caa"}, order)
 }
 
 // TestE2E_UpdateRecord_EmptyBody verifies that a scoped token can send an

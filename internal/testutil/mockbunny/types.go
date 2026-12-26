@@ -180,13 +180,25 @@ type ZoneStatistics struct {
 	QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
 }
 
-// insertRecords adds records and keeps the zone in the order in which the real
-// API lists it: by type number (measured for every type the API probe can add).
-// Within a type the order of creation is assumed: in every list measured so far
-// the records had been created in alphabetical order, so it can also be by name.
+// insertRecords adds records and keeps the zone in order.
 func (z *Zone) insertRecords(records ...Record) {
-	z.Records = append(z.Records, records...)
-	slices.SortStableFunc(z.Records, func(a, b Record) int { return cmp.Compare(a.Type, b.Type) })
+	for _, rec := range records {
+		rec.Name = recordName(rec.Name)
+		z.Records = append(z.Records, rec)
+	}
+	z.sortRecords()
+}
+
+// sortRecords puts the records in the order in which the real API lists them:
+// by type number (measured for every type the API probe can add), and by name
+// within a type (measured in CI runs 51879940128 and 51881562339).
+// Assumed, not measured: equal names are in the order of creation, and names
+// are compared byte by byte. The lists measured so far have only names in lower
+// case, and no empty name beside another one of the same type.
+func (z *Zone) sortRecords() {
+	slices.SortFunc(z.Records, func(a, b Record) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
 }
 
 // recordName returns a record name as the real API stores it: "@", the zone
