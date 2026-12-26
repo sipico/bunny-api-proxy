@@ -40,7 +40,7 @@ export BUNNYNET_API_KEY=$(curl -sf -X POST "$PROXY/admin/api/tokens" \
 echo "Token: $BUNNYNET_API_KEY"
 ```
 
-Both the CLI and Terraform read these two variables. **Always set both.** With only the token, they send it to bunny.net, unless the address is in your Terraform file instead of the proxy. The names start with `BUNNYNET`; `BUNNY_API_KEY` is the bunny.net key of the proxy itself.
+Both the CLI and Terraform read these two variables. **Always set both.** With only the token, they send it to bunny.net instead of the proxy, unless the address is in your Terraform file. The names start with `BUNNYNET`; `BUNNY_API_KEY` is the bunny.net key of the proxy itself.
 
 These tools read the records together with the zone (`GET /dnszone/{zoneID}`). Every token may do that for its zones and sees the records of its record types, so the examples need no action for reading. A tool that uses the separate list of records (`GET /dnszone/{zoneID}/records`) needs `list_records`.
 
