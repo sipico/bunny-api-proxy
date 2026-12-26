@@ -24,7 +24,7 @@ import (
 
 // testLogger creates a disabled logger for testing (won't produce output).
 func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(nil, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	return slog.New(slog.DiscardHandler)
 }
 
 // newMemoryStorage creates a new in-memory SQLite database for testing.

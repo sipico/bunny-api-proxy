@@ -7,8 +7,9 @@
 - **Requests with a missing, invalid or expired key, and requests that a token may not do, are logged** at level `WARN` with a `reason`. In the DNS API they were not logged at all. [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerts-on-the-log) says how to alert on them.
 - **Every line is JSON.** One line per request was coloured plain text and ignored the log level. Errors that end the proxy were plain text too.
 - **A client that disconnects no longer looks like a failure of bunny.net.** It was logged as `bunny.net unreachable` at level `ERROR` and counted as status `502`.
+- **Changes of records with an unknown result are logged** as `change not confirmed` at level `WARN`, with the token: for example if the client disconnects or bunny.net does not answer. Changes of tokens and permissions are now completed if the client disconnects, so that the log always says what happened.
 - **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
-- **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. The other levels have the status and `error_key`.
+- **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. Where the proxy logs such an error at another level, the line has the status or `error_key`. A 4xx answer that is passed on to the client has no line of its own, only the status in `Bunny API call` and `Request completed`.
 - Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
@@ -36,7 +37,7 @@
 | `invalid admin token attempt` when the database fails, with answer `401` | `failed to look up the token` (`ERROR`), with answer `500` |
 | `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]`, also for other names with `key` or `token`. The same for `query_params` |
 
-New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
+New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 

@@ -183,6 +183,16 @@ func TestRequestLog_EveryRoute(t *testing.T) {
 	}
 }
 
+// TestRequestLog_ListZones: a search text can be anything that the client typed.
+func TestRequestLog_ListZones(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newLogEnv(t)
+	for _, role := range []string{roleAdmin, roleScoped} {
+		_, lines := e.send(t, role, http.MethodGet, "/dnszone?search=secret-query", "") // send looks for the text
+		wantLine(t, lines, "list zones", map[string]any{"search": nil, "token_name": "matrix-" + role})
+	}
+}
+
 // TestRequestLog_Denied: the line says what the token wanted to do.
 func TestRequestLog_Denied(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
@@ -375,6 +385,12 @@ func TestRequestLog_UpstreamError(t *testing.T) {
 		t.Errorf("status %d, want 502", status)
 	}
 	wantLine(t, lines, "bunny.net unreachable", map[string]any{"level": "ERROR", "token_name": "matrix-scoped"})
+	// Nothing was sent, so nothing can have changed.
+	_, lines = e.send(t, roleAdmin, http.MethodPut, records, `{"Type":3,"Name":"x","Value":"secret-value"}`)
+	wantLine(t, lines, "bunny.net unreachable", nil)
+	if lines["change not confirmed"] != nil {
+		t.Errorf("a change that was not sent is logged: %v", lines)
+	}
 }
 
 // TestRequestLog_ClientDisconnects: a client that leaves is not a failure of
@@ -571,6 +587,106 @@ func TestRequestLog_DatabaseFails(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRequestLog_ChangeNotConfirmed: bunny.net may have made a change that it
+// did not confirm. The log says who tried what. It does not if bunny.net
+// refused the change.
+func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
+	const zone = `{"Id":1,"Records":[{"Id":10,"Type":3,"Name":"a","Value":"v"}]}`
+	for _, tc := range []struct {
+		name   string
+		answer http.HandlerFunc
+		want   bool
+	}{
+		{"client disconnects", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, true},
+		{"timeout", func(_ http.ResponseWriter, r *http.Request) { time.Sleep(requestDeadline + time.Second) }, true},
+		{"broken connection", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		{"500", answerAfter(0, 500, `{"ErrorKey":"k","Message":"m"}`), true},
+		{"302", answerAfter(0, 302, ""), true},
+		{"408 of a gateway", answerAfter(0, 408, `{"ErrorKey":"k","Message":"m"}`), true},
+		{"400", answerAfter(0, 400, `{"ErrorKey":"k","Message":"m"}`), false},
+		{"400 without a message", answerAfter(0, 400, ""), false},
+		{"401", answerAfter(0, 401, ""), false},
+		{"403", answerAfter(0, 403, ""), false},
+		{"404", answerAfter(0, 404, ""), false},
+		{"429", answerAfter(0, 429, ""), false},
+	} {
+		for _, change := range []struct {
+			method, path, body string
+			want               map[string]any
+		}{
+			{http.MethodPut, "/dnszone/1/records", `{"Type":3,"Name":"n","Value":"secret-value"}`,
+				map[string]any{"action": "add_record", "record_id": nil, "record_type": "TXT", "name": "n"}},
+			{http.MethodPost, "/dnszone/1/records/10", `{"Name":"n","Value":"secret-value"}`,
+				map[string]any{"action": "update_record", "record_id": 10, "record_type": "TXT", "name": "n"}},
+			{http.MethodDelete, "/dnszone/1/records/10", "",
+				map[string]any{"action": "delete_record", "record_id": 10, "record_type": "TXT", "name": nil}},
+		} {
+			t.Run(tc.name+", "+change.method, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					logs := captureStdout(t)
+					p := newTimeoutProxy(t, "warn", func(w http.ResponseWriter, r *http.Request) {
+						_, _ = io.Copy(io.Discard, r.Body) // or a disconnect is not noticed
+						if r.Method == http.MethodGet {
+							_, _ = io.WriteString(w, zone)
+							return
+						}
+						tc.answer(w, r)
+					})
+					ctx := t.Context()
+					if tc.name == "client disconnects" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, time.Second)
+						defer cancel()
+					}
+					req, err := http.NewRequestWithContext(ctx, change.method, "http://proxy.example"+change.path, strings.NewReader(change.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("AccessKey", p.scoped)
+					if resp, err := p.client.Do(req); err == nil {
+						_ = resp.Body.Close()
+					}
+					time.Sleep(time.Minute)
+
+					lines := map[string]map[string]any{}
+					for _, entry := range parseLog(t, logs()) {
+						lines[fmt.Sprint(entry["msg"])] = entry
+					}
+					if _, ok := lines["change not confirmed"]; ok != tc.want {
+						t.Fatalf("logged %v, want %v: %s", ok, tc.want, logs())
+					}
+					if tc.want {
+						change.want["level"], change.want["token_name"], change.want["zone_id"] = "WARN", "timeout-scoped", 1
+						wantLine(t, lines, "change not confirmed", change.want)
+					}
+					if strings.Contains(logs(), "secret-value") {
+						t.Errorf("the value is in the log: %s", logs())
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestRequestLog_ChangeAfterRetry: the first attempt to delete may have worked,
+// so a refusal of the second one does not mean that nothing changed.
+func TestRequestLog_ChangeAfterRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureStdout(t)
+		attempts := 0
+		p := newTimeoutProxy(t, "warn", func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			w.WriteHeader(map[bool]int{true: 502, false: 404}[attempts == 1])
+		})
+		if status, _, err := p.do(t, p.admin, http.MethodDelete, "/dnszone/1/records/10", ""); err != nil || status != http.StatusNotFound {
+			t.Fatalf("answer %d %v, want 404", status, err)
+		}
+		if !strings.Contains(logs(), "change not confirmed") {
+			t.Errorf("not logged: %s", logs())
+		}
+	})
 }
 
 // TestRequestLog_Retry: the lines about a retry have the status, no search

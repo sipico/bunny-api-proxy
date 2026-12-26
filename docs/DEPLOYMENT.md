@@ -1142,11 +1142,13 @@ The log goes to standard output. Every line is one JSON object:
 - At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
 - Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
 
-**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. After a timeout or a broken connection a change may have been applied without such a line: look for `Request completed` with a `status` of `499` or above.
+**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added` and `permission deleted`; `log level changed` is logged at every level. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type.
+
+**Changes with an unknown result:** if the client disconnects, bunny.net does not answer in time, the connection breaks or bunny.net answers with an error of its own (5xx), a change may have been made all the same. For records, there is then a line `change not confirmed` (level `WARN`) with `action`, `zone_id`, `name`, and `record_id` and `record_type` if they are known. There is none if bunny.net refused the change, or if the request was never sent. For other changes of zones, which only admin tokens can make, look for `Request completed` with a `status` of `499` or above. Tokens and permissions are in the proxy's own database: their changes are completed also if the client disconnects, so each one has its own line.
 
 ```bash
-# Everything the token acme-client changed
-docker logs bunny-api-proxy | jq -c 'select(.token_name=="acme-client" and .level=="INFO" and (.msg | test("^(add|update|delete) record$")))'
+# Every record that the token acme-client changed, or may have changed
+docker logs bunny-api-proxy | jq -c 'select(.token_name=="acme-client" and (.msg | test("^(add|update|delete) record$|^change not confirmed$")))'
 # All lines of one request
 docker logs bunny-api-proxy | jq -c 'select(.request_id=="0b7e4c1a-5d0f-4f7e-9d0c-6a1c2f3e4d5b")'
 ```
