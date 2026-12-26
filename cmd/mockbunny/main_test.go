@@ -208,16 +208,6 @@ func TestServerHandlerIntegration(t *testing.T) {
 	}
 }
 
-func BenchmarkGetPort(b *testing.B) {
-	os.Setenv("PORT", "8081")
-	defer os.Unsetenv("PORT")
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = getPort()
-	}
-}
-
 func TestSetupShutdownHandler(t *testing.T) {
 	t.Parallel()
 	// Test that setupShutdownHandler() creates a channel for shutdown signaling
@@ -239,21 +229,6 @@ func TestSetupShutdownHandler(t *testing.T) {
 		t.Error("expected done channel to be empty initially")
 	default:
 		// Expected: channel is empty
-	}
-}
-
-func BenchmarkCreateServer(b *testing.B) {
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		server := createServer()
-		server.Close()
-	}
-}
-
-func BenchmarkGetPortAddr(b *testing.B) {
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = getPortAddr("8081")
 	}
 }
 

@@ -8,38 +8,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// TestNewIgnoresEncryptionKey tests that New() accepts any key (deprecated parameter).
-func TestNewIgnoresEncryptionKey(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		keyLength int
-	}{
-		{"nil key", 0},
-		{"16-byte key", 16},
-		{"32-byte key", 32},
-		{"64-byte key", 64},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var key []byte
-			if tt.keyLength > 0 {
-				key = make([]byte, tt.keyLength)
-				_, _ = rand.Read(key)
-			}
-
-			storage, err := New(":memory:")
-			if err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-			if storage != nil {
-				_ = storage.Close()
-			}
-		})
-	}
-}
-
 // TestNewCreatesDatabase tests that New() creates a valid SQLite database.
 func TestNewCreatesDatabase(t *testing.T) {
 	t.Parallel()

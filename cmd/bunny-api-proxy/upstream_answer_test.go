@@ -126,6 +126,10 @@ func TestUpstreamUnexpectedStatus(t *testing.T) {
 	}
 }
 
+// partOfZone is in every part of zoneOfSize. It is longer than anything that
+// can be in a random request ID.
+var partOfZone = strings.Repeat("a", 40)
+
 // zoneOfSize is a zone as JSON with exactly size bytes.
 func zoneOfSize(size int) string {
 	const start, end = `{"Id":1,"Records":[],"Domain":"`, `"}`
@@ -177,13 +181,13 @@ func TestUpstreamAnswerSize(t *testing.T) {
 						}
 						return
 					}
-					if !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, "aaaa") {
+					if !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, partOfZone) {
 						t.Errorf("answer %.300s, want the reason, the hint, and nothing of the large answer", body)
 					}
 					if !strings.Contains(log, `"msg":"answer from bunny.net is too large"`) || !strings.Contains(log, fmt.Sprintf(`"status":%d,"limit_bytes":33554432`, tc.status)) {
 						t.Errorf("no log line with the status and the limit: %.2000s", log)
 					}
-					if strings.Contains(log, "aaaa") {
+					if strings.Contains(log, partOfZone) {
 						t.Error("a part of the large answer is in the log")
 					}
 				})

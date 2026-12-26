@@ -2,7 +2,9 @@ package mockbunny
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,11 +91,10 @@ func TestCloseMethod(t *testing.T) {
 	// Close the server
 	s.Close()
 
-	// Verify server is no longer accessible (or returns error)
-	// After close, the connection should fail
-	_, err = http.Head(url + "/dnszone")
-	if err == nil {
-		t.Error("expected error after close, but request succeeded")
+	// The server no longer listens. A request would not prove it: another
+	// server can get the port that this one gave back, and answer.
+	if err := s.Listener.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the listener was still open after Close (closing it again: %v)", err)
 	}
 }
 

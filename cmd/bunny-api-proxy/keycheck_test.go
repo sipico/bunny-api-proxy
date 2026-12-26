@@ -171,10 +171,13 @@ func silentBunny(t *testing.T) (url string, seen, gone chan struct{}) {
 
 func TestCheckBunnyKey_NoAnswer(t *testing.T) {
 	silent, _, _ := silentBunny(t)
-	refused := httptest.NewServer(http.NotFoundHandler())
-	refused.Close()
-	for name, url := range map[string]string{"timeout": silent, "connection refused": refused.URL} {
-		line := runKeyCheck(t, url, checkAccountKey, &http.Client{Timeout: 50 * time.Millisecond})
+	// Not the address of a closed server: another process could take its port.
+	refused := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }}
+	for name, client := range map[string]*http.Client{
+		"timeout":            {Timeout: 50 * time.Millisecond},
+		"connection refused": {Transport: refused},
+	} {
+		line := runKeyCheck(t, silent, checkAccountKey, client)
 		if msg, _ := line["msg"].(string); line["level"] != "WARN" || !strings.Contains(msg, "could not check") {
 			t.Errorf("%s: log line %v, want WARN could not check", name, line)
 		}
@@ -341,48 +344,28 @@ func TestCheckBunnyKey_ShutdownWhileReadingZones(t *testing.T) {
 	}
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
 // TestRun_SilentBunny runs the real server while bunny.net does not answer:
 // it starts, is healthy and ready during the check, and SIGTERM stops both
 // the server and the check (which would otherwise run for 30 seconds).
 func TestRun_SilentBunny(t *testing.T) {
 	url, seen, gone := silentBunny(t)
-	addr := freeAddr(t)
 	t.Setenv("BUNNY_API_URL", url)
 	t.Setenv("BUNNY_API_KEY", checkAccountKey)
 	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "proxy.db"))
 	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LISTEN_ADDR", addr)
-	t.Setenv("METRICS_LISTEN_ADDR", freeAddr(t))
+	t.Setenv("LISTEN_ADDR", "main.example:1")
+	t.Setenv("METRICS_LISTEN_ADDR", "metrics.example:2")
 
-	done := make(chan error, 1)
-	go func() { done <- run() }()
-
-	deadline := time.Now().Add(10 * time.Second)
+	opened, done := startRun(t)
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	for _, path := range []string{"/health", "/ready"} {
-		for {
-			resp, err := client.Get(fmt.Sprintf("http://%s%s", addr, path))
-			if err == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					t.Errorf("GET %s = %d during the check", path, resp.StatusCode)
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("server did not start: %v", err)
-			}
-			time.Sleep(10 * time.Millisecond)
+		resp, err := client.Get(fmt.Sprintf("http://%s%s", opened["main.example:1"].Addr(), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d during the check", path, resp.StatusCode)
 		}
 	}
 	select {

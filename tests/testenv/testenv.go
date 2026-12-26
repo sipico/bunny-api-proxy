@@ -37,7 +37,7 @@ var (
 //
 // Example usage in an E2E test:
 //
-//	func TestE2E_MyAdminTokenTest(t *testing.T) {
+//	func TestE2E_MyAdminTokenTest(t testing.TB) {
 //		env := testenv.Setup(t)
 //		// ... test code that deletes admin tokens ...
 //		testenv.InvalidateAdminTokenCache()
@@ -98,7 +98,7 @@ type TestEnv struct {
 //
 // For E2E tests, set PROXY_URL environment variable to enable proxy-based operations.
 // For fresh database mode (bootstrap flow testing), use SetupFresh instead.
-func Setup(t *testing.T) *TestEnv {
+func Setup(t testing.TB) *TestEnv {
 	env := SetupFresh(t, false)
 	return env
 }
@@ -110,7 +110,7 @@ func Setup(t *testing.T) *TestEnv {
 //
 // For bootstrap flow tests that start with a fresh database, use SetupFresh(t, true).
 // For normal tests that assume pre-bootstrapped state, use Setup(t) or SetupFresh(t, false).
-func SetupFresh(t *testing.T, fresh bool) *TestEnv {
+func SetupFresh(t testing.TB, fresh bool) *TestEnv {
 	mode := getTestMode()
 
 	env := &TestEnv{
@@ -156,7 +156,7 @@ func SetupFresh(t *testing.T, fresh bool) *TestEnv {
 //
 // In E2E mode (ProxyURL set): Creates zones via proxy using admin token.
 // In unit test mode: Creates zones directly via Client.
-func (e *TestEnv) CreateTestZones(t *testing.T, count int) []*bunny.Zone {
+func (e *TestEnv) CreateTestZones(t testing.TB, count int) []*bunny.Zone {
 	// E2E mode: Ensure we have admin token and create via proxy
 	if e.ProxyURL != "" {
 		e.ensureAdminToken(t)
@@ -187,7 +187,7 @@ func (e *TestEnv) CreateTestZones(t *testing.T, count int) []*bunny.Zone {
 //
 // In E2E mode: Deletes via proxy and verifies via proxy + direct API (real mode).
 // In unit test mode: Deletes and verifies via direct client.
-func (e *TestEnv) Cleanup(t *testing.T) {
+func (e *TestEnv) Cleanup(t testing.TB) {
 	t.Helper()
 
 	// Delete all tracked zones with retry logic
@@ -225,7 +225,7 @@ func (e *TestEnv) Cleanup(t *testing.T) {
 
 // deleteZoneWithRetry attempts to delete a zone with exponential backoff retry.
 // Retries up to 3 times for transient failures.
-func (e *TestEnv) deleteZoneWithRetry(t *testing.T, zoneID int64, viaProxy bool) error {
+func (e *TestEnv) deleteZoneWithRetry(t testing.TB, zoneID int64, viaProxy bool) error {
 	t.Helper()
 
 	const maxRetries = 3
@@ -263,7 +263,7 @@ func (e *TestEnv) deleteZoneWithRetry(t *testing.T, zoneID int64, viaProxy bool)
 // reportCleanupFailure reports a cleanup failure appropriately based on test mode.
 // In real mode, failures are reported as errors (t.Errorf) to make them visible.
 // In mock mode, failures are logged as warnings (t.Logf) since they're non-critical.
-func (e *TestEnv) reportCleanupFailure(t *testing.T, zoneID int64, zoneDomain string, err error) {
+func (e *TestEnv) reportCleanupFailure(t testing.TB, zoneID int64, zoneDomain string, err error) {
 	t.Helper()
 
 	message := fmt.Sprintf("CLEANUP FAILED: zone %d (%s) not deleted: %v",
@@ -281,7 +281,7 @@ func (e *TestEnv) reportCleanupFailure(t *testing.T, zoneID int64, zoneDomain st
 // verifyCleanupComplete verifies that all our tracked zones were successfully deleted.
 // For E2E mode with proxy, performs dual verification (proxy + direct API in real mode).
 // For unit tests, only logs information about cleanup status.
-func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
+func (e *TestEnv) verifyCleanupComplete(t testing.TB) {
 	t.Helper()
 
 	// Track which zone IDs we created
@@ -361,7 +361,7 @@ func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 // - Waits briefly after initial cleanup
 // - Retries up to 3 times if stale zones remain after deletion
 // - Waits 3 seconds between retries
-func (e *TestEnv) CleanupStaleZones(t *testing.T) {
+func (e *TestEnv) CleanupStaleZones(t testing.TB) {
 	const maxRetries = 3
 	const retryDelay = 3 * time.Second
 
@@ -422,7 +422,7 @@ func (e *TestEnv) CleanupStaleZones(t *testing.T) {
 // 1. Via proxy (using admin token)
 // 2. Direct API call to bunny.net (for absolute confirmation)
 // Fails the test if any zones are found - manual cleanup required.
-func (e *TestEnv) VerifyEmptyState(t *testing.T) {
+func (e *TestEnv) VerifyEmptyState(t testing.TB) {
 	t.Helper()
 
 	// Verification 1: Via proxy (or direct client in unit test mode)
@@ -485,7 +485,7 @@ func (e *TestEnv) setupMock() {
 
 // setupReal initializes the test environment with the real bunny.net API.
 // Requires BUNNY_API_KEY environment variable. Test will be skipped if not set.
-func (e *TestEnv) setupReal(t *testing.T) {
+func (e *TestEnv) setupReal(t testing.TB) {
 	apiKey := os.Getenv("BUNNY_API_KEY")
 	if apiKey == "" {
 		t.Skip("BUNNY_API_KEY not set, skipping real API test")
@@ -539,8 +539,7 @@ func getCommitHash() string {
 // ensureAdminToken ensures an admin token exists for E2E tests.
 // Bootstrap: Creates first admin token using BUNNY_MASTER_API_KEY.
 // Subsequent calls return cached token (shared across all E2E tests using same proxy).
-// For fresh database tests that need explicit bootstrap control, use BootstrapAdminToken instead.
-func (e *TestEnv) ensureAdminToken(t *testing.T) {
+func (e *TestEnv) ensureAdminToken(t testing.TB) {
 	t.Helper()
 
 	// Check instance cache first
@@ -565,18 +564,8 @@ func (e *TestEnv) ensureAdminToken(t *testing.T) {
 	e.bootstrapAdminTokenFromMasterKey(t)
 }
 
-// BootstrapAdminToken explicitly bootstraps an admin token using the master key.
-// Unlike ensureAdminToken, this bypasses caching and forces a new token creation.
-// This is used by bootstrap flow tests that need to verify the bootstrap sequence.
-// Returns the created token string.
-func (e *TestEnv) BootstrapAdminToken(t *testing.T) string {
-	t.Helper()
-	e.bootstrapAdminTokenFromMasterKey(t)
-	return e.AdminToken
-}
-
 // bootstrapAdminTokenFromMasterKey is the internal helper that creates an admin token from the master key.
-func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t *testing.T) {
+func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t testing.TB) {
 	t.Helper()
 
 	masterAPIKey := os.Getenv("BUNNY_MASTER_API_KEY")
@@ -642,7 +631,7 @@ func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t *testing.T) {
 }
 
 // listZonesViaProxy lists all zones via HTTP request to proxy.
-func (e *TestEnv) listZonesViaProxy(t *testing.T) []bunny.Zone {
+func (e *TestEnv) listZonesViaProxy(t testing.TB) []bunny.Zone {
 	t.Helper()
 
 	req, err := http.NewRequest("GET", e.ProxyURL+"/dnszone", nil)
@@ -687,7 +676,7 @@ func withoutCheckZones(zones []bunny.Zone) []bunny.Zone {
 }
 
 // createZoneViaProxy creates a zone via HTTP request to proxy.
-func (e *TestEnv) createZoneViaProxy(t *testing.T, domain string) *bunny.Zone {
+func (e *TestEnv) createZoneViaProxy(t testing.TB, domain string) *bunny.Zone {
 	t.Helper()
 
 	reqBody := map[string]interface{}{
@@ -732,7 +721,7 @@ func (e *TestEnv) createZoneViaProxy(t *testing.T, domain string) *bunny.Zone {
 }
 
 // deleteZoneViaProxy deletes a zone via HTTP request to proxy.
-func (e *TestEnv) deleteZoneViaProxy(t *testing.T, id int64) error {
+func (e *TestEnv) deleteZoneViaProxy(t testing.TB, id int64) error {
 	t.Helper()
 
 	req, err := http.NewRequest("DELETE", fmt.Sprintf("%s/dnszone/%d", e.ProxyURL, id), nil)
@@ -764,7 +753,7 @@ func (e *TestEnv) deleteZoneViaProxy(t *testing.T, id int64) error {
 
 // MakeRequestWithMasterKey makes an HTTP request to the proxy using the master key.
 // This is used by bootstrap flow tests to verify master key authentication behavior.
-func (e *TestEnv) MakeRequestWithMasterKey(t *testing.T, method, path string, body interface{}) *http.Response {
+func (e *TestEnv) MakeRequestWithMasterKey(t testing.TB, method, path string, body interface{}) *http.Response {
 	t.Helper()
 
 	masterAPIKey := os.Getenv("BUNNY_MASTER_API_KEY")

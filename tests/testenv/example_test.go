@@ -117,23 +117,6 @@ func TestExample_MultipleZones(t *testing.T) {
 	}
 }
 
-// TestExample_ModeDetection demonstrates mode detection from environment.
-func TestExample_ModeDetection(t *testing.T) {
-	// In a real test, you would set BUNNY_TEST_MODE env var:
-	// BUNNY_TEST_MODE=mock go test ./tests/testenv
-	// BUNNY_TEST_MODE=real BUNNY_API_KEY=xxx go test ./tests/testenv
-
-	env := testenv.Setup(t)
-
-	// Check which mode we're running in
-	switch env.Mode {
-	case testenv.ModeMock:
-		t.Log("Running in mock mode")
-	case testenv.ModeReal:
-		t.Log("Running in real mode with real API")
-	}
-}
-
 // TestExample_ManualCleanup demonstrates manual cleanup (though usually not needed).
 func TestExample_ManualCleanup(t *testing.T) {
 	env := testenv.Setup(t)

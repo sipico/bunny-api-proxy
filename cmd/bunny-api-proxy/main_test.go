@@ -1,22 +1,23 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/config"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
+	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
 )
 
 func TestHealthHandler(t *testing.T) {
@@ -91,61 +92,38 @@ func TestReadyHandlerWithClosedStorage(t *testing.T) {
 	}
 }
 
-func TestInitializeComponentsWithValidConfig(t *testing.T) {
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
+// TestInitializeComponentsLogLevel: LOG_LEVEL sets the level of the proxy's
+// logger, which is also the default logger, and logLevel changes it later.
+func TestInitializeComponentsLogLevel(t *testing.T) {
+	defaultLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
+	for name, level := range map[string]slog.Level{"debug": slog.LevelDebug, "info": slog.LevelInfo, "": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError} {
+		t.Run("LOG_LEVEL="+name, func(t *testing.T) {
+			t.Setenv("DATABASE_PATH", ":memory:")
+			t.Setenv("LOG_LEVEL", name)
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("failed to load config: %v", err)
+			}
+			components, err := initializeComponents(cfg)
+			if err != nil {
+				t.Fatalf("failed to initialize components: %v", err)
+			}
+			defer components.store.Close()
 
-	// Initialize components
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// Verify all components are initialized
-	if components.logger == nil {
-		t.Error("logger is nil")
-	}
-	if components.logLevel == nil {
-		t.Error("logLevel is nil")
-	}
-	if components.store == nil {
-		t.Error("store is nil")
-	}
-	if components.bunnyClient == nil {
-		t.Error("bunnyClient is nil")
-	}
-	if components.proxyRouter == nil {
-		t.Error("proxyRouter is nil")
-	}
-	if components.adminRouter == nil {
-		t.Error("adminRouter is nil")
-	}
-	if components.mainRouter == nil {
-		t.Error("mainRouter is nil")
-	}
-}
-
-func TestInitializeComponentsWithDebugLogLevel(t *testing.T) {
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "debug")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	if components.logger == nil {
-		t.Error("logger should be initialized with debug level")
+			if slog.Default() != components.logger {
+				t.Error("the proxy's logger is not the default logger")
+			}
+			check := func(level slog.Level) {
+				t.Helper()
+				if !components.logger.Enabled(t.Context(), level) || components.logger.Enabled(t.Context(), level-1) {
+					t.Errorf("the logger does not start at level %v", level)
+				}
+			}
+			check(level)
+			components.logLevel.Set(slog.LevelWarn + 1)
+			check(slog.LevelWarn + 1)
+		})
 	}
 }
 
@@ -240,7 +218,7 @@ func TestRunWithInvalidLogLevel(t *testing.T) {
 	t.Setenv("DATABASE_PATH", ":memory:")
 	t.Setenv("LOG_LEVEL", "invalid_level")
 	t.Setenv("BUNNY_API_KEY", "test-key")
-	err := run()
+	err := run(net.Listen)
 	if err == nil {
 		t.Error("expected run() to fail with invalid log level")
 	}
@@ -250,6 +228,8 @@ func TestRunWithInvalidLogLevel(t *testing.T) {
 	}
 }
 
+// TestReadyHandlerContextTimeout: when the request is cancelled or its
+// deadline has passed, the database was not checked, so the proxy is not ready.
 func TestReadyHandlerContextTimeout(t *testing.T) {
 	store, err := storage.New(":memory:")
 	if err != nil {
@@ -257,76 +237,16 @@ func TestReadyHandlerContextTimeout(t *testing.T) {
 	}
 	defer store.Close()
 
-	handler := readyHandler(store)
-
-	// Create request with cancelled context to simulate timeout
-	ctx, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	req := httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx)
-
-	w := httptest.NewRecorder()
-	handler(w, req)
-
-	// Handler should still respond
-	if w.Code == 0 {
-		t.Error("expected status code to be set")
-	}
-}
-
-// BenchmarkHealthHandler measures health endpoint performance
-func BenchmarkHealthHandler(b *testing.B) {
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		w := httptest.NewRecorder()
-		healthHandler(w, req)
-	}
-}
-
-// BenchmarkReadyHandler measures ready endpoint performance
-func BenchmarkReadyHandler(b *testing.B) {
-	store, err := storage.New(":memory:")
-	if err != nil {
-		b.Fatalf("failed to create storage: %v", err)
-	}
-	defer store.Close()
-
-	handler := readyHandler(store)
-	req := httptest.NewRequest(http.MethodGet, "/ready", nil)
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		w := httptest.NewRecorder()
-		handler(w, req)
-	}
-}
-
-// TestReadyHandlerWithTimeoutContext tests that ready handler respects context timeout
-func TestReadyHandlerWithTimeoutContext(t *testing.T) {
-	store, err := storage.New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-	defer store.Close()
-
-	handler := readyHandler(store)
-
-	// Create context that expires immediately
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-
-	// Let context expire
-	time.Sleep(10 * time.Millisecond)
-
-	req := httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx)
-	w := httptest.NewRecorder()
-
-	handler(w, req)
-
-	// Should handle gracefully
-	if w.Code == 0 {
-		t.Error("expected status code to be set")
+	for name, ctx := range map[string]context.Context{"cancelled": cancelled, "expired": expired} {
+		w := httptest.NewRecorder()
+		readyHandler(store)(w, httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"status":"not_ready"`) {
+			t.Errorf("%s: answer %d %s, want 503 not_ready", name, w.Code, w.Body.String())
+		}
 	}
 }
 
@@ -444,48 +364,6 @@ func TestReadyHandlerStatusOKResponse(t *testing.T) {
 	}
 }
 
-// TestInitializeComponentsWithWarnLogLevel tests debug log level
-func TestInitializeComponentsWithWarnLogLevel(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "warn")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	if components.logger == nil {
-		t.Error("logger should be initialized with warn level")
-	}
-}
-
-// TestInitializeComponentsWithErrorLogLevel tests error log level
-func TestInitializeComponentsWithErrorLogLevel(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "error")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	if components.logger == nil {
-		t.Error("logger should be initialized with error level")
-	}
-}
-
 // TestInitializeComponentsRouterSetup validates that the main router is properly configured
 func TestInitializeComponentsRouterSetup(t *testing.T) {
 
@@ -538,24 +416,6 @@ func TestInitializeComponentsReadyEndpoint(t *testing.T) {
 	}
 }
 
-// TestInitializeComponentsValidatorCreated validates validator is created
-func TestInitializeComponentsValidatorCreated(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-}
-
 // TestInitializeComponentsStorageCreated validates storage is created and working
 func TestInitializeComponentsStorageCreated(t *testing.T) {
 
@@ -582,162 +442,17 @@ func TestInitializeComponentsStorageCreated(t *testing.T) {
 	}
 }
 
-// TestInitializeComponentsBunnyClientCreated validates bunny client is created
-func TestInitializeComponentsBunnyClientCreated(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	if components.bunnyClient == nil {
-		t.Error("bunny client should be created")
-	}
-}
-
-// TestMainServerStartAndHealthCheck tests that the server can start and respond to health checks
-func TestMainServerStartAndHealthCheck(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LISTEN_ADDR", "9876")
-	serverDone := make(chan error, 1)
-	go func() {
-		serverDone <- run()
-	}()
-
-	// Give the server a moment to start
-	time.Sleep(500 * time.Millisecond)
-
-	// Try to make a request to the health endpoint
-	resp, err := http.Get("http://localhost:9876/health")
-	if err != nil {
-		t.Logf("Could not connect to server (expected in test environment): %v", err)
-		// In the test environment, we may not be able to connect due to network restrictions
-		// But the fact that we got here means the server initialization worked
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected health status 200, got %d", resp.StatusCode)
-	}
-}
-
-// TestInitializeComponentsAllComponentsNotNil verifies no component is nil
-func TestInitializeComponentsAllComponentsNotNil(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-
-	// Verify every component is not nil
-	if components == nil {
-		t.Fatal("components struct is nil")
-		return
-	}
-	defer components.store.Close()
-	if components.logger == nil {
-		t.Error("logger is nil")
-	}
-	if components.logLevel == nil {
-		t.Error("logLevel is nil")
-	}
-	if components.store == nil {
-		t.Error("store is nil")
-	}
-	if components.bunnyClient == nil {
-		t.Error("bunnyClient is nil")
-	}
-	if components.proxyRouter == nil {
-		t.Error("proxyRouter is nil")
-	}
-	if components.adminRouter == nil {
-		t.Error("adminRouter is nil")
-	}
-	if components.mainRouter == nil {
-		t.Error("mainRouter is nil")
-	}
-}
-
-// TestInitializeComponentsLogLevelVariantWorks validates the log level can be changed
-func TestInitializeComponentsLogLevelVariantWorks(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// logLevel should be a LevelVar that can be used to change the log level dynamically
-	if components.logLevel == nil {
-		t.Error("logLevel should not be nil for dynamic logging")
-	}
-}
-
 // TestRunConfigLoadErrorHandling tests that run() handles config load errors
 func TestRunWithInvalidDatabasePath(t *testing.T) {
 	t.Setenv("DATABASE_PATH", "/nonexistent/path/that/does/not/exist/db.sqlite")
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("BUNNY_API_KEY", "test-key")
-	err := run()
+	err := run(net.Listen)
 	if err == nil {
 		t.Fatal("run() should return error with invalid database path")
 	}
 	if !strings.Contains(err.Error(), "storage initialization failed") {
 		t.Errorf("error should mention storage initialization failure, got: %v", err)
-	}
-}
-
-// TestInitializeComponentsWithAllLogLevels tests initialization with multiple log levels
-func TestInitializeComponentsWithInfoLogLevel(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-
-	// Verify components were created
-	if components == nil {
-		t.Fatal("components should not be nil")
-		return
-	}
-	defer components.store.Close()
-	if components.logLevel == nil {
-		t.Error("logLevel should not be nil")
 	}
 }
 
@@ -990,67 +705,6 @@ func TestCreateServerHandlerIsSet(t *testing.T) {
 	}
 }
 
-// TestRunComponentInitializationPath tests the full run() component initialization path
-func TestRunComponentInitializationPath(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("config load failed: %v", err)
-	}
-
-	// Verify config was loaded successfully
-	if cfg == nil {
-		t.Fatal("config should not be nil")
-	}
-
-	// Initialize components as run() does
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("component initialization failed: %v", err)
-	}
-
-	// Verify all components were initialized
-	if components == nil {
-		t.Fatal("components should not be nil")
-		return
-	}
-	defer components.store.Close()
-	if components.mainRouter == nil {
-		t.Error("main router should be initialized")
-	}
-
-	// Create server as run() does
-	server := createServer(cfg, components.mainRouter)
-	if server == nil {
-		t.Error("server should be created")
-	}
-}
-
-// TestInitializeComponentsLoggerDefaultLevel tests that logger is set as default
-func TestInitializeComponentsLoggerDefaultLevel(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// The default slog should be set to our logger
-	// This is verified by checking that logging doesn't error
-	if slog.Default() == nil {
-		t.Error("default logger should be set")
-	}
-}
-
 // TestCreateServerTimeouts verifies timeout values are correctly set
 func TestCreateServerTimeouts(t *testing.T) {
 
@@ -1080,81 +734,6 @@ func TestCreateServerTimeouts(t *testing.T) {
 		if tc.actual != tc.expected {
 			t.Errorf("%s: expected %v, got %v", tc.name, tc.expected, tc.actual)
 		}
-	}
-}
-
-// TestStartServerAndWaitForShutdownWithServerError tests server shutdown when ListenAndServe returns error
-func TestStartServerAndWaitForShutdownWithServerError(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	mockServer := &http.Server{
-		Addr: ":9999",
-	}
-
-	// Override ListenAndServe to return an error
-	originalListenAndServe := mockServer.ListenAndServe
-
-	// Create a channel to simulate server error
-	serverErr := http.ErrServerClosed
-
-	// Create custom server for testing
-	server := &http.Server{
-		Addr:    ":0", // Use random port
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-
-	// Note: We can't easily test server startup errors without modifying the server
-	// So this test verifies the structure is set up correctly
-	if server.Addr == "" {
-		t.Error("server address should be set")
-	}
-
-	_ = originalListenAndServe
-	_ = serverErr
-}
-
-// TestStorageCloseError tests that storage close errors are logged
-func TestStorageCloseError(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-
-	// Close storage successfully
-	err = components.store.Close()
-	if err != nil {
-		t.Errorf("expected no error on first close, got: %v", err)
-	}
-}
-
-// TestInitializeComponentsLoggingLevel tests that log level parsing works correctly
-func TestInitializeComponentsLoggingLevelDebug(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "debug")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// Verify logLevel can be converted
-	if components.logLevel == nil {
-		t.Error("logLevel should not be nil")
 	}
 }
 
@@ -1346,56 +925,6 @@ func TestRunWithHealthEndpoint(t *testing.T) {
 	}
 }
 
-// TestInitializeComponentsCreateAllRouters tests that all routers are created
-func TestInitializeComponentsCreateAllRouters(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// Verify all routers are created and not nil
-	if components.proxyRouter == nil {
-		t.Error("proxy router should not be nil")
-	}
-	if components.adminRouter == nil {
-		t.Error("admin router should not be nil")
-	}
-	if components.mainRouter == nil {
-		t.Error("main router should not be nil")
-	}
-
-	// All routers should be valid http.Handler implementations
-	testHandler := func(handler http.Handler) error {
-		if handler == nil {
-			return fmt.Errorf("handler is nil")
-		}
-		// Verify by making a request
-		req := httptest.NewRequest("GET", "/test", nil)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		return nil
-	}
-
-	if err := testHandler(components.proxyRouter); err != nil {
-		t.Errorf("proxy router error: %v", err)
-	}
-	if err := testHandler(components.adminRouter); err != nil {
-		t.Errorf("admin router error: %v", err)
-	}
-	if err := testHandler(components.mainRouter); err != nil {
-		t.Errorf("main router error: %v", err)
-	}
-}
-
 // TestRunInitializeComponentsWithInvalidLogLevel tests that initializeComponents fails with invalid log level
 func TestRunInitializeComponentsWithInvalidLogLevel(t *testing.T) {
 	t.Setenv("DATABASE_PATH", ":memory:")
@@ -1411,29 +940,6 @@ func TestRunInitializeComponentsWithInvalidLogLevel(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid log level") {
 		t.Errorf("expected 'invalid log level' error, got: %v", err)
-	}
-}
-
-// TestInitializeComponentsWithErrorPath tests error handling in initialization
-func TestInitializeComponentsValidation(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("config load should succeed: %v", err)
-	}
-
-	// Initialize components successfully
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("initialization should succeed: %v", err)
-	}
-	defer components.store.Close()
-
-	// Verify logging is working
-	if components.logger == nil {
-		t.Error("logger should not be nil after successful initialization")
 	}
 }
 
@@ -1468,61 +974,11 @@ func TestCreateServerAddrFormatting(t *testing.T) {
 	}
 }
 
-// TestServerStartAndHealthCheck starts an actual HTTP server and verifies health endpoints
-func TestStartActualServer(t *testing.T) {
-	// Note: t.Parallel() removed - this test starts an actual HTTP server
-	// and creates real database connections, should not run concurrently
-	// with 570+ other parallel tests to avoid resource exhaustion.
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LISTEN_ADDR", ":0")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// Create server
-	server := createServer(cfg, components.mainRouter)
-
-	// Start server in a goroutine
-	serverErrors := make(chan error, 1)
-	go func() {
-		serverErrors <- server.ListenAndServe()
-	}()
-
-	// Give server time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Immediately shut down to test the shutdown path
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("server shutdown failed: %v", err)
-	}
-
-	// Verify server stopped
-	select {
-	case err := <-serverErrors:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("unexpected server error: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("server did not stop after shutdown")
-	}
-}
-
 func TestRunInitializeComponentsInvalidLogLevel(t *testing.T) {
 
 	t.Setenv("LOG_LEVEL", "INVALID_LEVEL")
 	t.Setenv("BUNNY_API_KEY", "test-key")
-	err := run()
+	err := run(net.Listen)
 
 	// Expect an error containing "invalid log level"
 	if err == nil {
@@ -1531,93 +987,6 @@ func TestRunInitializeComponentsInvalidLogLevel(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "invalid log level") {
 		t.Errorf("expected error containing 'invalid log level', got: %v", err)
-	}
-}
-
-// TestStartServerAndWaitForShutdownServerStartupError tests server startup error handling
-func TestStartServerAndWaitForShutdownServerStartupError(t *testing.T) {
-	// Create a test logger
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-
-	// Create an http.Server with invalid address that will fail on ListenAndServe
-	server := &http.Server{
-		Addr:    "invalid:address:99999",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-
-	// Call startServerAndWaitForShutdown - it should return an error
-	err := startServerAndWaitForShutdown(logger, server)
-
-	// Verify error is returned
-	if err == nil {
-		t.Fatal("expected error from startServerAndWaitForShutdown, got nil")
-	}
-
-	// Verify error is not http.ErrServerClosed
-	if errors.Is(err, http.ErrServerClosed) {
-		t.Errorf("error should not be http.ErrServerClosed, got %v", err)
-	}
-
-	// Verify error message contains "server error"
-	if !strings.Contains(err.Error(), "server error") {
-		t.Errorf("error message should contain 'server error', got: %s", err.Error())
-	}
-}
-
-// TestStartServerAndWaitForShutdownGracefulSignalShutdown tests graceful shutdown when receiving SIGTERM signal
-func TestStartServerAndWaitForShutdownGracefulSignalShutdown(t *testing.T) {
-	// Create a test logger with a buffer to capture logs
-	var logBuffer bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	// Create an http.Server with a handler and random port
-	server := &http.Server{
-		Addr: ":0", // Use random available port
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("OK"))
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	// Start server in a goroutine and capture result
-	done := make(chan error, 1)
-	go func() {
-		done <- startServerAndWaitForShutdown(logger, server)
-	}()
-
-	// Wait briefly for server to start and listen
-	time.Sleep(100 * time.Millisecond)
-
-	// Send SIGTERM signal to the current process
-	err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
-	if err != nil {
-		t.Fatalf("failed to send SIGTERM signal: %v", err)
-	}
-
-	// Wait for server to gracefully shutdown (with timeout)
-	shutdownDone := make(chan error, 1)
-	go func() {
-		shutdownDone <- <-done
-	}()
-
-	select {
-	case err := <-shutdownDone:
-		// Verify graceful shutdown returned nil
-		if err != nil {
-			t.Fatalf("expected graceful shutdown to return nil, got error: %v", err)
-		}
-
-		// Verify log contains expected messages
-		logOutput := logBuffer.String()
-		if !strings.Contains(logOutput, "Received signal, shutting down") {
-			t.Errorf("expected log to contain 'Received signal, shutting down', got: %s", logOutput)
-		}
-		if !strings.Contains(logOutput, "Server shut down gracefully") {
-			t.Errorf("expected log to contain 'Server shut down gracefully', got: %s", logOutput)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timeout waiting for graceful shutdown")
 	}
 }
 
@@ -1689,17 +1058,23 @@ func TestDoHealthCheck500Status(t *testing.T) {
 // TestRunHealthCheckUsesCorrectURL tests that runHealthCheck calls /health on
 // the port in LISTEN_ADDR.
 func TestRunHealthCheckUsesCorrectURL(t *testing.T) {
-	var path string
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { path = r.URL.Path }))
+	var path atomic.Value
+	var broken atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		path.Store(r.URL.Path)
+		if broken.Load() {
+			panic(http.ErrAbortHandler) // closes the connection without an answer
+		}
+	}))
+	defer server.Close()
 	t.Setenv("LISTEN_ADDR", server.Listener.Addr().String())
-	if result := runHealthCheck(); result != 0 || path != "/health" {
-		t.Errorf("runHealthCheck = %d after a request for %q, want 0 after /health", result, path)
+	if result := runHealthCheck(); result != 0 || path.Load() != "/health" {
+		t.Errorf("runHealthCheck = %d after a request for %v, want 0 after /health", result, path.Load())
 	}
 
-	server.Close() // now nothing listens on that port
-	result := runHealthCheck()
-	if result != 1 {
-		t.Errorf("expected runHealthCheck to return 1 when no server is running, got %d", result)
+	broken.Store(true)
+	if result := runHealthCheck(); result != 1 {
+		t.Errorf("expected runHealthCheck to return 1 when the server does not answer, got %d", result)
 	}
 }
 
@@ -1858,85 +1233,6 @@ func TestInitializeComponentsMetricsRouter(t *testing.T) {
 	}
 }
 
-// TestStartServersAndWaitForShutdownGraceful tests graceful shutdown of both servers
-func TestStartServersAndWaitForShutdownGraceful(t *testing.T) {
-	// Don't use t.Parallel() - this test handles signals
-	var logBuffer bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	// Create main server
-	mainServer := &http.Server{
-		Addr: ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("OK"))
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	// Create metrics server
-	metricsServer := &http.Server{
-		Addr: ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("metrics"))
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	metricsErrors := make(chan error, 1)
-
-	// Start both servers in a goroutine
-	done := make(chan error, 1)
-	go func() {
-		done <- startServersAndWaitForShutdown(logger, mainServer, metricsServer, metricsErrors)
-	}()
-
-	// Give servers time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Send SIGTERM to trigger graceful shutdown
-	err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
-	if err != nil {
-		t.Fatalf("failed to send SIGTERM: %v", err)
-	}
-
-	// Wait for shutdown with timeout
-	shutdownDone := make(chan error, 1)
-	go func() {
-		shutdownDone <- <-done
-	}()
-
-	select {
-	case err := <-shutdownDone:
-		// Should complete gracefully (or be nil)
-		if err != nil {
-			t.Logf("Graceful shutdown returned: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timeout waiting for graceful shutdown")
-	}
-}
-
-// TestRunWithMetricsServerConfigured tests run() with custom metrics address
-func TestRunWithMetricsServerConfigured(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LISTEN_ADDR", ":0")
-	t.Setenv("METRICS_LISTEN_ADDR", "localhost:0")
-	t.Setenv("BUNNY_API_KEY", "test-key")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	// Verify metrics address is set correctly
-	if cfg.MetricsListenAddr != "localhost:0" {
-		t.Errorf("expected metrics address localhost:0, got %s", cfg.MetricsListenAddr)
-	}
-}
-
 // TestCreateMetricsServerWithDifferentAddresses tests metrics server with various addresses
 func TestCreateMetricsServerWithDifferentAddresses(t *testing.T) {
 
@@ -1964,62 +1260,6 @@ func TestCreateMetricsServerWithDifferentAddresses(t *testing.T) {
 				t.Errorf("expected address %s, got %s", addr, server.Addr)
 			}
 		})
-	}
-}
-
-// TestInitializeComponentsWithMetricsRouterNotNil verifies metrics router field
-func TestInitializeComponentsWithMetricsRouterNotNil(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-	defer components.store.Close()
-
-	// Verify metricsRouter field exists and is not nil
-	if components.metricsRouter == nil {
-		t.Fatal("metricsRouter field should not be nil")
-	}
-}
-
-// TestServerComponentsHasMetricsRouter verifies serverComponents struct has metricsRouter
-func TestServerComponentsHasMetricsRouter(t *testing.T) {
-
-	t.Setenv("DATABASE_PATH", ":memory:")
-	t.Setenv("LOG_LEVEL", "info")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-
-	components, err := initializeComponents(cfg)
-	if err != nil {
-		t.Fatalf("failed to initialize components: %v", err)
-	}
-
-	// Test all components including metricsRouter
-	if components == nil {
-		t.Fatal("components should not be nil")
-	}
-	defer components.store.Close()
-	if components.logger == nil {
-		t.Error("logger is nil")
-	}
-	if components.store == nil {
-		t.Error("store is nil")
-	}
-	if components.mainRouter == nil {
-		t.Error("mainRouter is nil")
-	}
-	if components.metricsRouter == nil {
-		t.Error("metricsRouter is nil")
 	}
 }
 
@@ -2161,6 +1401,120 @@ func TestMainRouterSetsSecurityHeaders(t *testing.T) {
 				if got := w.Header().Get(name); got != value {
 					t.Errorf("%s %s = %q, want %q (status %d)", path, name, got, value, w.Code)
 				}
+			}
+		})
+	}
+}
+
+// startRun starts run() with the settings in the environment and returns its
+// result. Both servers listen on a free port, whatever address they ask for;
+// opened maps that address to the listener. The listeners accept connections
+// when startRun returns, so a request needs no retry.
+func startRun(t *testing.T) (opened map[string]net.Listener, result <-chan error) {
+	t.Helper()
+	type listener struct {
+		address string
+		net.Listener
+	}
+	listeners, done := make(chan listener, 2), make(chan error, 1)
+	go func() {
+		done <- run(func(network, address string) (net.Listener, error) {
+			l, err := net.Listen(network, "127.0.0.1:0")
+			if err == nil {
+				listeners <- listener{address, l}
+			}
+			return l, err
+		})
+	}()
+	opened = map[string]net.Listener{}
+	for range 2 {
+		select {
+		case l := <-listeners:
+			opened[l.address] = l.Listener
+		case err := <-done:
+			t.Fatalf("run ended before it listened: %v", err)
+		}
+	}
+	return opened, done
+}
+
+// TestRun runs the real server: the proxy and the metrics each have their own
+// address, and SIGTERM stops both and ends run without an error.
+func TestRun(t *testing.T) {
+	logs := captureStdout(t)
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	mock := mockbunny.New()
+	defer mock.Close()
+	t.Setenv("BUNNY_API_URL", mock.URL())
+	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "proxy.db"))
+	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("LISTEN_ADDR", "main.example:1")
+	t.Setenv("METRICS_LISTEN_ADDR", "metrics.example:2")
+
+	opened, result := startRun(t)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	for _, tc := range []struct {
+		address, path string
+		wantStatus    int
+	}{
+		{"main.example:1", "/health", http.StatusOK},
+		{"main.example:1", "/ready", http.StatusOK},
+		{"main.example:1", "/metrics", http.StatusUnauthorized},
+		{"metrics.example:2", "/metrics", http.StatusOK},
+		{"metrics.example:2", "/health", http.StatusNotFound},
+	} {
+		listener := opened[tc.address]
+		if listener == nil {
+			t.Fatalf("nothing listens on %s, only on %v", tc.address, opened)
+		}
+		resp, err := client.Get("http://" + listener.Addr().String() + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s%s: %v", tc.address, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.wantStatus {
+			t.Errorf("GET %s%s = %d, want %d", tc.address, tc.path, resp.StatusCode, tc.wantStatus)
+		}
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Errorf("run after SIGTERM: %v", err)
+	}
+	for address, listener := range opened {
+		if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s was still open after the shutdown (%v)", address, err)
+		}
+	}
+	for _, want := range []string{"Received signal, shutting down", "Server shut down gracefully"} {
+		if !strings.Contains(logs(), want) {
+			t.Errorf("%q is not in the log: %s", want, logs())
+		}
+	}
+}
+
+// TestRun_AddressInUse: run ends with an error that says which of the two
+// servers cannot listen.
+func TestRun_AddressInUse(t *testing.T) {
+	used, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer used.Close()
+	for _, tc := range []struct{ setting, other, want string }{
+		{"LISTEN_ADDR", "METRICS_LISTEN_ADDR", "server error: listen tcp"},
+		{"METRICS_LISTEN_ADDR", "LISTEN_ADDR", "metrics server error: listen tcp"},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			t.Setenv("BUNNY_API_KEY", "test-key")
+			t.Setenv("BUNNY_API_URL", "http://bunny.invalid")
+			t.Setenv("DATABASE_PATH", ":memory:")
+			t.Setenv(tc.setting, used.Addr().String())
+			t.Setenv(tc.other, "127.0.0.1:0")
+			if err := run(net.Listen); err == nil || !strings.HasPrefix(err.Error(), tc.want) || !errors.Is(err, syscall.EADDRINUSE) {
+				t.Errorf("run = %v, want %q and address already in use", err, tc.want)
 			}
 		})
 	}

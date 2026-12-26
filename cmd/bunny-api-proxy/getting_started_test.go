@@ -182,6 +182,11 @@ func postToken(t *testing.T, proxyURL, key, body string) string {
 // token: certbot logs it.
 func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	// Go cannot see that bash reads the hook. This makes the hook an input of
+	// the test, so that a change to it alone does not give a cached result.
+	if _, err := os.Stat(hookFile); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("bash", hookFile, mode)
 	cmd.Env = append(os.Environ(),
 		"BUNNY_PROXY_URL="+proxyURL, "BUNNY_PROXY_TOKEN="+token, "BUNNY_PROXY_PROPAGATION_SECONDS=0")

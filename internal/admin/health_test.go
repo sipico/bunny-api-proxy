@@ -90,6 +90,7 @@ func (m *failingPingStorage) Ping(ctx context.Context) error {
 // failingWriter is a ResponseWriter that fails on Write to test error handling
 type failingWriter struct {
 	header http.Header
+	status int
 }
 
 func (f *failingWriter) Header() http.Header {
@@ -103,7 +104,7 @@ func (f *failingWriter) Write([]byte) (int, error) {
 	return 0, fmt.Errorf("write failed")
 }
 
-func (f *failingWriter) WriteHeader(int) {}
+func (f *failingWriter) WriteHeader(status int) { f.status = status }
 
 func TestHandleHealth(t *testing.T) {
 	t.Parallel()
@@ -218,35 +219,24 @@ func TestNewRouter(t *testing.T) {
 	}
 }
 
-func TestHandleHealthEncodingError(t *testing.T) {
+// TestHealthWriteError: when the answer cannot be written, the status was
+// still sent, and nothing panics.
+func TestHealthWriteError(t *testing.T) {
 	t.Parallel()
-	h := NewHandler(&mockStorage{}, new(slog.LevelVar), slog.Default())
-
-	req := httptest.NewRequest("GET", "/health", nil)
-	w := &failingWriter{}
-
-	// This should not panic even when Write fails
-	h.HandleHealth(w, req)
-}
-
-func TestHandleReadyStorageNilEncodingError(t *testing.T) {
-	t.Parallel()
-	h := NewHandler(nil, new(slog.LevelVar), slog.Default())
-
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := &failingWriter{}
-
-	// This should not panic even when Write fails
-	h.HandleReady(w, req)
-}
-
-func TestHandleReadyStorageConnectedEncodingError(t *testing.T) {
-	t.Parallel()
-	h := NewHandler(&mockStorage{}, new(slog.LevelVar), slog.Default())
-
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := &failingWriter{}
-
-	// This should not panic even when Write fails
-	h.HandleReady(w, req)
+	with := NewHandler(&mockStorage{}, new(slog.LevelVar), slog.Default())
+	without := NewHandler(nil, new(slog.LevelVar), slog.Default())
+	for name, tc := range map[string]struct {
+		handle http.HandlerFunc
+		want   int
+	}{
+		"health":                 {with.HandleHealth, http.StatusOK},
+		"ready":                  {with.HandleReady, http.StatusOK},
+		"ready, without storage": {without.HandleReady, http.StatusServiceUnavailable},
+	} {
+		w := &failingWriter{}
+		tc.handle(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		if w.status != tc.want {
+			t.Errorf("%s: status %d, want %d", name, w.status, tc.want)
+		}
+	}
 }

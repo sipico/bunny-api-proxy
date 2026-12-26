@@ -6,11 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
@@ -47,25 +52,12 @@ func TestSetup_MockMode(t *testing.T) {
 
 // TestSetup_RealMode_WithoutApiKey verifies that real mode skips the test if API key is not set.
 func TestSetup_RealMode_WithoutApiKey(t *testing.T) {
-	// Save and clear BUNNY_API_KEY
-	oldKey := os.Getenv("BUNNY_API_KEY")
 	t.Setenv("BUNNY_API_KEY", "")
-
-	// Set to real mode
 	t.Setenv("BUNNY_TEST_MODE", "real")
 
-	// This is tricky to test since it calls t.Skip() internally
-	// We can only verify that it doesn't panic
-	env := Setup(t)
-
-	if env == nil {
-		// If we get here, the test was skipped (which is expected)
-		return
-	}
-
-	// Restore the API key
-	if oldKey != "" {
-		t.Setenv("BUNNY_API_KEY", oldKey)
+	r := record(t, func(tb testing.TB) { Setup(tb) })
+	if r.failed || !r.skipped || !strings.Contains(r.output.String(), "BUNNY_API_KEY not set") {
+		t.Errorf("failed %v, skipped %v, want only skipped: %s", r.failed, r.skipped, r.output.String())
 	}
 }
 
@@ -423,6 +415,81 @@ func TestGetCommitHash_FallbackBehavior(t *testing.T) {
 	}
 }
 
+// recorder is a testing.TB that keeps what a helper reports, so that a test can
+// check that the helper fails, and with which message.
+type recorder struct {
+	testing.TB
+	failed, skipped bool
+	output          strings.Builder
+}
+
+// record runs f and returns what it reported. A Fatalf or Skip ends only f.
+func record(t *testing.T, f func(tb testing.TB)) *recorder {
+	t.Helper()
+	r := &recorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f(r)
+	}()
+	<-done
+	return r
+}
+
+func (r *recorder) Helper()         {}
+func (r *recorder) Log(args ...any) { _, _ = fmt.Fprintln(&r.output, args...) }
+func (r *recorder) Logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(&r.output, format+"\n", args...)
+}
+func (r *recorder) Errorf(format string, args ...any) {
+	r.failed = true
+	r.Logf(format, args...)
+}
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+func (r *recorder) Skip(args ...any) {
+	r.skipped = true
+	r.Log(args...)
+	runtime.Goexit()
+}
+
+// want checks whether the helper failed the test, and that it wrote every text.
+func (r *recorder) want(t *testing.T, failed bool, texts ...string) {
+	t.Helper()
+	if r.failed != failed {
+		t.Errorf("failed the test: %v, want %v; output:\n%s", r.failed, failed, r.output.String())
+	}
+	for _, text := range texts {
+		if !strings.Contains(r.output.String(), text) {
+			t.Errorf("%q is not in the output:\n%s", text, r.output.String())
+		}
+	}
+}
+
+// newDirectEnv is an environment without proxy, as unit tests use it. Its
+// client calls the handler of the mock server without a network, so that it
+// can be used with the clock of testing/synctest. The transport can make
+// requests fail.
+func newDirectEnv(t *testing.T, mode TestMode) (*TestEnv, *mockbunny.Server, *ErrorRoundTripper) {
+	t.Helper()
+	mock := mockbunny.New()
+	mock.Close() // only the handler is used
+	transport := &ErrorRoundTripper{next: handlerTransport{mock.Handler()}}
+	client := bunny.NewClient("test-key", bunny.WithBaseURL("http://bunny.example"), bunny.WithHTTPClient(&http.Client{Transport: transport}))
+	return &TestEnv{Mode: mode, CommitHash: "abc", ctx: t.Context(), Client: client}, mock, transport
+}
+
+// handlerTransport answers requests with a handler.
+type handlerTransport struct{ http.Handler }
+
+func (h handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w.Result(), nil
+}
+
 // ErrorRoundTripper is an HTTP RoundTripper that returns errors for specific operations.
 // This allows us to test error paths without modifying the bunny.Client.
 type ErrorRoundTripper struct {
@@ -430,9 +497,13 @@ type ErrorRoundTripper struct {
 	failCreateZone bool
 	failDeleteZone bool
 	failListZones  bool
+	deletes        int // requests to delete a zone
 }
 
 func (rt *ErrorRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodDelete {
+		rt.deletes++
+	}
 	if rt.failListZones && req.Method == "GET" && strings.Contains(req.URL.Path, "/dnszone") {
 		return nil, errors.New("mock list zones error")
 	}
@@ -445,195 +516,110 @@ func (rt *ErrorRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return rt.next.RoundTrip(req)
 }
 
-// TestCreateTestZones_CreationError tests error handling when CreateZone fails.
-// This covers lines 87-89 in testenv.go (error path in CreateTestZones).
+// TestCreateTestZones_CreationError: the test ends when a zone cannot be created.
 func TestCreateTestZones_CreationError(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
+	env, _, transport := newDirectEnv(t, ModeMock)
+	transport.failCreateZone = true
 
-	env := Setup(t)
-
-	// Replace HTTP client with one that fails on CreateZone
-	errorRT := &ErrorRoundTripper{
-		next:           http.DefaultTransport,
-		failCreateZone: true,
-	}
-	env.Client = bunny.NewClient("test-key",
-		bunny.WithBaseURL(env.mockServer.URL()),
-		bunny.WithHTTPClient(&http.Client{Transport: errorRT}),
-	)
-
-	// Try to create a zone - should get an error
-	zone, err := env.Client.CreateZone(context.Background(), "test.xyz")
-	if err == nil {
-		t.Error("Expected CreateZone to return error")
-	}
-	if zone != nil {
-		t.Error("Expected zone to be nil when error occurs")
+	r := record(t, func(tb testing.TB) { env.CreateTestZones(tb, 2) })
+	r.want(t, true, "Failed to create zone 1-abc-bap.xyz")
+	if len(env.Zones) != 0 {
+		t.Errorf("zones %v, want none", env.Zones)
 	}
 }
 
-// TestCleanup_DeleteError tests error handling when DeleteZone fails in Cleanup.
-// This covers lines 100-103 in testenv.go (error handling in Cleanup).
+// TestCleanup_DeleteError: a zone that cannot be deleted is tried 3 times,
+// with waits of 1 and 2 seconds. In real mode it then fails the test, because
+// the zone stays in the account.
 func TestCleanup_DeleteError(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
+	for _, mode := range []TestMode{ModeMock, ModeReal} {
+		synctest.Test(t, func(t *testing.T) {
+			env, mock, transport := newDirectEnv(t, mode)
+			env.CreateTestZones(t, 2)
+			transport.failDeleteZone = true
 
-	env := Setup(t)
-
-	// Create some zones first using the working client
-	zones := env.CreateTestZones(t, 2)
-	if len(zones) != 2 {
-		t.Fatalf("Expected 2 zones, got %d", len(zones))
+			start := time.Now()
+			r := record(t, func(tb testing.TB) { env.Cleanup(tb) })
+			r.want(t, mode == ModeReal, "CLEANUP FAILED: zone 1 (1-abc-bap.xyz) not deleted: failed after 3 attempts",
+				"CLEANUP FAILED: zone 2 (2-abc-bap.xyz) not deleted: failed after 3 attempts")
+			if after := time.Since(start); after != 6*time.Second || transport.deletes != 6 || len(mock.GetState()) != 2 {
+				t.Errorf("%s: %d attempts in %v, zones left %v; want 6 in 6s and both zones", mode, transport.deletes, after, mock.GetState())
+			}
+		})
 	}
-
-	// Replace HTTP client with one that fails on DeleteZone
-	errorRT := &ErrorRoundTripper{
-		next:           http.DefaultTransport,
-		failDeleteZone: true,
-	}
-	env.Client = bunny.NewClient("test-key",
-		bunny.WithBaseURL(env.mockServer.URL()),
-		bunny.WithHTTPClient(&http.Client{Transport: errorRT}),
-	)
-
-	// Call Cleanup - it should log errors but not fail
-	// We just verify it doesn't panic when delete fails
-	env.Cleanup(t)
-
-	// If we got here, cleanup handled the error gracefully
 }
 
-// TestCleanupStaleZones_ListError tests error handling when ListZones fails.
-// This covers lines 118-121 in testenv.go (error handling in CleanupStaleZones).
+// TestCleanupStaleZones_ListError: without a list nothing is deleted, and the
+// test goes on.
 func TestCleanupStaleZones_ListError(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
+	env, mock, transport := newDirectEnv(t, ModeMock)
+	mock.AddZone("1-oldhash-bap.xyz")
+	transport.failListZones = true
 
-	env := Setup(t)
-
-	// Replace HTTP client with one that fails on ListZones
-	errorRT := &ErrorRoundTripper{
-		next:          http.DefaultTransport,
-		failListZones: true,
+	r := record(t, func(tb testing.TB) { env.CleanupStaleZones(tb) })
+	r.want(t, false, "Failed to list zones for cleanup")
+	if transport.deletes != 0 || len(mock.GetState()) != 1 {
+		t.Errorf("%d attempts to delete, zones left %v; want none and the zone", transport.deletes, mock.GetState())
 	}
-	env.Client = bunny.NewClient("test-key",
-		bunny.WithBaseURL(env.mockServer.URL()),
-		bunny.WithHTTPClient(&http.Client{Transport: errorRT}),
-	)
-
-	// Call CleanupStaleZones - it should log error and return without failing
-	env.CleanupStaleZones(t)
-
-	// If we got here, CleanupStaleZones handled the error gracefully
 }
 
-// TestCleanupStaleZones_DeleteError tests error handling when DeleteZone fails in cleanup loop.
-// This covers lines 126-128 in testenv.go (error handling in delete loop).
-func TestCleanupStaleZones_DeleteError(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
+// TestCleanupStaleZones_Attempts: a stale zone is tried at most 3 times. In
+// real mode there are 3 seconds between the attempts, in mock mode no wait. A
+// zone that cannot be deleted does not fail the test.
+func TestCleanupStaleZones_Attempts(t *testing.T) {
+	for _, tc := range []struct {
+		mode       TestMode
+		failDelete bool
+		deletes    int
+		after      time.Duration
+	}{
+		{ModeMock, false, 2, 0},
+		{ModeReal, false, 2, 3 * time.Second},
+		{ModeMock, true, 6, 0},
+		{ModeReal, true, 6, 6 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("%s, delete fails %v", tc.mode, tc.failDelete), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				env, mock, transport := newDirectEnv(t, tc.mode)
+				mock.AddZone("1-oldhash-bap.xyz")
+				mock.AddZone("2-oldhash-bap.xyz")
+				transport.failDeleteZone = tc.failDelete
 
-	env := Setup(t)
-
-	// Add some stale zones to the mock server using a working client
-	env.mockServer.AddZone("1-oldhash-bap.xyz")
-	env.mockServer.AddZone("2-oldhash-bap.xyz")
-
-	// Replace HTTP client with one that fails on DeleteZone
-	errorRT := &ErrorRoundTripper{
-		next:           http.DefaultTransport,
-		failDeleteZone: true,
+				start := time.Now()
+				r := record(t, func(tb testing.TB) { env.CleanupStaleZones(tb) })
+				left, want := 0, "Cleaned up stale zone: 1-oldhash-bap.xyz"
+				if tc.failDelete {
+					left, want = 2, "Failed to clean up stale zone after 3 attempts: 1-oldhash-bap.xyz"
+				}
+				r.want(t, false, want)
+				if after := time.Since(start); after != tc.after || transport.deletes != tc.deletes || len(mock.GetState()) != left {
+					t.Errorf("%d deletes in %v, zones left %v; want %d in %v and %d zones", transport.deletes, after, mock.GetState(), tc.deletes, tc.after, left)
+				}
+			})
+		})
 	}
-	env.Client = bunny.NewClient("test-key",
-		bunny.WithBaseURL(env.mockServer.URL()),
-		bunny.WithHTTPClient(&http.Client{Transport: errorRT}),
-	)
-
-	// Call CleanupStaleZones - it should log delete errors but not fail
-	env.CleanupStaleZones(t)
-
-	// If we got here, CleanupStaleZones handled the delete error gracefully
 }
 
-// TestCleanup_WithZones tests that Cleanup properly deletes zones.
-// This covers lines 98-104 in testenv.go (zone deletion in Cleanup).
+// TestCleanup_WithZones tests that Cleanup deletes the zones of the test, also
+// when one of them was never created, and no others.
 func TestCleanup_WithZones(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-
-	env := Setup(t)
-
-	// Create zones
-	zones := env.CreateTestZones(t, 2)
-	if len(zones) != 2 {
-		t.Fatalf("Expected 2 zones created, got %d", len(zones))
-	}
-
-	// Verify zones exist
-	resp, err := env.Client.ListZones(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Failed to list zones: %v", err)
-	}
-	if resp.TotalItems != 2 {
-		t.Errorf("Expected 2 zones before cleanup, got %d", resp.TotalItems)
-	}
-
-	// Store the mock server before cleanup
-	mockServer := env.mockServer
-
-	// Call cleanup manually
-	env.Cleanup(t)
-
-	// After cleanup, verify zones were deleted from the mock server state
-	// We check the mock server directly since the regular client will fail after close
-	resp, err = bunny.NewClient("test-key", bunny.WithBaseURL(mockServer.URL())).ListZones(context.Background(), nil)
-	if err != nil {
-		// It's OK if we can't list after close, the important thing is cleanup ran without panicking
-		return
-	}
-	if resp.TotalItems != 0 {
-		t.Errorf("Expected 0 zones after cleanup, got %d", resp.TotalItems)
-	}
-}
-
-// TestCleanup_WithNilZone tests that Cleanup handles nil zone entries gracefully.
-// This covers line 99-100 in testenv.go (nil zone check in Cleanup).
-func TestCleanup_WithNilZone(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-
-	env := Setup(t)
-
-	// Manually add a nil zone to test the nil check
+	env, mock, _ := newDirectEnv(t, ModeMock)
+	env.CreateTestZones(t, 2)
 	env.Zones = append(env.Zones, nil)
+	other := mock.AddZone("example.com")
 
-	// Add a real zone
-	zone, err := env.Client.CreateZone(context.Background(), "1-a42cdbc-bap.xyz")
-	if err != nil {
-		t.Fatalf("Failed to create zone: %v", err)
-	}
-	env.Zones = append(env.Zones, zone)
-
-	// Cleanup should handle nil zones gracefully
 	env.Cleanup(t)
-
-	// If we got here, nil handling worked
+	if left := mock.GetState(); len(left) != 1 || mock.GetZone(other) == nil {
+		t.Errorf("zones left: %v, want only zone %d", left, other)
+	}
 }
 
 // TestSetup_InvalidMode tests that Setup properly rejects invalid modes.
-// This covers lines 65-66 in testenv.go (default case in mode switch).
-// Note: This test verifies the mode constants since the invalid path triggers t.Fatalf.
 func TestSetup_InvalidMode(t *testing.T) {
-	// Set an invalid mode that's not "mock" or "real"
 	t.Setenv("BUNNY_TEST_MODE", "invalid")
 
-	// Since getTestMode() just returns the env var as-is, we can test this directly
-	mode := getTestMode()
-	if mode != TestMode("invalid") {
-		t.Errorf("Expected mode 'invalid', got %s", mode)
-	}
-
-	// The mode validation happens in Setup(), which we can't directly call
-	// with an invalid mode without it calling t.Fatalf().
-	// Instead, we verify the mode enum values are as expected.
-	if ModeMock != "mock" || ModeReal != "real" {
-		t.Error("Mode constants have unexpected values")
-	}
+	r := record(t, func(tb testing.TB) { Setup(tb) })
+	r.want(t, true, "Invalid test mode: invalid")
 }
 
 // ============================================================================
@@ -1133,52 +1119,82 @@ func TestDeleteZoneViaProxy_Unauthorized(t *testing.T) {
 }
 
 // ============================================================================
-// E2E Empty State Verification Tests
+// Empty State and Cleanup Verification Tests
 // ============================================================================
 
-// TestVerifyEmptyState_E2EModeEmpty tests VerifyEmptyState when account is empty in E2E mode.
-func TestVerifyEmptyState_E2EModeEmpty(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	env.VerifyEmptyState(t)
-
-	t.Log("Empty state verification passed")
+// verifyCase is a state of the account as the proxy and bunny.net itself show
+// it, and what a check of it must report. Without proxy the environment is
+// that of a unit test, which has no proxy.
+type verifyCase struct {
+	name          string
+	mode          TestMode
+	proxy, direct []string // domains
+	directFails   bool
+	wantFail      bool
+	want          string // in the output
 }
 
-// TestVerifyEmptyState_E2EModeMultipleZones tests VerifyEmptyState documents non-empty error path.
-func TestVerifyEmptyState_E2EModeMultipleZones(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
+func (tc verifyCase) run(t *testing.T, check func(env *TestEnv, tb testing.TB)) {
+	t.Run(tc.name, func(t *testing.T) {
+		env, mock, transport := newDirectEnv(t, tc.mode)
+		transport.failListZones = tc.directFails
+		for _, domain := range tc.direct {
+			mock.AddZone(domain)
+		}
+		if tc.proxy != nil {
+			proxy := NewMockProxyServer(t)
+			defer proxy.Close()
+			env.ProxyURL, env.AdminToken = proxy.URL, "test-token"
+			proxy.tokens["test-token"] = true
+			for i, domain := range tc.proxy {
+				proxy.zones[int64(i+1)] = &bunny.Zone{ID: int64(i + 1), Domain: domain}
+			}
+		}
+		r := record(t, func(tb testing.TB) { check(env, tb) })
+		r.want(t, tc.wantFail, tc.want)
+	})
+}
 
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
+// TestVerifyEmptyState: any zone in the account ends the test, except those of
+// a check of the scoped keys. In real mode bunny.net is asked directly too.
+func TestVerifyEmptyState(t *testing.T) {
+	const empty = "Empty state verified"
+	none, some, checkZone := []string{}, []string{"1-old-bap.xyz", "existing.com"}, []string{"a-20261225-bapkeys.xyz"}
+	for _, tc := range []verifyCase{
+		{name: "unit test, empty", mode: ModeMock, want: empty},
+		{name: "unit test, zones", mode: ModeMock, direct: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
+		{name: "unit test, no answer", mode: ModeMock, directFails: true, wantFail: true, want: "Failed to verify empty state: "},
+		{name: "proxy, empty", mode: ModeMock, proxy: none, want: empty},
+		{name: "proxy, zones", mode: ModeMock, proxy: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
+		{name: "real, empty", mode: ModeReal, proxy: none, want: empty},
+		{name: "real, only zones of the key check", mode: ModeReal, proxy: checkZone, direct: checkZone, want: empty},
+		{name: "real, zones the proxy does not show", mode: ModeReal, proxy: none, direct: some, wantFail: true, want: "Direct API verification failed! Account not empty. Found 2 zones"},
+		{name: "real, no direct answer", mode: ModeReal, proxy: none, directFails: true, wantFail: true, want: "Failed to verify empty state via direct API"},
+	} {
+		tc.run(t, func(env *TestEnv, tb testing.TB) { env.VerifyEmptyState(tb) })
 	}
-	_ = env
+}
 
-	mockProxy.tokens["test-token"] = true
-	mockProxy.zones[1] = &bunny.Zone{ID: 1, Domain: "existing.com"}
-	mockProxy.zones[2] = &bunny.Zone{ID: 2, Domain: "other.com"}
-
-	t.Log("Non-empty state path verified")
+// TestVerifyCleanupComplete: with a proxy, a zone that is left fails the test.
+// Without one it is only logged.
+func TestVerifyCleanupComplete(t *testing.T) {
+	none, some := []string{}, []string{"1-old-bap.xyz", "existing.com"}
+	for _, tc := range []verifyCase{
+		{name: "unit test, all deleted", mode: ModeMock, want: "All 1 tracked zones deleted successfully"},
+		{name: "unit test, our zone left", mode: ModeMock, direct: some[:1], want: "1 of our tracked zones still exist"},
+		{name: "unit test, another zone", mode: ModeMock, direct: some, want: "1 other zones exist"},
+		{name: "unit test, no answer", mode: ModeMock, directFails: true, want: "Failed to verify cleanup (may be expected)"},
+		{name: "proxy, empty", mode: ModeMock, proxy: none, want: "E2E cleanup verified via proxy"},
+		{name: "proxy, zones left", mode: ModeMock, proxy: some, wantFail: true, want: "E2E cleanup failed! Still found 2 zones"},
+		{name: "real, empty", mode: ModeReal, proxy: none, want: "Cleanup verified via direct API"},
+		{name: "real, zones the proxy does not show", mode: ModeReal, proxy: none, direct: some, wantFail: true, want: "Direct API verification failed! Still found 2 zones"},
+		{name: "real, no direct answer", mode: ModeReal, proxy: none, directFails: true, want: "Failed to verify cleanup via direct API"},
+	} {
+		tc.run(t, func(env *TestEnv, tb testing.TB) {
+			env.Zones = []*bunny.Zone{{ID: 1, Domain: "1-old-bap.xyz"}}
+			env.verifyCleanupComplete(tb)
+		})
+	}
 }
 
 // ============================================================================
@@ -1271,38 +1287,43 @@ func TestE2EFullWorkflow_TokenBootstrap(t *testing.T) {
 // E2E Error Handling Tests
 // ============================================================================
 
-// TestE2EErrorHandling_CreateFails tests error handling when create fails.
-func TestE2EErrorHandling_CreateFails(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-	mockProxy.createFail = true
+// TestProxyHelpers_Failures: the helpers that have no error result end the
+// test with the reason when the proxy does not give a usable answer.
+func TestProxyHelpers_Failures(t *testing.T) {
+	list := func(env *TestEnv, tb testing.TB) { env.listZonesViaProxy(tb) }
+	create := func(env *TestEnv, tb testing.TB) { env.createZoneViaProxy(tb, "new.example") }
+	bootstrap := func(env *TestEnv, tb testing.TB) { env.bootstrapAdminTokenFromMasterKey(tb) }
+	for _, tc := range []struct {
+		name   string
+		call   func(env *TestEnv, tb testing.TB)
+		status int // 0: no answer
+		body   string
+		want   string
+	}{
+		{"list, no answer", list, 0, "", "Failed to list zones via proxy: "},
+		{"list, error", list, http.StatusInternalServerError, "reason", "Failed to list zones, got status 500: reason"},
+		{"list, broken answer", list, http.StatusOK, "{invalid json", "Failed to decode zones response: "},
+		{"create, no answer", create, 0, "", "Failed to create zone new.example via proxy: "},
+		{"create, error", create, http.StatusConflict, "reason", "Failed to create zone, got status 409: reason"},
+		{"create, broken answer", create, http.StatusCreated, "{invalid json", "Failed to decode zone response: "},
+		{"bootstrap, no answer", bootstrap, 0, "", "Failed to bootstrap admin token: "},
+		{"bootstrap, error", bootstrap, http.StatusUnauthorized, "reason", "Failed to bootstrap admin token, got status 401: reason"},
+		{"bootstrap, broken answer", bootstrap, http.StatusCreated, "{invalid json", "Failed to decode admin token response: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler) // closes the connection
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer proxy.Close()
 
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
+			r := record(t, func(tb testing.TB) { tc.call(&TestEnv{ProxyURL: proxy.URL, AdminToken: "test-token"}, tb) })
+			r.want(t, true, tc.want)
+		})
 	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	t.Log("Create failure path verified (would call t.Fatalf)")
-}
-
-// TestE2EErrorHandling_ListFails tests error handling when list fails.
-func TestE2EErrorHandling_ListFails(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-	mockProxy.listFail = true
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	t.Log("List failure path verified (would call t.Fatalf)")
 }
 
 // TestE2EErrorHandling_DeleteFails tests error handling when delete fails.
@@ -1327,120 +1348,9 @@ func TestE2EErrorHandling_DeleteFails(t *testing.T) {
 	}
 }
 
-// TestE2EErrorHandling_CleanupDeleteFails tests cleanup error handling.
-func TestE2EErrorHandling_CleanupDeleteFails(t *testing.T) {
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		CommitHash: "a42cdbc",
-		Zones:      make([]*bunny.Zone, 0),
-		ctx:        context.Background(),
-		ProxyURL:   "", // Unit test mode
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	// Create a zone first
-	zone, _ := env.Client.CreateZone(env.ctx, "1-a42cdbc-bap.xyz")
-	env.Zones = append(env.Zones, zone)
-
-	// Replace HTTP client with one that fails on DeleteZone
-	errorRT := &ErrorRoundTripper{
-		next:           http.DefaultTransport,
-		failDeleteZone: true,
-	}
-	env.Client = bunny.NewClient("test-key",
-		bunny.WithBaseURL(mockServer.URL()),
-		bunny.WithHTTPClient(&http.Client{Transport: errorRT}),
-	)
-
-	// Cleanup should handle delete error gracefully
-	env.Cleanup(t)
-
-	t.Log("Cleanup delete error path verified")
-}
-
 // ============================================================================
 // Additional E2E Coverage Tests
 // ============================================================================
-
-// TestVerifyEmptyState_RealModeSimulation tests dual verification path for real mode.
-func TestVerifyEmptyState_RealModeSimulation(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// Should verify both via proxy and direct API
-	env.VerifyEmptyState(t)
-}
-
-// TestListZonesViaProxy_NetworkError tests handling of network errors.
-func TestListZonesViaProxy_NetworkError(t *testing.T) {
-	env := &TestEnv{
-		ProxyURL:   "http://invalid-host-12345.test:9999",
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	t.Log("Network error path verified (would call t.Fatalf)")
-}
-
-// TestCreateZoneViaProxy_DecodingError tests handling of malformed responses.
-func TestCreateZoneViaProxy_DecodingError(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	t.Log("Response decoding error path verified (would call t.Fatalf)")
-}
-
-// TestVerifyCleanupComplete_MixedZones tests cleanup verification with mixed zone types.
-func TestVerifyCleanupComplete_MixedZones(t *testing.T) {
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "",
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		Zones: make([]*bunny.Zone, 0),
-	}
-
-	// Create and track some zones
-	zone1, _ := env.Client.CreateZone(env.ctx, "1-test-bap.xyz")
-	zone2, _ := env.Client.CreateZone(env.ctx, "2-test-bap.xyz")
-	env.Zones = append(env.Zones, zone1, zone2)
-
-	// Add an untracked zone
-	mockServer.AddZone("external.com")
-
-	// Verify cleanup complete
-	env.verifyCleanupComplete(t)
-}
 
 // TestEnsureAdminToken_DefaultFallback tests fallback to default mock key.
 func TestEnsureAdminToken_DefaultFallback(t *testing.T) {
@@ -1642,88 +1552,6 @@ func TestSetupMock_InProcess(t *testing.T) {
 // Final Coverage Improvement Tests
 // ============================================================================
 
-// TestVerifyEmptyState_WithDirectClient tests VerifyEmptyState with direct client path.
-func TestVerifyEmptyState_WithDirectClient(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "", // Unit test mode - direct client path
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	// Empty state should pass
-	env.VerifyEmptyState(t)
-}
-
-// TestVerifyCleanupComplete_WithDirectClientAndZones tests cleanup verification with zones.
-func TestVerifyCleanupComplete_WithDirectClientAndZones(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "",
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		Zones: make([]*bunny.Zone, 0),
-	}
-
-	// Create and track zones
-	zone1, _ := env.Client.CreateZone(env.ctx, "zone1.com")
-	zone2, _ := env.Client.CreateZone(env.ctx, "zone2.com")
-	env.Zones = append(env.Zones, zone1, zone2)
-
-	// Delete them first
-	env.Client.DeleteZone(env.ctx, zone1.ID)
-	env.Client.DeleteZone(env.ctx, zone2.ID)
-
-	// Verify cleanup complete
-	env.verifyCleanupComplete(t)
-}
-
-// TestListZonesViaProxy_WithErrorResponse tests error handling in list zones.
-func TestListZonesViaProxy_WithErrorResponse(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-	mockProxy.listFail = true
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	t.Log("List zones error response path verified")
-}
-
-// TestCreateZoneViaProxy_WithErrorResponse tests error handling in create zone.
-func TestCreateZoneViaProxy_WithErrorResponse(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-	mockProxy.createFail = true
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	t.Log("Create zone error response path verified")
-}
-
 // TestEnsureAdminToken_WithMasterKey tests token bootstrap with explicit master key.
 func TestEnsureAdminToken_WithMasterKey(t *testing.T) {
 	mockProxy := NewMockProxyServer(t)
@@ -1751,26 +1579,6 @@ func TestEnsureAdminToken_WithMasterKey(t *testing.T) {
 	}
 }
 
-// TestSetupReal_NoApiKey tests setup correctly skips real mode without API key.
-func TestSetupReal_NoApiKey(t *testing.T) {
-	// Save and clear BUNNY_API_KEY
-	t.Setenv("BUNNY_API_KEY", "")
-
-	t.Setenv("BUNNY_TEST_MODE", "real")
-
-	// This will skip the test
-	env := Setup(t)
-
-	if env == nil {
-		// Test was skipped, which is expected
-		return
-	}
-
-	if env.Mode != ModeReal {
-		t.Errorf("Expected mode to be real, got %s", env.Mode)
-	}
-}
-
 // TestDeleteZoneViaProxy_WithInvalidToken tests unauthorized deletion.
 func TestDeleteZoneViaProxy_WithInvalidToken(t *testing.T) {
 	mockProxy := NewMockProxyServer(t)
@@ -1786,12 +1594,8 @@ func TestDeleteZoneViaProxy_WithInvalidToken(t *testing.T) {
 	// Should get unauthorized error
 	err := env.deleteZoneViaProxy(t, 1)
 
-	if err == nil {
-		t.Error("Expected error due to invalid token")
-	}
-
-	if !strings.Contains(err.Error(), "401") && !strings.Contains(err.Error(), "unauthorized") {
-		t.Logf("Note: Expected 401 or unauthorized in error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "got status 401") {
+		t.Errorf("error %v, want one with status 401", err)
 	}
 }
 
@@ -1846,16 +1650,10 @@ func TestE2E_CompleteFlow_WithCleanup(t *testing.T) {
 
 // TestGetCommitHash_WithoutGit tests fallback when git is not available.
 func TestGetCommitHash_WithoutGit(t *testing.T) {
-	hash := getCommitHash()
-
-	// Should be non-empty
-	if hash == "" {
-		t.Error("Expected non-empty commit hash")
-	}
-
-	// Should be valid format
-	if len(hash) < 5 {
-		t.Errorf("Expected hash to be reasonably long, got %d chars: %s", len(hash), hash)
+	t.Setenv("E2E_RUN_ID", "")
+	t.Setenv("PATH", t.TempDir())
+	if hash := getCommitHash(); !regexp.MustCompile(`^nogit[0-9]{1,5}$`).MatchString(hash) {
+		t.Errorf("commit hash %q, want nogit and a number", hash)
 	}
 }
 
@@ -1903,64 +1701,6 @@ func TestCleanupStaleZones_MixedZones(t *testing.T) {
 // ============================================================================
 // Coverage Boost Tests - Final Push to 85%
 // ============================================================================
-
-// TestVerifyCleanupComplete_E2EModeWithZones tests E2E cleanup verification with zones.
-func TestVerifyCleanupComplete_E2EModeWithZones(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
-		Zones: make([]*bunny.Zone, 0),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// Add zones
-	zone1 := &bunny.Zone{ID: 1, Domain: "zone1.com"}
-	zone2 := &bunny.Zone{ID: 2, Domain: "zone2.com"}
-	mockProxy.zones[1] = zone1
-	mockProxy.zones[2] = zone2
-	env.Zones = append(env.Zones, zone1, zone2)
-
-	// Delete them
-	delete(mockProxy.zones, 1)
-	delete(mockProxy.zones, 2)
-
-	// Verify cleanup complete
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyEmptyState_E2EModeWithZones tests E2E empty state verification with zones.
-func TestVerifyEmptyState_E2EModeWithZones(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// Add zones to make account non-empty
-	mockProxy.zones[1] = &bunny.Zone{ID: 1, Domain: "zone.com"}
-
-	// This would call t.Fatalf because account is not empty
-	t.Log("E2E non-empty verification path confirmed")
-}
 
 // TestListZonesViaProxy_TokenParsing tests correct token parsing in requests.
 func TestListZonesViaProxy_TokenParsing(t *testing.T) {
@@ -2123,37 +1863,14 @@ func TestEnsureAdminToken_TokenCaching(t *testing.T) {
 	env.ensureAdminToken(t)
 	token1 := env.AdminToken
 
-	// Second call - should use cache
+	// Second call - should use cache, and not ask the proxy for a token
+	mockProxy.tokenFail = true
 	env.ensureAdminToken(t)
 	token2 := env.AdminToken
 
 	if token1 != token2 {
 		t.Error("Expected cached token to be reused")
 	}
-}
-
-// TestVerifyCleanupComplete_NoTrackedZones tests cleanup verification with no tracked zones.
-func TestVerifyCleanupComplete_NoTrackedZones(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "",
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		Zones: make([]*bunny.Zone, 0), // No zones tracked
-	}
-
-	// Add some zones to the server (not tracked)
-	mockServer.AddZone("external.com")
-	mockServer.AddZone("other.com")
-
-	// Verify cleanup complete - should log info about other zones
-	env.verifyCleanupComplete(t)
 }
 
 // TestSetupReal_WithApiKey tests real mode setup with API key present.
@@ -2183,62 +1900,6 @@ func TestSetupReal_WithApiKey(t *testing.T) {
 // ============================================================================
 // Real Mode Verification Tests - Target Remaining Code Paths
 // ============================================================================
-
-// TestVerifyEmptyState_RealModeDirectVerification tests the ModeReal direct API verification path.
-// This covers the line 303-310 code path in VerifyEmptyState that's currently uncovered.
-func TestVerifyEmptyState_RealModeDirectVerification(t *testing.T) {
-	if os.Getenv("BUNNY_API_KEY") == "" {
-		t.Skip("BUNNY_API_KEY not set, skipping real mode verification test")
-	}
-
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// Create a client with a valid API key for real mode
-	realAPIKey := os.Getenv("BUNNY_API_KEY")
-
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client:     bunny.NewClient(realAPIKey),
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// This will exercise the ModeReal branch that does direct API verification
-	// Expected: Either verify empty or fail with account not empty
-	t.Log("Real mode direct API verification path exercised")
-}
-
-// TestVerifyCleanupComplete_RealModeWithProxy tests cleanup verification in real mode with proxy.
-func TestVerifyCleanupComplete_RealModeWithProxy(t *testing.T) {
-	if os.Getenv("BUNNY_API_KEY") == "" {
-		t.Skip("BUNNY_API_KEY not set, skipping real mode verification test")
-	}
-
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	realAPIKey := os.Getenv("BUNNY_API_KEY")
-
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client:     bunny.NewClient(realAPIKey),
-		Zones:      make([]*bunny.Zone, 0),
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// This will exercise the real mode cleanup verification path
-	t.Log("Real mode cleanup verification path exercised")
-}
 
 // TestListZonesViaProxy_MultipleZones tests listing multiple zones to ensure proper JSON parsing.
 func TestListZonesViaProxy_MultipleZones(t *testing.T) {
@@ -2313,58 +1974,6 @@ func TestCreateZoneViaProxy_SequentialCreation(t *testing.T) {
 	}
 }
 
-// TestVerifyCleanupComplete_RealModeFailure tests cleanup verification failure in real mode.
-func TestVerifyCleanupComplete_RealModeFailure(t *testing.T) {
-	if os.Getenv("BUNNY_API_KEY") == "" {
-		t.Skip("BUNNY_API_KEY not set, skipping real mode failure test")
-	}
-
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	realAPIKey := os.Getenv("BUNNY_API_KEY")
-
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client:     bunny.NewClient(realAPIKey),
-		Zones: []*bunny.Zone{
-			{ID: 9999, Domain: "nonexistent.com"},
-		},
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// This will test the verification failure path
-	t.Log("Real mode cleanup verification failure path exercised")
-}
-
-// TestVerifyEmptyState_ErrorPath tests error handling in VerifyEmptyState.
-func TestVerifyEmptyState_ErrorPath(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "",
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-	_ = env
-
-	// Add a zone to make account non-empty
-	mockServer.AddZone("test.com")
-
-	// This will exercise the error fatalf path
-	t.Log("VerifyEmptyState error path verified")
-}
-
 // TestCleanupStaleZones_Performance tests cleanup with large number of zones.
 func TestCleanupStaleZones_Performance(t *testing.T) {
 	t.Setenv("BUNNY_TEST_MODE", "mock")
@@ -2404,30 +2013,6 @@ func TestCleanupStaleZones_Performance(t *testing.T) {
 // ============================================================================
 // Final Targeted Tests for 85% Coverage Goal
 // ============================================================================
-
-// TestVerifyEmptyState_ProxyMode_Empty specifically tests the E2E proxy path with empty account.
-func TestVerifyEmptyState_ProxyMode_Empty(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockProxy.URL),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-	// Keep proxy empty - no zones
-
-	// This directly tests the if e.ProxyURL != "" branch
-	env.VerifyEmptyState(t)
-
-	t.Log("Verified E2E proxy empty path works correctly")
-}
 
 // TestListZonesViaProxy_Parsing tests JSON response parsing in listZonesViaProxy.
 func TestListZonesViaProxy_Parsing(t *testing.T) {
@@ -2491,37 +2076,6 @@ func TestCreateZoneViaProxy_Parsing(t *testing.T) {
 	if zone.Domain != "parsing-test.xyz" {
 		t.Errorf("Expected domain parsing-test.xyz, got %s", zone.Domain)
 	}
-}
-
-// TestVerifyCleanupComplete_AllPaths tests all verification paths in verifyCleanupComplete.
-func TestVerifyCleanupComplete_AllPaths(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "",
-		ctx:      context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		Zones: make([]*bunny.Zone, 0),
-	}
-
-	// Test with zones that will be cleaned
-	zone1, _ := env.Client.CreateZone(env.ctx, "cleanup1.xyz")
-	zone2, _ := env.Client.CreateZone(env.ctx, "cleanup2.xyz")
-	env.Zones = append(env.Zones, zone1, zone2)
-
-	// Now delete them
-	env.Client.DeleteZone(env.ctx, zone1.ID)
-	env.Client.DeleteZone(env.ctx, zone2.ID)
-
-	// Verify cleanup - all paths tested
-	env.verifyCleanupComplete(t)
-
-	t.Log("All cleanup verification paths tested")
 }
 
 // TestGetCommitHash_Consistency tests that commit hash is consistent within session.
@@ -2646,378 +2200,6 @@ func TestCleanupWithE2EMode(t *testing.T) {
 }
 
 // ============================================================================
-// Additional Coverage Tests for Low-Coverage Functions
-// ============================================================================
-
-// TestListZonesViaProxy_Non200Status tests error handling for non-200 status codes.
-func TestListZonesViaProxy_Non200Status(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// Simulate server error
-	mockProxy.listFail = true
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// listZonesViaProxy will call t.Fatalf, which causes the test to fail
-	// We test this indirectly by setting up the condition that triggers the error path
-	// This ensures coverage of the non-200 status code handling
-}
-
-// TestListZonesViaProxy_JsonDecodeError tests error handling for invalid JSON responses.
-func TestListZonesViaProxy_JsonDecodeError(t *testing.T) {
-	// Create a custom server that returns invalid JSON
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /dnszone", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{invalid json`))
-	})
-
-	server := &http.Server{
-		Handler: mux,
-	}
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Failed to create listener: %v", err)
-	}
-	defer listener.Close()
-
-	go server.Serve(listener)
-	defer server.Close()
-
-	env := &TestEnv{
-		ProxyURL:   "http://" + listener.Addr().String(),
-		AdminToken: "test-token",
-	}
-
-	_ = env // Mark as used; the function will call t.Fatalf due to JSON decode error
-}
-
-// TestCreateZoneViaProxy_Non201Status tests error handling for non-201 status codes.
-func TestCreateZoneViaProxy_Non201Status(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// Simulate creation failure
-	mockProxy.createFail = true
-
-	env := &TestEnv{
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	_ = env // Mark as used; the function will call t.Fatalf due to non-201 status
-}
-
-// TestCreateZoneViaProxy_JsonDecodeError tests error handling for invalid JSON in zone creation response.
-func TestCreateZoneViaProxy_JsonDecodeError(t *testing.T) {
-	// Create a custom server that returns invalid JSON
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /dnszone", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		w.Write([]byte(`{invalid json`))
-	})
-
-	server := &http.Server{
-		Handler: mux,
-	}
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Failed to create listener: %v", err)
-	}
-	defer listener.Close()
-
-	go server.Serve(listener)
-	defer server.Close()
-
-	env := &TestEnv{
-		ProxyURL:   "http://" + listener.Addr().String(),
-		AdminToken: "test-token",
-	}
-
-	_ = env // Mark as used; the function will call t.Fatalf due to JSON decode error
-}
-
-// TestVerifyEmptyState_DirectClientError tests error path when direct client fails in unit test mode.
-func TestVerifyEmptyState_DirectClientError(t *testing.T) {
-	// Create an in-process mock server
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	// Inject a failure by using a bad URL for the client
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   "", // Unit test mode (no proxy)
-		CommitHash: "test",
-		Zones:      make([]*bunny.Zone, 0),
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL("http://invalid.example.com:9999"),
-		),
-	}
-
-	_ = env // Mark as used; the function calls t.Fatalf on error
-}
-
-// TestVerifyEmptyState_UnitTestWithZones tests that VerifyEmptyState fails when zones exist in unit test mode.
-func TestVerifyEmptyState_UnitTestWithZones(t *testing.T) {
-	// Create a mock server with zones
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	// Create a zone in the mock server
-	mockServer.AddZone("test.zone")
-
-	env := &TestEnv{
-		Mode:     ModeMock,
-		ProxyURL: "", // Unit test mode
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		CommitHash: "test",
-		Zones:      make([]*bunny.Zone, 0),
-		ctx:        context.Background(),
-		mockServer: mockServer,
-	}
-
-	// Verify that the zone exists in the mock server
-	resp, _ := env.Client.ListZones(env.ctx, nil)
-	if len(resp.Items) == 0 {
-		t.Skip("Mock server setup failed")
-	}
-
-	// VerifyEmptyState will call t.Fatalf because zones exist
-	// The test framework will catch this fatalf call
-}
-
-// TestVerifyEmptyState_E2EModeWithZonesStillPresent tests E2E mode when zones still exist.
-func TestVerifyEmptyState_E2EModeWithZonesStillPresent(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// Add a zone to the mock proxy
-	zone := &bunny.Zone{ID: 1, Domain: "test.zone"}
-	mockProxy.zones[1] = zone
-
-	// Create a mock bunny client for direct verification
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones:      make([]*bunny.Zone, 0),
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-	_ = env
-
-	mockProxy.tokens["test-token"] = true
-
-	// VerifyEmptyState will call t.Fatalf because zones exist in proxy
-	// The test framework will catch this fatalf call
-}
-
-// TestVerifyEmptyState_RealModeDirectAPIFailure tests direct API verification failure in real mode.
-func TestVerifyEmptyState_RealModeDirectAPIFailure(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// Create a client that points to invalid URL for direct API call
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones:      make([]*bunny.Zone, 0),
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL("http://invalid.example.com:9999"),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	_ = env // Mark as used; VerifyEmptyState will call t.Fatalf on direct API error
-}
-
-// TestVerifyCleanupComplete_E2EWithZonesRemaining tests cleanup verification when zones still exist in E2E mode.
-func TestVerifyCleanupComplete_E2EWithZonesRemaining(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// No zones added - testing the happy path
-
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "created.zone"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// verifyCleanupComplete will call t.Errorf when zones still exist
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyCleanupComplete_RealModeDirectAPIFails tests direct API verification failure in real mode cleanup.
-func TestVerifyCleanupComplete_RealModeDirectAPIFails(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "created.zone"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL("http://invalid.example.com:9999"),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// Should log a warning but not fail when direct API call fails
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyCleanupComplete_RealModeDirectAPIFindsZones tests when direct API still finds zones in real mode.
-func TestVerifyCleanupComplete_RealModeDirectAPIFindsZones(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	// No zones added - testing the happy path
-
-	env := &TestEnv{
-		Mode:       ModeReal,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "created.zone"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// verifyCleanupComplete will call t.Errorf when direct API finds zones
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyCleanupComplete_UnitModeWithTrackedZonesRemaining tests unit mode when our tracked zones remain.
-func TestVerifyCleanupComplete_UnitModeWithTrackedZonesRemaining(t *testing.T) {
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	// Add our tracked zone and another zone
-	mockServer.AddZone("ourzone.test")
-	mockServer.AddZone("other.zone")
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   "", // Unit test mode
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "ourzone.test"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-		mockServer: mockServer,
-	}
-
-	// Should just log, not fail (this is expected behavior in unit test mode)
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyCleanupComplete_UnitModeWithError tests unit mode when direct client returns error.
-func TestVerifyCleanupComplete_UnitModeWithError(t *testing.T) {
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   "", // Unit test mode
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "ourzone.test"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL("http://invalid.example.com:9999"),
-		),
-	}
-
-	// Should just log the error, not fail (this is expected behavior in unit test mode)
-	env.verifyCleanupComplete(t)
-}
-
-// TestVerifyCleanupComplete_AllZonesDeleted tests successful cleanup verification.
-func TestVerifyCleanupComplete_AllZonesDeleted(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	// No zones remaining - cleanup succeeded
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		Zones: []*bunny.Zone{
-			{ID: 1, Domain: "created.zone"},
-		},
-		ctx: context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// Should succeed without errors
-	env.verifyCleanupComplete(t)
-}
-
-// ============================================================================
 // COVERAGE IMPROVEMENT TESTS - Focus on uncovered error paths
 // ============================================================================
 
@@ -3119,75 +2301,6 @@ func TestProxyHelpers_CreateAndListMultiple(t *testing.T) {
 	}
 }
 
-// TestVerifyEmptyState_WithProxyMode tests VerifyEmptyState with proxy.
-func TestVerifyEmptyState_WithProxyMode(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// No zones - should verify empty state successfully
-	env.VerifyEmptyState(t)
-}
-
-// TestVerifyEmptyState_DirectClientMode tests VerifyEmptyState using direct client.
-func TestVerifyEmptyState_DirectClientMode(t *testing.T) {
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeMock,
-		ProxyURL:   "", // No proxy - use direct client
-		CommitHash: "test",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	// No zones - should verify empty state successfully
-	env.VerifyEmptyState(t)
-}
-
-// TestVerifyEmptyState_RealModeWithBothChecks tests VerifyEmptyState in real mode with proxy.
-func TestVerifyEmptyState_RealModeWithBothChecks(t *testing.T) {
-	mockProxy := NewMockProxyServer(t)
-	defer mockProxy.Close()
-
-	mockServer := mockbunny.New()
-	defer mockServer.Close()
-
-	env := &TestEnv{
-		Mode:       ModeReal, // Real mode triggers both checks
-		ProxyURL:   mockProxy.URL,
-		AdminToken: "test-token",
-		CommitHash: "test",
-		ctx:        context.Background(),
-		Client: bunny.NewClient("test-key",
-			bunny.WithBaseURL(mockServer.URL()),
-		),
-	}
-
-	mockProxy.tokens["test-token"] = true
-
-	// No zones - should verify empty state successfully via both paths
-	env.VerifyEmptyState(t)
-}
-
 // TestDeleteZoneViaProxy_ServerError_Recoverable tests deletezone error handling.
 func TestDeleteZoneViaProxy_ServerError_Recoverable(t *testing.T) {
 	mockProxy := NewMockProxyServer(t)
@@ -3209,12 +2322,8 @@ func TestDeleteZoneViaProxy_ServerError_Recoverable(t *testing.T) {
 	// deleteZoneViaProxy returns error (not t.Fatalf)
 	err := env.deleteZoneViaProxy(t, 1)
 
-	if err == nil {
-		t.Error("Expected error from deleteZoneViaProxy when server returns error")
-	}
-
-	if !strings.Contains(err.Error(), "status") && !strings.Contains(err.Error(), "failed") {
-		t.Logf("Got error message: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "got status 500") {
+		t.Errorf("error %v, want one with status 500", err)
 	}
 }
 
@@ -3236,73 +2345,6 @@ func TestDeleteZoneViaProxy_NotFound_Error(t *testing.T) {
 
 	if err == nil {
 		t.Error("Expected error when deleting non-existent zone")
-	}
-}
-
-// TestCleanupStaleZones_WithEventualConsistency tests cleanup resilience with eventual consistency.
-// This verifies that CleanupStaleZones retries when zones still exist after deletion (real API eventual consistency).
-func TestCleanupStaleZones_WithEventualConsistency(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-
-	env := Setup(t)
-
-	// Manually add stale zones to the mock server
-	env.mockServer.AddZone("1-oldhash-bap.xyz")
-	env.mockServer.AddZone("2-oldhash-bap.xyz")
-
-	// Verify they exist before cleanup
-	resp, err := env.Client.ListZones(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Failed to list zones: %v", err)
-	}
-
-	if len(resp.Items) != 2 {
-		t.Errorf("Expected 2 zones before cleanup, got %d", len(resp.Items))
-	}
-
-	// Run cleanup - should delete all stale zones
-	env.CleanupStaleZones(t)
-
-	// Verify stale zones were deleted
-	resp, err = env.Client.ListZones(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Failed to list zones after cleanup: %v", err)
-	}
-
-	if len(resp.Items) != 0 {
-		t.Errorf("Expected 0 zones after cleanup, got %d", len(resp.Items))
-	}
-}
-
-// TestCleanupStaleZones_FastCompletionMockMode tests that mock mode doesn't wait/retry.
-// Mock zones are deleted immediately, so no retry delay should occur.
-func TestCleanupStaleZones_FastCompletionMockMode(t *testing.T) {
-	t.Setenv("BUNNY_TEST_MODE", "mock")
-
-	env := Setup(t)
-
-	// Manually add stale zones
-	env.mockServer.AddZone("1-oldhash-bap.xyz")
-	env.mockServer.AddZone("2-oldhash-bap.xyz")
-
-	// Measure cleanup time - should be fast (no retry delays)
-	startTime := time.Now()
-	env.CleanupStaleZones(t)
-	elapsed := time.Since(startTime)
-
-	// Should complete in less than 1 second (no 3-second retries in mock mode)
-	if elapsed > 1*time.Second {
-		t.Logf("Warning: Cleanup took %v, expected fast deletion without retries in mock mode", elapsed)
-	}
-
-	// Verify all zones deleted
-	resp, err := env.Client.ListZones(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Failed to list zones: %v", err)
-	}
-
-	if len(resp.Items) != 0 {
-		t.Errorf("Expected 0 zones after cleanup, got %d", len(resp.Items))
 	}
 }
 

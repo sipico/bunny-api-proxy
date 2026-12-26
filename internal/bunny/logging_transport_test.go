@@ -590,7 +590,7 @@ func TestLoggingTransport_LogsRequestDuration(t *testing.T) {
 	}
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	synctest.Test(t, func(*testing.T) { _, err = lt.RoundTrip(req) })
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
@@ -614,14 +614,8 @@ func TestLoggingTransport_LogsRequestDuration(t *testing.T) {
 		t.Fatal("Expected duration_ms in response log")
 	}
 
-	// Convert to milliseconds (float64)
-	duration := durationMs.(float64)
-
-	// Verify duration is reasonable
-	// Only check upper bound to avoid flakiness from scheduling jitter.
-	// The test still validates that duration is logged and non-zero.
-	if duration > 500 {
-		t.Errorf("Expected duration <= 500ms, got %.2fms", duration)
+	if durationMs != 50. {
+		t.Errorf("duration_ms = %v, want 50", durationMs)
 	}
 }
 
@@ -1284,7 +1278,15 @@ func TestRetryTransport_Retries5xxForIdempotentMethods(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
-	resp, err := rt.RoundTrip(req)
+	var resp *http.Response
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		resp, err = rt.RoundTrip(req)
+		if after, want := time.Since(start), 3*time.Second; after != want {
+			t.Errorf("answered after %v, want %v", after, want)
+		}
+	})
 
 	// Should succeed after retries
 	if err != nil {
@@ -1368,7 +1370,15 @@ func TestRetryTransport_RetriesDELETEOn500(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodDelete, "https://api.bunny.net/test", nil)
-	resp, err := rt.RoundTrip(req)
+	var resp *http.Response
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		resp, err = rt.RoundTrip(req)
+		if after, want := time.Since(start), time.Second; after != want {
+			t.Errorf("answered after %v, want %v", after, want)
+		}
+	})
 
 	// Should succeed after retry
 	if err != nil {
