@@ -91,6 +91,10 @@ check_manifest() {
     echo "the image has no shell, curl or wget"
     return 1
   fi
+  if grep -nE "^[^#]*storageClassName: *(\"\"|'')" "$1"; then
+    echo "an empty storage class turns automatic provisioning off"
+    return 1
+  fi
   out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
     -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
     - < "$1" 2>&1) || rc=1
