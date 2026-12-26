@@ -99,7 +99,7 @@ func TestRefusedKey_Answers(t *testing.T) { // not parallel: replaces the defaul
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	defer slog.SetDefault(old)
 
-	forbidden := fmt.Errorf("bunny: %w", &bunny.APIError{StatusCode: http.StatusForbidden})
+	forbidden := fmt.Errorf("bunny: %w", &bunny.APIError{StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden"})
 	client := &mockBunnyClient{
 		listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
 			return nil, forbidden
@@ -147,5 +147,53 @@ func TestRefusedKey_Answers(t *testing.T) { // not parallel: replaces the defaul
 		if !strings.Contains(logs.String(), tc.log) || strings.Count(logs.String(), "\n") != 1 {
 			t.Errorf("admin %v: %s %s: log %s, want one line with %s", tc.admin, tc.method, tc.path, logs.String(), tc.log)
 		}
+	}
+}
+
+// TestRefusedKey_OtherCause: a 403 that does not name the key, for example
+// from a gateway, is a 502 too. The admin's answer and the log do not claim
+// that the key is the cause; a scoped token gets the same text as always.
+func TestRefusedKey_OtherCause(t *testing.T) { // not parallel: replaces the default logger
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	for admin, want := range map[bool]string{
+		true: "bunny.net refused this request (HTTP 403), but did not say that the proxy's key is the cause. " +
+			"The key may not be allowed from the proxy's IP address, or something between the proxy and bunny.net refused the request. See the proxy's log.",
+		false: keyNotAllowed + "Your own token is not the problem; ask the administrator of the proxy.",
+	} {
+		logs.Reset()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/dnszone", nil)
+		handleBunnyError(w, r.WithContext(auth.WithAdmin(r.Context(), admin)), &bunny.APIError{StatusCode: http.StatusForbidden})
+		var answer struct{ Error string }
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != http.StatusBadGateway || answer.Error != want {
+			t.Errorf("admin %v: %d %s, want 502 %q", admin, w.Code, w.Body, want)
+		}
+		if !strings.Contains(logs.String(), "without naming the proxy's API key") || strings.Contains(logs.String(), "needs_any_of") {
+			t.Errorf("admin %v: log %s", admin, logs.String())
+		}
+	}
+}
+
+// TestRefusedKey_ZoneList: one zone of the token is deleted and the other
+// refused. The only log line names the refused zone.
+func TestRefusedKey_ZoneList(t *testing.T) { // not parallel: replaces the default logger
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	client := &mockBunnyClient{getZoneFunc: func(_ context.Context, id int64) (*bunny.Zone, error) {
+		if id == 1 {
+			return nil, bunny.ErrNotFound
+		}
+		return nil, &bunny.APIError{StatusCode: http.StatusForbidden, ErrorKey: "scopedApiKey.forbidden"}
+	}}
+	if w := listZonesAs(client, &logs, 1, 2); w.Code != http.StatusBadGateway {
+		t.Errorf("answer %d %s, want 502", w.Code, w.Body)
+	}
+	if !strings.Contains(logs.String(), `"zone_ids":[2]`) || strings.Count(logs.String(), "\n") != 1 {
+		t.Errorf("log %s, want one line with zone 2", logs.String())
 	}
 }
