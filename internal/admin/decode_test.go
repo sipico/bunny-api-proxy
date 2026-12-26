@@ -21,6 +21,9 @@ func TestDecodeStrict(t *testing.T) {
 		`{"zone_id":1,"x":1,"zone_id":1}`:        `Unknown field \"x\"`,
 		`{"zone_id":"1"}`:                        "Invalid JSON in request body",
 		`{"zone_id":1`:                           "Invalid JSON in request body",
+		"{\"zone_id\":1}\n":                      "",
+		`{"zone_id":1} trailing`:                 "Invalid JSON in request body",
+		``:                                       "Invalid JSON in request body",
 	} {
 		w := httptest.NewRecorder()
 		ok := decodeStrict(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &AddPermissionRequest{})

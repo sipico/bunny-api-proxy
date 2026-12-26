@@ -3,22 +3,24 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
-
-	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // decodeStrict decodes the JSON object in the request body into v, like
-// middleware.DecodeJSON, but refuses a field that v does not have and a field
-// that is there twice. It is for requests that give access: without it, a
-// misspelled record_names would make a token without a limit. If it returns
-// false, it has answered the request.
+// middleware.DecodeJSON, but refuses a field that v does not have, a field that
+// is there twice, and anything after the object. It is for requests that give
+// access: without it, a misspelled record_names would make a token without a
+// limit. If it returns false, it has answered the request.
 func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
-	var body json.RawMessage
-	err := middleware.DecodeJSON(r, &body)
+	body, err := io.ReadAll(r.Body)
+	if err == nil && !json.Valid(body) { // the decoder ignores what comes after the first value
+		err = errors.New("not one JSON value")
+	}
 	if err == nil {
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
