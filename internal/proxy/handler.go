@@ -114,7 +114,7 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
-	var redirect *bunny.RedirectError
+	var unusable *bunny.UnusableStatusError
 	var tooLarge *bunny.TooLargeError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
@@ -141,10 +141,14 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Default().Error("bunny.net unreachable", "error", err)
 		writeError(w, http.StatusBadGateway,
 			"could not reach bunny.net or the connection broke. "+mayHaveBeenApplied)
-	case errors.As(err, &redirect):
-		slog.Default().Error("bunny.net answered with a redirect, which the proxy does not follow", "status", redirect.StatusCode)
+	case errors.As(err, &unusable):
+		msg := "unexpected status from bunny.net"
+		if unusable.StatusCode >= 300 {
+			msg = "bunny.net answered with a redirect, which the proxy does not follow"
+		}
+		slog.Default().Error(msg, "status", unusable.StatusCode)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", redirect.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, mayHaveBeenApplied))
 	case errors.As(err, &tooLarge):
 		slog.Default().Error("answer from bunny.net is too large",
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
@@ -358,9 +362,10 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 
 // fetchZones reads zones by ID, a few at a time. The result has one entry per
 // ID: nil for a zone that is deleted at bunny.net, or that the proxy's
-// bunny.net key may not use. If the key may use none of the zones, or a zone
-// cannot be read for any other reason, it returns an error, so that an
-// incomplete list never looks complete. The first such error stops the rest.
+// bunny.net key may not use. If no zone could be read and the key was refused
+// for at least one, or if a zone cannot be read for any other reason, it
+// returns an error, so that an incomplete list never looks complete. A
+// failure of the second kind also stops the remaining reads.
 // All its goroutines have ended when it returns.
 func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
 	ctx, stop := context.WithCancel(ctx)
@@ -369,6 +374,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 	var (
 		wg      sync.WaitGroup
 		next    atomic.Int64
+		read    atomic.Bool // at least one zone
 		zones   = make([]*bunny.Zone, len(ids))
 		refused = make([]error, len(ids))
 
@@ -393,11 +399,17 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 					return
 				}
 				zone, err := h.client.GetZone(ctx, ids[i])
+				if err == nil && (zone == nil || zone.ID != ids[i]) {
+					// Never show a zone that the token was not granted.
+					err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
+						Message: fmt.Sprintf("the answer for zone %d is not that zone", ids[i])}
+				}
 				switch {
 				case err == nil:
 					zones[i] = zone
+					read.Store(true)
 				case errors.Is(err, bunny.ErrNotFound):
-				case errors.Is(err, bunny.ErrForbidden):
+				case bunny.IsKeyRefusal(err):
 					refused[i] = err
 				default:
 					failOnce.Do(func() { failure = err })
@@ -417,13 +429,21 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 		return nil, err
 	}
 
-	if len(ids) > 0 && !slices.Contains(refused, nil) {
-		return nil, &allZonesRefusedError{refused[0], ids}
-	}
+	var refusedIDs []int64
+	var firstRefusal error
 	for i, err := range refused {
 		if err != nil {
-			h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", ids[i])
+			if firstRefusal == nil {
+				firstRefusal = err
+			}
+			refusedIDs = append(refusedIDs, ids[i])
 		}
+	}
+	if !read.Load() && firstRefusal != nil {
+		return nil, &zonesRefusedError{firstRefusal, refusedIDs}
+	}
+	for _, id := range refusedIDs {
+		h.logger.Warn("zone left out of the zone list: the proxy's bunny.net key has no access to it", "zone_id", id)
 	}
 	return zones, nil
 }

@@ -16,12 +16,10 @@ spec:
     matchLabels:
       app: bunny-api-proxy
 
-  # Deployment strategy
+  # Stop the old pod before the new one starts: two pods must never use the
+  # same SQLite database
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0  # Maintain availability during updates
+    type: Recreate
 
   template:
     metadata:

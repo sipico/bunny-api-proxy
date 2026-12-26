@@ -372,7 +372,7 @@ List all accessible DNS zones with optional filtering and pagination.
 
 **Admin tokens** get bunny.net's own list. If the proxy's bunny.net key is limited to selected zones, bunny.net refuses the list and the answer is `502`; the zones can still be opened by ID.
 
-**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that is true for all zones of the token, the answer is `502`.
+**Scoped tokens** only see their own zones, sorted by ID, with the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those zones. The proxy reads each zone by ID, so this also works with a bunny.net key limited to these zones. A zone that is deleted at bunny.net is left out. So is a zone that the proxy's key may not use (with a warning in the proxy's log); if that leaves no zone at all, the answer is `502`. Each list costs one request to bunny.net per zone of the token. A `perPage` below 5, bunny.net's minimum, is accepted.
 
 **Example Request:**
 ```bash
@@ -671,12 +671,12 @@ All endpoints that return JSON will include error information in the response bo
 
 When the proxy receives an error from the bunny.net API:
 - **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
-- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. A `403` always comes from the proxy itself and is about the client's token.
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message
 - **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. An error message with a status that is not an error (below 400) also becomes `502`.
 - **3xx** (from bunny) → Returns `502 Bad Gateway`. bunny.net's API does not redirect, and the proxy never follows a redirect, because its bunny.net key would go along. If you see this, check `BUNNY_API_URL`.
-- **An answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. If a list of zones is too large, ask for fewer zones at a time with `perPage`.
+- **A single answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. The limit is for each answer from bunny.net, not for the whole request to the proxy, which can need several (such as all pages of a record list). If a list of zones is too large, ask for fewer zones at a time with `perPage`.
 - **Not finished within 30 seconds** → Returns `504 Gateway Timeout`. The 30 seconds are for the whole request to the proxy, including every call it makes to bunny.net (such as all pages of a record list) and its retries. Let your client wait longer than that, for example 45 seconds, or it will miss the answer.
 - **Other errors** → Returns `500 Internal Server Error`
 

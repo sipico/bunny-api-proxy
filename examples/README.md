@@ -39,8 +39,10 @@ docker compose logs -f bunny-api-proxy
 # Stop services
 docker compose down
 
-# Stop services and remove volumes (resets database)
-docker compose down -v
+# Stop services and delete the database with all tokens
+# (it is in ./data, so "docker compose down -v" does not delete it)
+docker compose down
+sudo rm -rf data && mkdir data
 ```
 
 ### Quick Start - Required Credentials
@@ -175,10 +177,11 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" ;;
 esac
 BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH"
-curl -fLO "$BASE/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
-sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
+# Installs only if the checksum is right (OK)
+curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH" &&
+  curl -fLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 
 # Option B: Build from source (Go version as in go.mod)
 git clone https://github.com/sipico/bunny-api-proxy.git
@@ -305,21 +308,31 @@ For cloud-native deployments with orchestration, self-healing, and scaling.
 
 ```bash
 kubectl create namespace bunny-api-proxy
+# Use it for all commands below
+kubectl config set-context --current --namespace=bunny-api-proxy
 # Then update namespace in all YAML files
 ```
 
 **2. Create Secret with credentials:**
 
-```bash
-# Create ConfigMap for non-secret configuration
-kubectl create configmap bunny-api-proxy-config \
-  --from-literal=LOG_LEVEL=info \
-  --from-literal=LISTEN_ADDR=:8080 \
-  --from-literal=DATABASE_PATH=/data/proxy.db
+This is one command. It asks for the key, so that the key does not end up in your shell history, and stops if you enter nothing:
 
-# Verify
-kubectl get configmap bunny-api-proxy-config
+```bash
+printf 'bunny.net API key: ' && \
+  read -rs KEY && echo && \
+  test -n "$KEY" && \
+  printf %s "$KEY" | kubectl create secret generic bunny-api-proxy-secret \
+    --from-file=bunny-api-key=/dev/stdin; \
+  unset KEY
 ```
+
+Check that it exists:
+
+```bash
+kubectl get secret bunny-api-proxy-secret
+```
+
+The other settings are in `deployment.yaml`.
 
 **3. Create PersistentVolumeClaim:**
 
@@ -369,7 +382,9 @@ spec:
           class: nginx
 EOF
 
-# Create Ingress
+# Create Ingress (first set your domain in the copy)
+cp examples/kubernetes/ingress.yaml.example examples/kubernetes/ingress.yaml
+nano examples/kubernetes/ingress.yaml
 kubectl apply -f examples/kubernetes/ingress.yaml
 
 # Check certificate creation
@@ -430,9 +445,6 @@ kubectl set image deployment/bunny-api-proxy \
 # not run on a newer schema. Restore the pre-migration backup
 # (proxy.db.v<old>-backup-*) first, see docs/DEPLOYMENT.md.
 kubectl rollout undo deployment/bunny-api-proxy
-
-# Scale replicas (not recommended with SQLite)
-kubectl scale deployment bunny-api-proxy --replicas=3
 
 # Delete deployment
 kubectl delete deployment bunny-api-proxy

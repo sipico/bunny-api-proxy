@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
@@ -17,13 +18,15 @@ import (
 
 // TestUpstreamRedirect: the proxy sends its bunny.net key nowhere else, also
 // when bunny.net (or a wrong BUNNY_API_URL) redirects. The client gets 502.
-// The target of the redirect is not in the answer and not in the log.
+// The target of the redirect is not in the answer and not in the log, and the
+// body, which often repeats it, is not read.
 func TestUpstreamRedirect(t *testing.T) {
 	const record = "/dnszone/1/records/10"
 	for name, tc := range map[string]struct {
 		status   int
 		location string
 		body     string
+		then     http.HandlerFunc // after the body
 	}{
 		"other host": {status: http.StatusFound, location: "http://other.example/redirect-target"},
 		"same host":  {status: http.StatusMovedPermanently, location: "/redirect-target"},
@@ -38,6 +41,10 @@ func TestUpstreamRedirect(t *testing.T) {
 		"not modified":      {status: http.StatusNotModified},
 		"with an error":     {status: http.StatusFound, body: `{"ErrorKey":"x","Message":"redirect-target"}`},
 		"with a valid body": {status: http.StatusFound, body: `{"Id":1,"Domain":"redirect-target"}`},
+		"hanging body": {status: http.StatusFound, body: "redirect-target",
+			then: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }},
+		"body that breaks off": {status: http.StatusFound, body: "redirect-target",
+			then: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
 	} {
 		for _, level := range []string{"info", "debug"} {
 			t.Run(name+" at "+level+" level", func(t *testing.T) {
@@ -47,8 +54,8 @@ func TestUpstreamRedirect(t *testing.T) {
 					var requests []string
 					p := newTimeoutProxy(t, level, func(w http.ResponseWriter, r *http.Request) {
 						mu.Lock()
-						defer mu.Unlock()
 						requests = append(requests, fmt.Sprintf("%s %s%s key=%t", r.Method, r.Host, r.URL.Path, r.Header.Get("AccessKey") != ""))
+						mu.Unlock()
 						if strings.Contains(r.URL.Path, "redirect-target") || r.Host != "bunny.example" {
 							_, _ = io.WriteString(w, `{"Id":1}`)
 							return
@@ -60,6 +67,10 @@ func TestUpstreamRedirect(t *testing.T) {
 						if tc.body != "" {
 							_, _ = io.WriteString(w, tc.body)
 						}
+						if tc.then != nil {
+							_ = http.NewResponseController(w).Flush()
+							tc.then(w, r)
+						}
 					})
 					for method, path := range map[string]string{
 						http.MethodGet:    "/dnszone/1",
@@ -70,11 +81,14 @@ func TestUpstreamRedirect(t *testing.T) {
 						mu.Lock()
 						requests = nil
 						mu.Unlock()
-						before := len(logs())
+						before, start := len(logs()), time.Now()
 						status, body, err := p.do(t, p.admin, method, path, recordBody)
 						want := fmt.Sprintf("HTTP %d", tc.status)
 						if err != nil || status != http.StatusBadGateway || !strings.Contains(body, want) || !strings.Contains(body, "may have been applied") {
 							t.Errorf("%s: answer %d %s (error %v), want 502 with %q and the hint", method, status, body, err, want)
+						}
+						if after := time.Since(start); after != 0 {
+							t.Errorf("%s: answered after %v, want at once", method, after)
 						}
 						mu.Lock()
 						if len(requests) != 1 {
@@ -85,7 +99,7 @@ func TestUpstreamRedirect(t *testing.T) {
 						if want := fmt.Sprintf(`"msg":"bunny.net answered with a redirect, which the proxy does not follow","status":%d`, tc.status); !strings.Contains(log, want) {
 							t.Errorf("%s: log %s, want %s", method, log, want)
 						}
-						if strings.Contains(body, "redirect-target") || tc.body == "" && strings.Contains(log, "redirect-target") {
+						if strings.Contains(body+log, "redirect-target") {
 							t.Errorf("%s: the redirect's target is in the answer or the log: %s %s", method, body, log)
 						}
 					}
@@ -95,64 +109,107 @@ func TestUpstreamRedirect(t *testing.T) {
 	}
 }
 
-// zoneOfSize is a zone as JSON with exactly size bytes.
-func zoneOfSize(size int) string {
-	const start, end = `{"Id":1,"Records":[],"Domain":"`, `"}`
-	return start + strings.Repeat("a", size-len(start)-len(end)) + end
+// TestUpstreamSwitchingProtocols: 101 has no body, but the open connection,
+// which no deadline ends. The proxy did not ask for it and does not read it.
+func TestUpstreamSwitchingProtocols(t *testing.T) {
+	for _, level := range []string{"info", "debug"} {
+		t.Run(level, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
+					conn, rw, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+					_ = rw.Flush()
+					// Ends when the proxy closes the connection. The time
+					// limit is for the test: without it, it could hang.
+					_ = conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
+					_, _ = io.Copy(io.Discard, conn)
+				})
+				start := time.Now()
+				status, body, err := p.do(t, p.admin, http.MethodPut, "/dnszone/1/records", recordBody)
+				if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "HTTP 101") || !strings.Contains(body, "may have been applied") {
+					t.Errorf("answer %d %s (error %v), want 502 with HTTP 101 and the hint", status, body, err)
+				}
+				if after := time.Since(start); after != 0 {
+					t.Errorf("answered after %v, want at once", after)
+				}
+				if want := `"msg":"unexpected status from bunny.net","status":101`; !strings.Contains(logs(), want) {
+					t.Errorf("log %s, want %s", logs(), want)
+				}
+			})
+		})
+	}
 }
 
 // TestUpstreamAnswerSize: an answer up to the limit reaches the client
-// complete. A larger one gives 502, never a part of it, whatever its status
-// and at any log level.
+// complete. A larger one gives 502, never a part of it, at any log level, and
+// the proxy stops reading it.
 func TestUpstreamAnswerSize(t *testing.T) {
+	const (
+		limit = bunny.MaxResponseSize
+		chunk = 1 << 20
+		// What the upstream can write after the limit: the rest of the chunk,
+		// and what Go still reads when it closes the body (at most 256 KiB).
+		margin = 2 * chunk
+	)
 	for _, tc := range []struct {
 		name, method, path string
 		status, size       int
-		wantStatus, calls  int
 	}{
-		{"at the limit", http.MethodGet, "/dnszone/1/export", http.StatusOK, bunny.MaxResponseSize, http.StatusOK, 1},
-		{"just over the limit", http.MethodGet, "/dnszone/1", http.StatusOK, bunny.MaxResponseSize + 1, http.StatusBadGateway, 1},
-		{"change", http.MethodPut, "/dnszone/1/records", http.StatusCreated, bunny.MaxResponseSize + 1, http.StatusBadGateway, 1},
-		{"not found", http.MethodGet, "/dnszone/1", http.StatusNotFound, bunny.MaxResponseSize + 1, http.StatusBadGateway, 1},
-		{"server error is retried", http.MethodGet, "/dnszone/1", http.StatusServiceUnavailable, bunny.MaxResponseSize + 1, http.StatusBadGateway, 4},
+		{"at the limit", http.MethodGet, "/dnszone/1/export", http.StatusOK, limit},
+		{"just over the limit", http.MethodGet, "/dnszone/1/export", http.StatusOK, limit + 1},
+		// Stands for an answer without end. It has one here, so that a proxy
+		// without a limit fails the test instead of filling the memory.
+		{"without end", http.MethodPut, "/dnszone/1/records", http.StatusCreated, 3 * limit},
 	} {
 		for _, level := range []string{"info", "debug"} {
 			t.Run(tc.name+" at "+level+" level", func(t *testing.T) {
 				logs := captureStdout(t)
 				synctest.Test(t, func(t *testing.T) {
-					var mu sync.Mutex
-					calls := 0
-					answer := zoneOfSize(tc.size)
+					answer := strings.Repeat("a", tc.size)
+					written := make(chan int, 1)
 					p := newTimeoutProxy(t, level, func(w http.ResponseWriter, _ *http.Request) {
-						mu.Lock()
-						calls++
-						mu.Unlock()
 						w.WriteHeader(tc.status)
-						_, _ = io.WriteString(w, answer)
+						n := 0
+						for n < len(answer) {
+							m, err := io.WriteString(w, answer[n:min(n+chunk, len(answer))])
+							n += m
+							if err != nil {
+								break
+							}
+							// The connection buffers without limit, so a write
+							// shows nothing about the reader. The fake clock
+							// moves only when nobody can do anything more:
+							// the proxy has then read this chunk, or closed.
+							_ = http.NewResponseController(w).Flush()
+							time.Sleep(time.Millisecond)
+						}
+						written <- n
 					})
 					status, body, err := p.do(t, p.admin, tc.method, tc.path, recordBody)
-					if err != nil || status != tc.wantStatus {
-						t.Fatalf("status %d (error %v), want %d: %.300s", status, err, tc.wantStatus, body)
-					}
-					mu.Lock()
-					if calls != tc.calls {
-						t.Errorf("%d calls, want %d", calls, tc.calls)
-					}
-					mu.Unlock()
-					log := logs()
-					if status == http.StatusOK {
-						if body != answer {
-							t.Errorf("the answer has %d bytes, or other ones, want %d", len(body), len(answer))
+					if tc.size == limit {
+						if err != nil || status != http.StatusOK || body != answer {
+							t.Errorf("status %d (error %v) with %d bytes, want 200 with the complete answer", status, err, len(body))
 						}
 						return
 					}
-					if !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, "aaaa") {
-						t.Errorf("answer %.300s, want the reason, the hint, and nothing of the large answer", body)
+					if err != nil || status != http.StatusBadGateway || !strings.Contains(body, "larger than 32 MiB") || !strings.Contains(body, "may have been applied") || strings.Contains(body, answer[:64]) {
+						t.Errorf("answer %d %.300s (error %v), want 502 with the reason, the hint, and nothing of the large answer", status, body, err)
 					}
-					if !strings.Contains(log, `"msg":"answer from bunny.net is too large"`) || !strings.Contains(log, fmt.Sprintf(`"status":%d,"limit_bytes":33554432`, tc.status)) {
-						t.Errorf("no log line with the status and the limit: %.2000s", log)
+					if n := <-written; n > limit+margin {
+						t.Errorf("bunny.net could write %d bytes, want the proxy to stop reading at %d", n, limit)
 					}
-					if strings.Contains(log, "aaaa") {
+					log := logs()
+					if want := fmt.Sprintf(`"msg":"answer from bunny.net is too large","status":%d,"limit_bytes":33554432`, tc.status); !strings.Contains(log, want) {
+						t.Errorf("log %.2000s, want %s", log, want)
+					}
+					// Long enough that a random request ID cannot contain it.
+					if strings.Contains(log, answer[:64]) {
 						t.Error("a part of the large answer is in the log")
 					}
 				})

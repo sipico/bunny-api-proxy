@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -45,9 +46,9 @@ func TestClient_NoRedirects(t *testing.T) {
 			_, readErr := c.GetZone(context.Background(), 1)
 			_, writeErr := c.AddRecord(context.Background(), 1, &AddRecordRequest{})
 			for _, err := range []error{readErr, writeErr} {
-				var redirect *RedirectError
+				var redirect *UnusableStatusError
 				if !errors.As(err, &redirect) || redirect.StatusCode != http.StatusTemporaryRedirect {
-					t.Errorf("error %v, want a *RedirectError with status 307", err)
+					t.Errorf("error %v, want an *UnusableStatusError with status 307", err)
 				}
 			}
 			if n := received.Load(); n != 0 {
@@ -81,5 +82,26 @@ func TestClient_CompressedAnswerSize(t *testing.T) {
 	var tooLarge *TooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Errorf("error %v, want a *TooLargeError", err)
+	}
+}
+
+// TestLoggingTransport_ClosesBrokenBody: when the body cannot be read, nobody
+// else gets it, so LoggingTransport must close it. An open one keeps its
+// connection.
+func TestLoggingTransport_ClosesBrokenBody(t *testing.T) {
+	t.Parallel()
+	body := &bodyTracker{Reader: brokenReader{errors.New("gzip: invalid header")}}
+	lt := &LoggingTransport{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}, nil
+		}),
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://api.bunny.net/dnszone", nil)
+	if _, err := lt.RoundTrip(req); err == nil {
+		t.Error("want the error of the body")
+	}
+	if !body.closed {
+		t.Error("the body is not closed")
 	}
 }
