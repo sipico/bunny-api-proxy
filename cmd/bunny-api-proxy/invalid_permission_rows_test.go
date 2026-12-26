@@ -203,3 +203,33 @@ func TestInvalidPermissionRows(t *testing.T) {
 		})
 	}
 }
+
+// TestInvalidPermissionValuesAreRefused: the admin API stores no permission
+// with an empty or unknown value, wherever it is in the list.
+func TestInvalidPermissionValuesAreRefused(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newMatrixEnv(t)
+	const list, txt = `["list_records"]`, `["TXT"]`
+	for _, tc := range []struct{ actions, types, message string }{
+		{list, `[""]`, `Invalid record type: ""`},
+		{list, `["","TXT"]`, `Invalid record type: ""`},
+		{list, `["TXT",""]`, `Invalid record type: ""`},
+		{list, `["","SPF"]`, `Invalid record type: ""`},
+		{list, `["TXT","TXXT"]`, `Invalid record type: "TXXT"`},
+		{`[""]`, txt, `Invalid action: ""`},
+		{`["list_records",""]`, txt, `Invalid action: ""`},
+		{`["","create_zone"]`, txt, `Invalid action: ""`},
+	} {
+		for path, body := range map[string]string{
+			"/admin/api/tokens": fmt.Sprintf(`{"name":"new","zones":[%d],"actions":%s,"record_types":%s}`, e.otherZone, tc.actions, tc.types),
+			fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID): fmt.Sprintf(
+				`{"zone_id":%d,"allowed_actions":%s,"record_types":%s}`, e.otherZone, tc.actions, tc.types),
+		} {
+			status, answer := e.do(roleAdmin, http.MethodPost, path, body)
+			var got struct{ Message string }
+			if err := json.Unmarshal(answer, &got); err != nil || status != http.StatusBadRequest || got.Message != tc.message {
+				t.Errorf("POST %s %s: %d %s, want 400 %s", path, body, status, answer, tc.message)
+			}
+		}
+	}
+}

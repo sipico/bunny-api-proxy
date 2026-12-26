@@ -117,26 +117,27 @@ func DeprecatedRecordTypeWarnings(types []string) []string {
 	return out
 }
 
-// ValidateActions returns the first action that is not in ValidActions,
-// or "" if all actions are valid.
-func ValidateActions(actions []string) string {
+// ValidateActions returns the first action that is not in ValidActions.
+// ok is true if all are valid; the invalid one can be an empty string.
+func ValidateActions(actions []string) (invalid string, ok bool) {
 	for _, a := range actions {
 		if !ValidActions[a] {
-			return a
+			return a, false
 		}
 	}
-	return ""
+	return "", true
 }
 
 // ValidateRecordTypes returns the first record type that is not in
-// ValidRecordTypes, or "" if all record types are valid.
-func ValidateRecordTypes(types []string) string {
+// ValidRecordTypes. ok is true if all are valid; the invalid one can be an
+// empty string.
+func ValidateRecordTypes(types []string) (invalid string, ok bool) {
 	for _, t := range types {
 		if !ValidRecordTypes[t] {
-			return t
+			return t, false
 		}
 	}
-	return ""
+	return "", true
 }
 
 // ValidActionsList returns the valid actions, sorted, for error messages.

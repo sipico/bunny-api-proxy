@@ -378,7 +378,7 @@ func TestAuthzRecordTypes_NamesMatchSpec(t *testing.T) {
 		if got := auth.MapRecordTypeToString(typ); got != want {
 			t.Errorf("type %d: proxy calls it %q, bunny.net's spec %q", typ, got, want)
 		}
-		if invalid := auth.ValidateRecordTypes([]string{want}); invalid != "" {
+		if _, ok := auth.ValidateRecordTypes([]string{want}); !ok {
 			t.Errorf("type %d (%s) cannot be granted", typ, want)
 		}
 	}
