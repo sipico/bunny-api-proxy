@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
@@ -208,6 +210,54 @@ func TestAddRecord_NoLookup(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLookupFails: if the proxy cannot read the zone before a change, it sends
+// no change. The answer says so, and the log has no "change not confirmed".
+func TestLookupFails(t *testing.T) {
+	const zone = `"Records":[{"Id":10,"Type":3,"Name":"_acme-challenge","Value":"v"}]}`
+	for name, tc := range map[string]struct {
+		answer http.HandlerFunc
+		status int
+	}{
+		"503":            {answerAfter(0, http.StatusServiceUnavailable, ""), http.StatusBadGateway},
+		"no answer":      {answerAfter(time.Minute, http.StatusOK, ""), http.StatusGatewayTimeout},
+		"broken":         {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, http.StatusBadGateway},
+		"redirect":       {answerAfter(0, http.StatusFound, ""), http.StatusBadGateway},
+		"not readable":   {answerAfter(0, http.StatusOK, "{"), http.StatusBadGateway},
+		"another zone":   {answerAfter(0, http.StatusOK, `{"Id":2,"Domain":"b.example",`+zone), http.StatusBadGateway},
+		"without an ID":  {answerAfter(0, http.StatusOK, `{"Domain":"a.example",`+zone), http.StatusBadGateway},
+		"without a zone": {answerAfter(0, http.StatusOK, "null"), http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				var changes atomic.Int32
+				p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet {
+						changes.Add(1)
+					}
+					tc.answer(w, r)
+				})
+				if _, err := p.store.CreateTokenWithPermissions(t.Context(), "named", false, auth.HashToken("named"), nil, []*storage.Permission{{ZoneID: 1,
+					AllowedActions: []string{"add_record", "update_record", "delete_record"}, RecordTypes: []string{"TXT"}, RecordNames: []string{"_acme-challenge"}}}); err != nil {
+					t.Fatal(err)
+				}
+				for method, path := range map[string]string{http.MethodPut: "/dnszone/1/records", http.MethodPost: "/dnszone/1/records/10", http.MethodDelete: "/dnszone/1/records/10"} {
+					status, body, err := p.do(t, "named", method, path, recordBody)
+					if err != nil || status != tc.status || !strings.Contains(body, "Nothing was changed.") || strings.Contains(body, "may have been applied") {
+						t.Errorf("%s: %d %s (error %v), want %d and that nothing was changed", method, status, body, err, tc.status)
+					}
+				}
+				if n := changes.Load(); n != 0 {
+					t.Errorf("%d changes were sent to bunny.net", n)
+				}
+			})
+			if log := logs(); strings.Contains(log, "change not confirmed") {
+				t.Errorf("log: %s", log)
+			}
+		})
+	}
 }
 
 // TestHiddenRecord_RefusedRequests: a request that is refused because of what

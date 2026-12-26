@@ -149,6 +149,13 @@ func parseID(w http.ResponseWriter, r *http.Request, what string) (int64, bool) 
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
+	writeBunnyError(w, r, err, mayHaveBeenApplied)
+}
+
+// writeBunnyError is handleBunnyError with the text about the result of the
+// request, for the errors that do not say it: mayHaveBeenApplied or
+// nothingChanged.
+func writeBunnyError(w http.ResponseWriter, r *http.Request, err error, result string) {
 	logger := logging.FromContext(r.Context(), slog.Default())
 	var unusable *bunny.UnusableStatusError
 	var tooLarge *bunny.TooLargeError
@@ -181,17 +188,17 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		// their record. Writes are not retried (see bunny.RetryTransport).
 		logger.Error("bunny.net did not answer in time", "error", err)
 		writeError(w, http.StatusGatewayTimeout,
-			"bunny.net did not answer in time. "+mayHaveBeenApplied)
+			"bunny.net did not answer in time. "+result)
 	case isUpstreamServerError(err):
 		// bunny.net's own text can repeat the request. Only the debug log of
 		// bunny.LoggingTransport has it.
 		logger.Error("bunny.net server error", "status", upstreamStatus(err), "error", err)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an error (HTTP %d). %s", upstreamStatus(err), mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an error (HTTP %d). %s", upstreamStatus(err), result))
 	case isUpstreamUnreachable(err):
 		logger.Error("bunny.net unreachable", "error", err)
 		writeError(w, http.StatusBadGateway,
-			"could not reach bunny.net or the connection broke. "+mayHaveBeenApplied)
+			"could not reach bunny.net or the connection broke. "+result)
 	case errors.As(err, &unusable):
 		msg := "unexpected status from bunny.net"
 		if unusable.StatusCode >= 300 {
@@ -199,17 +206,17 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		logger.Error(msg, "status", unusable.StatusCode)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unusable.StatusCode, result))
 	case errors.As(err, &tooLarge):
 		logger.Error("answer from bunny.net is too large",
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, result))
 	case errors.As(err, &unreadable):
 		logger.Error("the answer from bunny.net is not readable", "method", r.Method,
 			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unreadable.StatusCode, "error", unreadable.Err)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, result))
 	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
 		logger.Warn("bunny.net refused the request without a message", "method", r.Method,
 			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
@@ -217,7 +224,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &unexpected):
 		logger.Error("unexpected status from bunny.net", "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
 		writeError(w, http.StatusBadGateway,
-			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
+			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, result))
 	default:
 		// Check if it's a structured APIError with a specific status code
 		if apiErr, ok := errors.AsType[*bunny.APIError](err); ok {
@@ -226,7 +233,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 				// success, or panic in WriteHeader (below 100).
 				logger.Error("unexpected status from bunny.net", "status", apiErr.StatusCode, "error", err)
 				writeError(w, http.StatusBadGateway,
-					fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", apiErr.StatusCode, mayHaveBeenApplied))
+					fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", apiErr.StatusCode, result))
 				return
 			}
 			// Forward the APIError status code (e.g., 400 for validation errors)
@@ -242,6 +249,10 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 // mayHaveBeenApplied is added when the proxy does not know the result: bunny.net
 // may have applied a change although it did not confirm it.
 const mayHaveBeenApplied = "If this request changes data, it may have been applied: check before retrying."
+
+// nothingChanged is added instead when the change was not sent to bunny.net,
+// see zoneBeforeChange.
+const nothingChanged = "Nothing was changed."
 
 // isRefusal reports a 4xx status that is about the client's own request, so
 // that the client can use it. Any other one (such as 407, 408 or 499) is about
@@ -291,6 +302,29 @@ func isUpstreamUnreachable(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
+// getZone reads a zone, and makes sure that the answer is that zone: a scoped
+// token must never see, or be checked with, a zone that it was not granted.
+func (h *Handler) getZone(ctx context.Context, id int64) (*bunny.Zone, error) {
+	zone, err := h.client.GetZone(ctx, id)
+	if err == nil && (zone == nil || zone.ID != id) {
+		return nil, &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
+			Message: fmt.Sprintf("the answer for zone %d is not that zone", id)}
+	}
+	return zone, err
+}
+
+// zoneBeforeChange reads the zone that a scoped token wants to change, for the
+// checks before the change. If it cannot, it writes the response and returns
+// nil: nothing was sent to bunny.net that changes anything.
+func (h *Handler) zoneBeforeChange(w http.ResponseWriter, r *http.Request, zoneID int64) *bunny.Zone {
+	zone, err := h.getZone(r.Context(), zoneID)
+	if err != nil {
+		writeBunnyError(w, r, err, nothingChanged)
+		return nil
+	}
+	return zone
+}
+
 // authorizeExistingRecord checks, for a scoped token, that the record it wants
 // to change or delete has a type and a name that its permission for the zone
 // allows. Without this a TXT-only token could delete or rewrite A or MX records
@@ -308,9 +342,8 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	if keyInfo == nil {
 		return "", true
 	}
-	zone, err := h.client.GetZone(r.Context(), zoneID)
-	if err != nil {
-		handleBunnyError(w, r, err)
+	zone := h.zoneBeforeChange(w, r, zoneID)
+	if zone == nil {
 		return "", false
 	}
 	// Before the search for the record: the answer is the same for every ID.
@@ -505,12 +538,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 				if i >= len(ids) {
 					return
 				}
-				zone, err := h.client.GetZone(ctx, ids[i])
-				if err == nil && (zone == nil || zone.ID != ids[i]) {
-					// Never show a zone that the token was not granted.
-					err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
-						Message: fmt.Sprintf("the answer for zone %d is not that zone", ids[i])}
-				}
+				zone, err := h.getZone(ctx, ids[i])
 				switch {
 				case err == nil:
 					zones[i] = zone
@@ -1070,12 +1098,8 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 		auth.RemoveAdminOnlyFields(req)
 	}
 	if auth.LimitsRecordNames(keyInfo, zoneID) {
-		zone, err := h.client.GetZone(r.Context(), zoneID)
-		if err != nil {
-			handleBunnyError(w, r, err)
-			return
-		}
-		if !h.authorizeNewName(w, r, auth.ActionAddRecord, zoneID, req.Name, zone) {
+		zone := h.zoneBeforeChange(w, r, zoneID)
+		if zone == nil || !h.authorizeNewName(w, r, auth.ActionAddRecord, zoneID, req.Name, zone) {
 			return
 		}
 	}

@@ -818,6 +818,8 @@ When the proxy receives an error from the bunny.net API:
 }
 ```
 
+For a scoped token, the proxy reads the zone first, before it changes or deletes a record, or adds one with a limit to names. If that fails, the message says `Nothing was changed.` instead.
+
 The proxy retries reads and deletes itself when bunny.net answers with 5xx: up to 3 times, after 1, 2 and 4 seconds, as far as the 30 seconds allow. It never retries after a timeout, and never retries writes (adding a record twice creates two records). It does not retry after a `429` either: that would hold your request and add load. Before retrying a write, check whether it was applied, for example by listing the records (`GET /dnszone/{zoneID}/records?type=3&search=_acme-challenge`).
 
 ---
