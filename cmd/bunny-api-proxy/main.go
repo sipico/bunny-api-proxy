@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -29,10 +30,26 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// version is logged at startup. It is set at build time by the release and
-// image workflows (go build -ldflags "-X main.version=2026.11.1"); a plain
-// go build reports "dev".
-var version = "dev"
+// noVersion is the version of a build that does not know its version.
+const noVersion = "dev"
+
+// version is set at build time by the release and image workflows and the
+// Dockerfile (go build -ldflags "-X main.version=2026.11.1"). For other builds
+// see buildVersion.
+var version = noVersion
+
+// buildVersion returns the version that is logged at startup: the one set at
+// build time, or else the one that Go writes into a binary built in a Git
+// repository (v0.0.0-<time>-<commit>).
+func buildVersion(set string, info *debug.BuildInfo) string {
+	if set != "" && set != noVersion {
+		return set
+	}
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return noVersion
+	}
+	return info.Main.Version
+}
 
 const (
 	// requestDeadline is the time for all work of one request, including
@@ -148,8 +165,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 
+	info, _ := debug.ReadBuildInfo() // nil if there is none
 	logger.Info("Server starting",
-		"version", version,
+		"version", buildVersion(version, info),
 		"logLevel", cfg.LogLevel,
 		"listenAddr", cfg.ListenAddr,
 	)

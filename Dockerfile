@@ -15,8 +15,13 @@ RUN go mod download
 # Copy source code
 COPY . .
 
+# The version in the startup log. The build context has no .git, so Go cannot
+# find it: docker build --build-arg VERSION="$(git rev-parse --short HEAD)" .
+ARG VERSION=dev
+
 # Build the binary (CGO disabled - using pure Go SQLite driver)
-RUN CGO_ENABLED=0 GOOS=linux go build -a -ldflags '-s -w' -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN CGO_ENABLED=0 GOOS=linux go build -a -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+	-o bunny-api-proxy ./cmd/bunny-api-proxy
 
 # An empty directory for the database
 RUN mkdir /data

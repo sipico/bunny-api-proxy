@@ -46,8 +46,9 @@ pre-commit-check: fmt-check
 	@echo "✅ All pre-commit checks passed! Safe to commit."
 
 # Build binary
+BINARY ?= bunny-api-proxy
 build:
-	go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+	go build -o $(BINARY) ./cmd/bunny-api-proxy
 
 # Setup development environment (run once after cloning)
 setup: install-hooks

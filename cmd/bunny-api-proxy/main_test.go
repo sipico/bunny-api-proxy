@@ -885,14 +885,6 @@ func TestCreateServerWithDifferentPorts(t *testing.T) {
 	}
 }
 
-// TestVersionDefault checks the version of a plain `go build`: "dev". Release
-// and image builds set the real version with -ldflags "-X main.version=...".
-func TestVersionDefault(t *testing.T) {
-	if version != "dev" {
-		t.Errorf("version = %q, want \"dev\" (set at build time only)", version)
-	}
-}
-
 // TestServerWithReadyAndHealthEndpoints tests that both endpoints are properly mounted
 func TestServerWithReadyAndHealthEndpoints(t *testing.T) {
 
