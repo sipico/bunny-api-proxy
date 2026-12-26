@@ -1046,17 +1046,21 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 	total := 0
 	for upstream.Page = 1; ; upstream.Page++ {
 		resp, err := h.client.ListRecords(r.Context(), zoneID, &upstream)
+		if err == nil && resp.HasMoreItems && len(resp.Items) == 0 {
+			err = &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "incomplete_list",
+				Message: fmt.Sprintf("page %d has no records, but says that there are more", upstream.Page)}
+		}
 		if err != nil {
 			handleBunnyError(w, r, err)
 			return
 		}
 		for _, record := range filterRecordsByPermission(resp.Items, auth.GetKeyInfo(r.Context()), zoneID) {
-			if total/perPage == page-1 {
+			if total/perPage == page-1 { // page*perPage could overflow
 				items = append(items, record)
 			}
 			total++
 		}
-		if !resp.HasMoreItems || len(resp.Items) == 0 {
+		if !resp.HasMoreItems {
 			break
 		}
 	}

@@ -40,6 +40,27 @@ func TestWrongAnswer_AnotherZone(t *testing.T) {
 	}
 }
 
+// TestWrongAnswer_EmptyPage: a page of records that is empty, but says that
+// there are more, gives 502. The records before it would look like the whole
+// list (issue #561).
+func TestWrongAnswer_EmptyPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
+			items := `{"Id":10,"Type":3,"Name":"n","Value":"v"}`
+			if r.URL.Query().Get("page") != "1" {
+				items = ""
+			}
+			_, _ = io.WriteString(w, `{"Items":[`+items+`],"TotalItems":2000,"HasMoreItems":true}`)
+		})
+		for _, key := range []string{p.scoped, p.admin} {
+			status, body, err := p.do(t, key, http.MethodGet, "/dnszone/1/records", "")
+			if err != nil || status != http.StatusBadGateway {
+				t.Errorf("admin %t: %d %s (%v), want 502", key == p.admin, status, body, err)
+			}
+		}
+	})
+}
+
 // TestWrongAnswer_RecordWithoutType: a record without a type is not an A
 // record, although that type is number 0. A token for A records does not see
 // it and cannot delete or change it.

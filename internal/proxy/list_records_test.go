@@ -126,6 +126,7 @@ func TestHandleListRecords_Paging(t *testing.T) {
 		{"page=2&perPage=5", "[6 7]", false, 2, 7},
 		{"page=3&perPage=5", "[]", false, 3, 7}, // past the end: empty, not an error
 		{"page=9223372036854775807", "[]", false, math.MaxInt64, 7},
+		{"page=2305843009213693953&perPage=8", "[]", false, 1<<61 + 1, 7}, // (page-1)*perPage overflows to 0
 	} {
 		_, resp, _ := listRecords(t, &fakeUpstream{records: upstreamRecords()}, tc.query, nil)
 		if fmt.Sprint(ids(resp.Items)) != tc.wantIDs || resp.HasMoreItems != tc.wantMore ||
