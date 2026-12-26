@@ -42,8 +42,9 @@ func RequestLogging(logger *slog.Logger) func(http.Handler) http.Handler {
 // most maxLoggedBody is kept and logged; the handler gets all of it.
 //
 // Parameters:
-// - logger: slog.Logger instance for writing logs
-// - allowlist: Fields to preserve in JSON bodies (nil = log everything)
+//   - logger: slog.Logger instance for writing logs
+//   - allowlist: Fields to preserve in JSON bodies (nil = log everything except
+//     the environment variables of Script records)
 //
 // Logs include:
 // - Request: method, URL, headers (masked), body (masked), query params
@@ -184,7 +185,7 @@ func maskBody(body []byte, allowlist []string) string {
 	// Mask JSON body with allowlist
 	maskedBody := logging.MaskJSONBody(body, allowlist)
 
-	return string(maskedBody)
+	return string(logging.MaskEnvironmentVariables(maskedBody))
 }
 
 // cutOff returns the first n bytes of body, without a last UTF-8 character

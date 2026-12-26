@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // LoggingTransport wraps an http.RoundTripper and logs all HTTP interactions.
-// It redacts sensitive headers like AccessKey and Authorization.
+// It redacts sensitive headers like AccessKey and Authorization, and the
+// environment variables of Script records.
 type LoggingTransport struct {
 	Transport http.RoundTripper
 	Logger    *slog.Logger
@@ -58,7 +60,7 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			"method", req.Method,
 			"url", req.URL.String(),
 			"headers", reqHeaders,
-			"body", string(reqBodyBytes),
+			"body", string(logging.MaskEnvironmentVariables(reqBodyBytes)),
 		)
 	}
 
@@ -91,7 +93,7 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	respBody := "(not read: unexpected status)"
 	if isDebug && !unusable {
 		read, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
-		respBody = string(read)
+		respBody = string(logging.MaskEnvironmentVariables(read))
 		var rest io.Reader = resp.Body
 		if readErr != nil {
 			respBody += fmt.Sprintf(" (broke off: %v)", readErr)

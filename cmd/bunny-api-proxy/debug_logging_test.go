@@ -206,3 +206,40 @@ func TestDebugLogging_SameAnswerForOversizedBody(t *testing.T) {
 		}
 	}
 }
+
+// TestDebugLogging_EnvironmentVariablesAreMasked: the variables of a Script
+// record can be secrets. bunny.net and the admin get them, the log does not,
+// neither from the client's request nor from the calls to bunny.net.
+func TestDebugLogging_EnvironmentVariablesAreMasked(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	logs := captureStdout(t)
+	e := newMatrixEnv(t)
+	e.setLogLevel(t, "debug")
+
+	const secret = "value-of-a-variable"
+	zone := fmt.Sprintf("/dnszone/%d", e.allowedZone)
+	status, body := e.do(roleAdmin, http.MethodPut, zone+"/records",
+		`{"Type":11,"Name":"script-record","Value":"v","EnviromentalVariables":[{"Name":"KEY","Value":"`+secret+`"}]}`)
+	if status != http.StatusCreated || !strings.Contains(string(body), secret) {
+		t.Fatalf("add record: %d %s", status, body)
+	}
+	if status, body := e.do(roleAdmin, http.MethodGet, zone, ""); status != http.StatusOK || !strings.Contains(string(body), secret) {
+		t.Fatalf("read zone: %d %s", status, body)
+	}
+
+	seen := map[string]bool{}
+	for line := range strings.Lines(logs()) {
+		if strings.Contains(line, secret) {
+			t.Errorf("a value is in the log: %s", line)
+		}
+		var entry struct{ Msg, Body string }
+		if json.Unmarshal([]byte(line), &entry) == nil && strings.Contains(entry.Body, "script-record") {
+			seen[entry.Msg] = true
+		}
+	}
+	for _, msg := range []string{"HTTP Request", "HTTP Response", "Bunny API request", "Bunny API response"} {
+		if !seen[msg] {
+			t.Errorf("no %q with the rest of the record in the log", msg)
+		}
+	}
+}

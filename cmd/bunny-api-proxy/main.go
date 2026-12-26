@@ -230,8 +230,9 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	proxyAuthenticator := auth.NewAuthenticator(store, bootstrapService)
 	// Chain authentication and permission checking middleware. Debug logging of
 	// headers and bodies sits in between: only for authenticated requests, but
-	// also for those the permission check refuses. No allowlist: the DNS API
-	// has no secrets.
+	// also for those the permission check refuses. No allowlist: the only
+	// secrets in the DNS API are the environment variables of Script records,
+	// which are always masked.
 	debugLogging := appmiddleware.HTTPLogging(logger, nil)
 	proxyAuthChain := func(next http.Handler) http.Handler {
 		return proxyAuthenticator.Authenticate(debugLogging(proxyAuthenticator.CheckPermissions(next)))
