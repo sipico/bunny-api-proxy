@@ -172,7 +172,8 @@ type Request struct {
 	NoRecordType bool
 
 	// AdminOnlyFields are the fields in the body of an add_record or
-	// update_record that a scoped token may not set.
+	// update_record that a scoped token may not send with this value. For an
+	// update the handler checks the rest, see ChangedAdminOnlyFields.
 	AdminOnlyFields []string
 }
 
