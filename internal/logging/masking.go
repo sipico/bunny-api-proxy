@@ -12,14 +12,15 @@ import (
 // Returns the redacted value suitable for logging.
 //
 // Rules:
-// - Password/secret headers: "[REDACTED]" (no partial reveal)
+// - Password/secret headers and cookies: "[REDACTED]" (no partial reveal)
 // - Token/API key headers: "****" + last4chars (e.g., "****ab3f")
 // - Other headers: returned unchanged
 func MaskHeader(name, value string) string {
 	lowerName := strings.ToLower(name)
 
-	// Password/secret headers - full redaction
-	if strings.Contains(lowerName, "password") ||
+	// Password/secret headers and cookies - full redaction
+	if lowerName == "cookie" || lowerName == "set-cookie" ||
+		strings.Contains(lowerName, "password") ||
 		strings.Contains(lowerName, "secret") ||
 		strings.Contains(lowerName, "private-key") {
 		return "[REDACTED]"
@@ -27,6 +28,7 @@ func MaskHeader(name, value string) string {
 
 	// Token/API key headers - show last 4 chars
 	if lowerName == "authorization" ||
+		lowerName == "proxy-authorization" ||
 		lowerName == "accesskey" ||
 		lowerName == "x-api-key" ||
 		lowerName == "x-access-key" {
@@ -122,9 +124,9 @@ func maskJSONValue(value any, allowlist map[string]bool) any {
 }
 
 // environmentVariables matches the EnviromentalVariables of a record (bunny.net's
-// spelling) up to the end of the array, or of a body that was cut off.
+// spelling, or the correct one) up to the end of the array, or of a body that was cut off.
 var environmentVariables = regexp.MustCompile(
-	`(?is)("EnviromentalVariables"\s*:\s*)\[(?:[^\]"]|"(?:[^"\\]|\\.)*(?:"|\\?$))+(?:\]|$)`)
+	`(?is)("Environ?mentalVariables"\s*:\s*)\[(?:[^\]"]|"(?:[^"\\]|\\.)*(?:"|\\?$))+(?:\]|$)`)
 
 // MaskEnvironmentVariables redacts the environment variables of Script records
 // in a DNS API body: they are settings of an edge script and can be secrets.

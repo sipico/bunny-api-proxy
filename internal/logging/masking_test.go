@@ -23,6 +23,9 @@ func TestMaskHeader(t *testing.T) {
 		{"authorization bearer", "Authorization", "Bearer token-value-1234", "****1234"},
 		{"accesskey header", "AccessKey", "api-key-12345678", "****5678"},
 		{"x-api-key header", "X-Api-Key", "mykey123", "****y123"},
+		{"proxy authorization", "Proxy-Authorization", "Basic abcdef1234", "****1234"},
+		{"cookie", "Cookie", "session=abc", "[REDACTED]"},
+		{"set-cookie", "Set-Cookie", "session=abc; Secure", "[REDACTED]"},
 		{"short token", "AccessKey", "abc", "****"},
 
 		// Case insensitive
@@ -394,6 +397,9 @@ func TestMaskEnvironmentVariables(t *testing.T) {
 				t.Errorf("cut off after %d bytes: %s", n, got)
 			}
 		}
+	}
+	if got := string(MaskEnvironmentVariables([]byte(`{"EnvironmentalVariables":[{"Value":"hidden"}]}`))); strings.Contains(got, secret) {
+		t.Errorf("correct spelling: %s", got)
 	}
 	// The body of a client may use another case, as in Go's JSON decoder.
 	if got := string(MaskEnvironmentVariables([]byte(`{"enviromentalvariables" : [{"Value":"hidden"}]}`))); strings.Contains(got, secret) {
