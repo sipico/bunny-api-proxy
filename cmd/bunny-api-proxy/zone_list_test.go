@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -400,4 +401,25 @@ func TestZoneList_AFewAtATime(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestZoneFields_ScopedToken: a scoped token sees every field that bunny.Zone
+// has, so a new one there needs a decision: if it is about more than the zone
+// and its records, hide it as scopedRecord does. For a new field of a record,
+// TestRecordFields_Answers fails.
+func TestZoneFields_ScopedToken(t *testing.T) {
+	want := []string{"CertificateKeyType", "CustomNameserversEnabled", "DateCreated", "DateModified", "DnsSecEnabled", "Domain", "Id",
+		"LogAnonymizationType", "LoggingEnabled", "LoggingIPAnonymizationEnabled", "Nameserver1", "Nameserver2", "NameserversDetected",
+		"NameserversNextCheck", "Records", "SoaEmail"}
+	synctest.Test(t, func(t *testing.T) {
+		p := newTimeoutProxy(t, "error", answerAfter(0, http.StatusOK, `{"Id":1,"Domain":"a.example","FieldThatIsNotInTheSpec":"secret"}`))
+		status, body, err := p.do(t, p.scoped, http.MethodGet, "/dnszone/1", "")
+		var zone map[string]any
+		if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &zone) != nil {
+			t.Fatalf("%d %s (%v)", status, body, err)
+		}
+		if got := slices.Sorted(maps.Keys(zone)); !slices.Equal(got, want) {
+			t.Errorf("fields %v, want %v", got, want)
+		}
+	})
 }
