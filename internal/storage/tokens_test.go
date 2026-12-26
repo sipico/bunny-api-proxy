@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -1134,6 +1136,27 @@ func TestPing(t *testing.T) {
 	err = s.Ping(ctx)
 	if err != nil {
 		t.Errorf("Ping failed on healthy database: %v", err)
+	}
+}
+
+// TestPingDamagedDatabase: a "SELECT 1" works with a damaged database, while
+// every request with a token fails.
+func TestPingDamagedDatabase(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "proxy.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer s.Close()
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatalf("Truncate failed: %v", err)
+	}
+	if err := s.Ping(t.Context()); err == nil {
+		t.Error("expected Ping to fail with a damaged database, got nil")
+	}
+	if _, err := s.ListTokens(t.Context()); err == nil {
+		t.Fatal("the database still works: this test damages nothing")
 	}
 }
 

@@ -2,28 +2,21 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 )
 
-// Ping verifies database connectivity with a lightweight query.
-// It executes "SELECT 1" to check if the database is accessible without
-// loading any data or performing table scans.
+// Ping checks that the database can be read, for /ready and /admin/ready.
 //
-// This is used by health check endpoints (/ready and /admin/ready) to verify
-// the database is operational without the overhead of ListTokens().
+// It reads one row of the table that every request with a token needs. A
+// "SELECT 1" is not enough: SQLite answers that without looking at the file, so
+// it also works with a damaged one.
 func (s *SQLiteStorage) Ping(ctx context.Context) error {
-	// Use a simple SELECT 1 query to verify database connectivity
-	// This is much cheaper than ListTokens() which does a full table scan
-	var result int
-	err := s.db.QueryRowContext(ctx, "SELECT 1").Scan(&result)
-	if err != nil {
+	var id int64
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM tokens LIMIT 1").Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { // no tokens yet is fine
 		return fmt.Errorf("database ping failed: %w", err)
 	}
-
-	// Verify the result is correct (should be 1)
-	if result != 1 {
-		return fmt.Errorf("database ping returned unexpected result: %d", result)
-	}
-
 	return nil
 }
