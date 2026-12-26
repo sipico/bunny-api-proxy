@@ -630,7 +630,7 @@ Invalid values get `400`.
 
 **Scoped tokens** only see the records they may access, by type and by [name](#record-names). `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list. The proxy applies `search` itself for a scoped token, and does not send it to bunny.net: the time that the answer takes says nothing about the names of hidden records.
 
-**Large zones:** for each request, the proxy reads all matching records from bunny.net, 1000 at a time, also if you ask for one page. There is no maximum number of records, but everything together must be done within 30 seconds. If not, the answer is `504`, never a part of the list. `type` makes the list shorter, and `search` does with an admin token. For a token with only one record type, the proxy always reads only that type. bunny.net's [default limit](https://docs.bunny.net/dns/limits) is 5,000 records per zone.
+**Large zones:** for each request, the proxy reads all matching records from bunny.net, 1000 at a time, also if you ask for one page. There is no maximum number of records, but everything together must be done within 30 seconds. If not, the answer is `504`, never a part of the list. `type` makes the list shorter, except for a token that is limited to record names. `search` makes it shorter only with an admin token. For a token with only one record type, the proxy always reads only that type. bunny.net's [default limit](https://docs.bunny.net/dns/limits) is 5,000 records per zone.
 
 **Example Request:**
 ```bash

@@ -425,6 +425,7 @@ func TestMaskEnvironmentVariables_UnusualForms(t *testing.T) {
 		`{"EnviromentalVariables":[{"KEY":"hidden"],"a"}`: `{"EnviromentalVariables":"[REDACTED]"`,
 		`" {"EnviromentalVariables":["hidden"]}`:          `" {"EnviromentalVariables":"[REDACTED]"}`,
 		`{"EnviromentalVariables":"hidden\`:               `{"EnviromentalVariables":"[REDACTED]"`,
+		`{"a\"EnviromentalVariables":["hidden"]}`:         `{"a\"EnviromentalVariables":"[REDACTED]"}`,
 		// Nothing to hide
 		`{"EnviromentalVariables":[ ],"Ttl":5}`:    `{"EnviromentalVariables":[ ],"Ttl":5}`,
 		`{"EnviromentalVariables":null}`:           `{"EnviromentalVariables":null}`,

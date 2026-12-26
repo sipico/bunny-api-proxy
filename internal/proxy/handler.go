@@ -1059,7 +1059,8 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 	keyInfo := auth.GetKeyInfo(r.Context())
 	upstream := wanted
 	if keyInfo != nil {
-		upstream = scopedListOptions(wanted, auth.PermittedRecordTypes(keyInfo, zoneID))
+		upstream = scopedListOptions(wanted, keyInfo, zoneID)
+		wanted.Search = strings.ToLower(wanted.Search) // for matches
 	}
 
 	// Read every matching record from bunny.net, count the visible ones, and
@@ -1104,24 +1105,27 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 // in it, also of those that the token may not see. With the search text of the
 // token in it, the token could find out the names of hidden records by trying
 // texts, and with a type that it may not use, how many of them there are. So
-// the search text is never sent, and only a type that the token may use. A
-// token with only one type always gets the same list, whatever it asks for.
-func scopedListOptions(wanted bunny.ListRecordsOptions, permitted []int) bunny.ListRecordsOptions {
+// the search text is never sent, and a type only if the token may see all
+// records of it: not if its permission is limited to names. A token with only
+// one type always gets the same list, whatever it asks for.
+func scopedListOptions(wanted bunny.ListRecordsOptions, keyInfo *auth.KeyInfo, zoneID int64) bunny.ListRecordsOptions {
+	permitted := auth.PermittedRecordTypes(keyInfo, zoneID)
 	wanted.Search = ""
 	switch {
 	case len(permitted) == 1:
 		wanted.Type = &permitted[0]
-	case wanted.Type != nil && !slices.Contains(permitted, *wanted.Type):
+	case auth.LimitsRecordNames(keyInfo, zoneID), wanted.Type != nil && !slices.Contains(permitted, *wanted.Type):
 		wanted.Type = nil
 	}
 	return wanted
 }
 
 // matches reports whether bunny.net would have the record in a list with these
-// options. Its search looks for the text in the name, in upper or lower case.
+// options. Its search looks for the text in the name, in upper or lower case;
+// opts.Search must be in lower case.
 func matches(record bunny.Record, opts bunny.ListRecordsOptions) bool {
 	return (opts.Type == nil || record.Type == *opts.Type) &&
-		strings.Contains(strings.ToLower(text(record.Name)), strings.ToLower(opts.Search))
+		strings.Contains(strings.ToLower(text(record.Name)), opts.Search)
 }
 
 // logRecordChange logs which token changed a record, without its value. An

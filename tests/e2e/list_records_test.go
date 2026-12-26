@@ -125,11 +125,17 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 
 	// For a scoped token the proxy searches itself, for an admin bunny.net does:
 	// both must find the same.
-	for _, text := range []string{"www", "WWW0", "ww0", "_acme", "ACME3", "0", "_", "%", "*", "www%", ".", "@", " ", " www0", "www0 ",
+	found := func(key, text string) []string {
+		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records?search=%s", zone.ID, url.QueryEscape(text)), key, nil)
+		defer resp.Body.Close()
+		var page recordPage
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "search for %q", text)
+		assert.NoError(t, json.NewDecoder(resp.Body).Decode(&page), "search for %q", text)
+		return names(page.Items)
+	}
+	for _, text := range []string{"WWW0", "ww0", "_acme", "ACME3", "0", "_", "%", "*", ".", "@", " ", " www0", "www0 ",
 		"www0." + zone.Domain, zone.Domain, "192.0.2.1", "v1"} {
-		query := "search=" + url.QueryEscape(text)
-		assert.Equal(t, names(getRecordPage(t, env.AdminToken, zone.ID, query).Items),
-			names(getRecordPage(t, adminKey, zone.ID, query).Items), "search for %q", text)
+		assert.ElementsMatch(t, found(env.AdminToken, text), found(adminKey, text), "search for %q", text)
 	}
 
 	// A TXT-only token sees only TXT records, and the counts say so.

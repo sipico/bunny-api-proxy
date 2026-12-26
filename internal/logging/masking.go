@@ -134,7 +134,9 @@ const maxNameLiteral = len(`\u0045`)*len("EnvironmentalVariables") + len(`""`)
 // It works on the text, so that the rest of the body is logged as it was sent,
 // also when it is cut off or not valid JSON. The name counts as in Go's JSON
 // decoder: in upper or lower case, and with escaped characters. The value is
-// redacted whatever it is, except null and an empty list.
+// redacted whatever it is, except null and an empty list. A name that ends in
+// this name after an escaped quote is redacted too: rather that, than missing
+// one in a body that is not valid JSON.
 func MaskEnvironmentVariables(body []byte) []byte {
 	var out []byte
 	done := 0 // body[:done] is in out
@@ -164,6 +166,9 @@ func MaskEnvironmentVariables(body []byte) []byte {
 // environmentVariablesValue returns where the value of the environment
 // variables starts if their name starts at body[i], or else -1.
 func environmentVariablesValue(body []byte, i int) int {
+	if i+1 == len(body) || strings.IndexByte(`eE\`, body[i+1]) < 0 {
+		return -1 // the usual case, without decoding
+	}
 	length := bytes.IndexByte(body[i+1:min(len(body), i+maxNameLiteral)], '"')
 	if length < 0 {
 		return -1

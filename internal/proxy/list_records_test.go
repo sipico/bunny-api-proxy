@@ -182,6 +182,8 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 	}
 	named := key("TXT")
 	named.Permissions[0].RecordNames = []string{"r1", "r3"}
+	namedTwo := key("TXT", "A")
+	namedTwo.Permissions[0].RecordNames = []string{"r1", "r3"}
 	const everyType = -1
 	for _, tc := range []struct {
 		name, query string
@@ -197,6 +199,9 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 		{"one type, type and search", "type=3&search=r5", key("TXT"), 3, "[5]"},
 		{"names, search for a hidden record", "search=r5", named, 3, "[]"},
 		{"names, search", "search=r", named, 3, "[1 3]"},
+		{"names and two types", "", namedTwo, everyType, "[1 3]"},
+		{"names and two types, one asked for", "type=3", namedTwo, everyType, "[1 3]"},
+		{"names and two types, hidden records", "type=0", namedTwo, everyType, "[]"},
 		{"two types", "", key("TXT", "MX"), everyType, "[1 3 5 7]"},
 		{"two types, one asked for", "type=3", key("TXT", "MX"), 3, "[1 3 5 7]"},
 		{"two types, other one", "type=4", key("TXT", "MX"), 4, "[]"},
