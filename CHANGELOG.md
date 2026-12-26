@@ -39,12 +39,13 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
   |--------|-----|
   | `rate(bunny_proxy_requests_total{status="Bad Gateway"}[5m])` | `rate(bunny_proxy_requests_total{status="502"}[5m])` |
   | `rate(bunny_proxy_requests_total{status=~"Internal Server Error\|Bad Gateway\|Service Unavailable\|Gateway Timeout"}[5m])` | `rate(bunny_proxy_requests_total{status=~"5.."}[5m])` |
-  | `status="UNKNOWN"`: a status without a text | Its code: `499` for a client that disconnected |
+  | `status="Bad Gateway"` for a client that disconnected | `status="499"` |
+  | `status="UNKNOWN"` for another code without a text | Its code |
 
   For a graph that also shows the time before the upgrade, use both: `status=~"Bad Gateway|502"`.
 - **`bunny_proxy_auth_failures_total` now counts.** It never did. It counts every request that is refused because of its key or its permissions, by the same `reason` as in the log.
 - **`bunny_proxy_info` has the version of the proxy.** It always said `1.0.0`.
-- **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) work.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. If you copied them, replace them. There are two new ones about refused requests.
+- **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) use metrics that exist.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. If you copied them, replace them. `HighErrorRate` now also fires when one short run of a certificate client fails. Prometheus cannot see the first errors of a kind after a start of the proxy, so also alert on level `ERROR` in the log. There are two new alerts about refused requests.
 
 ### Fixes
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.

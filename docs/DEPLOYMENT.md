@@ -1058,6 +1058,8 @@ Then create dashboards in Kibana to visualize:
 
 ### Alerting Rules (Example)
 
+The metrics start at 0 with each start of the proxy, and a series for an error appears only with that error. So use these rules together with the [alerts on the log](#alerts-on-the-log), which also see the first error.
+
 ```yaml
 # Prometheus alerting rules
 groups:
@@ -1070,20 +1072,24 @@ groups:
           summary: "Bunny API Proxy is down"
 
       - alert: BunnyAPIProxyNotReady
-        # Needs something that asks /ready, such as the readinessProbe in Kubernetes
+        # Needs something that asks /ready, such as the readinessProbe in Kubernetes.
+        # The health check of the Docker image is not enough: it asks /health
         expr: sum by (instance) (increase(bunny_proxy_requests_total{path="/ready",status="503"}[2m])) > 0
         for: 1m
         annotations:
           summary: "Bunny API Proxy is not ready (database issue)"
 
       - alert: HighErrorRate
-        # More than 5% of the requests, without the health checks
+        # More than 5% of the requests in 15 minutes. Without "for", so that it also
+        # fires when one short run of a certificate client fails. Health checks and
+        # what scanners cause (401, unknown paths) do not count.
+        # Prometheus cannot see the first errors of a kind (method, path and status)
+        # after a start of the proxy: also alert on level ERROR in the log
         expr: |
-          sum by (instance) (rate(bunny_proxy_requests_total{status=~"5..",path!~"/health|/ready"}[5m]))
-            / sum by (instance) (rate(bunny_proxy_requests_total{path!~"/health|/ready"}[5m])) > 0.05
-        for: 5m
+          sum by (instance) (increase(bunny_proxy_requests_total{status=~"5..",path!~"/health|/ready"}[15m]))
+            / sum by (instance) (increase(bunny_proxy_requests_total{status!="401",path!~"/health|/ready|unmatched"}[15m])) > 0.05
         annotations:
-          summary: "High error rate detected"
+          summary: "High error rate: more than 5% of the requests failed"
 
       - alert: BunnyAPIProxyTokenRefused
         expr: sum by (instance, reason) (increase(bunny_proxy_auth_failures_total{reason=~"permission_denied|expired"}[5m])) > 0
