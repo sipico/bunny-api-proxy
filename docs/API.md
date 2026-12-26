@@ -79,7 +79,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 Get information about the currently authenticated token or master key.
 
-**Authentication:** AccessKey required (any valid token or master key)
+**Authentication:** AccessKey required: any valid token, or the bunny.net key as long as no admin token exists
 **Response:** 200 OK
 
 **Example Request:**
@@ -136,7 +136,7 @@ This endpoint is useful for:
 
 List all tokens, admin and scoped. The answer never has the tokens themselves. `expires_at` is only there for a token that expires.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Example Request:**
@@ -169,7 +169,7 @@ curl -X GET http://localhost:8080/admin/api/tokens \
 
 Create a new admin or scoped token.
 
-**Authentication:** AccessKey required (admin token), or bunny.net master API key during bootstrap
+**Authentication:** Admin token required. During bootstrap the bunny.net key works instead, but only to create an admin token
 **Response:** 201 Created
 
 **Request Body (Admin Token):**
@@ -266,7 +266,7 @@ Older versions stored more than one permission for a zone. Those stay as they ar
 
 Get one token with its permissions. The token itself is never returned.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Path Parameters:** `id` - The token ID
 **Response:** 200 OK
 
@@ -294,13 +294,15 @@ curl -X GET http://localhost:8080/admin/api/tokens/2 \
 }
 ```
 
+The answer also has `expires_at` if the token has an expiry date, and `warnings` if a permission has something to fix, such as the old record type `SPF`. An admin token, or a token without permissions, has no `permissions`.
+
 ---
 
 #### DELETE /admin/api/tokens/{id}
 
 Delete an admin or scoped token, with its permissions.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Path Parameters:** `id` - The token ID
 **Response:** 204 No Content, or 409 `cannot_delete_last_admin` for the only admin token: create another one first
 
@@ -318,7 +320,7 @@ curl -X DELETE http://localhost:8080/admin/api/tokens/1 \
 
 Change the runtime log level.
 
-**Authentication:** AccessKey required
+**Authentication:** Admin token required
 **Response:** 200 OK
 
 **Request Body:**
