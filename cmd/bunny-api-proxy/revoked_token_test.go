@@ -402,3 +402,21 @@ func TestRevoked_AdminAPILog(t *testing.T) {
 		t.Errorf("no line with reason invalid and token_id 3:\n%s", logs())
 	})
 }
+
+// TestRevoked_RepeatedDeleteCannotCheck: the same, but the database fails before
+// the proxy tries again. The answer must not say that nothing was changed.
+func TestRevoked_RepeatedDeleteCannotCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		deletes := 0
+		var p *timeoutProxy
+		p = newTimeoutProxy(t, "error", func(w http.ResponseWriter, _ *http.Request) {
+			deletes++
+			_ = p.store.Close()
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		status, body, err := p.do(t, p.admin, http.MethodDelete, "/dnszone/1", "")
+		if err != nil || status != http.StatusInternalServerError || !strings.Contains(body, "it may have been applied") || deletes != 1 {
+			t.Errorf("status %d %s (%v), %d deletes at bunny.net; want 500, not known if it was applied, and 1", status, body, err, deletes)
+		}
+	})
+}
