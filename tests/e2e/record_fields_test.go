@@ -127,3 +127,26 @@ func TestE2E_RecordFields_AdminOnly(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	assert.Contains(t, string(answer), "PullZoneId")
 }
+
+// TestE2E_RecordFields_CNAMEOfTheZone: the type of a CNAME record for the zone
+// itself, added with a token for CNAME records only. DNS has no such records,
+// so bunny.net could store another type (such as Flatten).
+//
+// If this fails with 502, bunny.net does that, and the proxy's check in
+// answerRecord (internal/proxy) refuses a correct answer. The log has the type
+// that was stored. Then change that check and internal/testutil/mockbunny.
+func TestE2E_RecordFields_CNAMEOfTheZone(t *testing.T) {
+	env := testenv.Setup(t)
+	zone := env.CreateTestZones(t, 1)[0]
+	key := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"CNAME"})
+	// "@" is the zone itself. An empty name is refused for a new record.
+	status, answer := sendRecord(t, "PUT", fmt.Sprintf("/dnszone/%d/records", zone.ID), key,
+		map[string]any{"Type": 2, "Name": "@", "Value": "target.example.com", "Ttl": 300})
+	// Read it first, so that the log has the type whatever the answer was.
+	stored := getRecordPage(t, env.AdminToken, zone.ID, "").Items
+	t.Logf("add a CNAME for the zone itself: %d %s, stored: %+v", status, answer, stored)
+	require.Equal(t, http.StatusCreated, status, "%s", answer)
+	var added recordItem
+	require.NoError(t, json.Unmarshal(answer, &added))
+	assert.Equal(t, []recordItem{added}, stored, "the answer and the stored record")
+}

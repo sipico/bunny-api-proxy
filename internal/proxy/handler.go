@@ -303,7 +303,8 @@ func isUpstreamUnreachable(err error) bool {
 }
 
 // getZone reads a zone, and makes sure that the answer is that zone: a scoped
-// token must never see, or be checked with, a zone that it was not granted.
+// token must never see, or be checked with, a zone that it was not granted, and
+// an admin must not work on the wrong one.
 func (h *Handler) getZone(ctx context.Context, id int64) (*bunny.Zone, error) {
 	zone, err := h.client.GetZone(ctx, id)
 	if err == nil && (zone == nil || zone.ID != id) {
@@ -350,35 +351,41 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	if update != nil && update.Name != nil && !h.authorizeNewName(w, r, auth.ActionUpdateRecord, zoneID, update.Name, zone) {
 		return nil, false
 	}
-	for _, rec := range zone.Records {
+	refused := func(rec *bunny.Record, msg string, attrs ...any) {
+		action := auth.ActionUpdateRecord
+		if update == nil {
+			action = auth.ActionDeleteRecord
+		}
+		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs, "action", string(action),
+			"zone_id", zoneID, "record_id", recordID, "record_type", auth.MapRecordTypeToString(rec.Type), "name", text(rec.Name))...)
+	}
+	// It does not stop at the first one: if two records had the same ID, the
+	// change could be for either of them.
+	for i := range zone.Records {
+		rec := &zone.Records[i]
 		if rec.ID != recordID {
 			continue
 		}
-		recType := auth.MapRecordTypeToString(rec.Type)
-		refused := func(msg string, attrs ...any) {
-			action := auth.ActionUpdateRecord
-			if update == nil {
-				action = auth.ActionDeleteRecord
-			}
-			auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs,
-				"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType, "name", text(rec.Name))...)
-		}
-		if why := auth.RecordRefusal(keyInfo, zoneID, &rec); why != "" {
-			refused(why)
+		if why := auth.RecordRefusal(keyInfo, zoneID, rec); why != "" {
+			refused(rec, why)
+			existing = nil
 			break
 		}
-		if update != nil {
-			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
-				refused("permission denied", "fields", strings.Join(changed, ", "))
-				auth.WriteAdminOnlyFields(w, changed)
-				return nil, false
-			}
-			auth.RemoveAdminOnlyFields(update)
-		}
-		return &rec, true
+		existing = rec
 	}
-	writeError(w, http.StatusNotFound, "resource not found")
-	return nil, false
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "resource not found")
+		return nil, false
+	}
+	if update != nil {
+		if changed := auth.ChangedAdminOnlyFields(update, existing); len(changed) > 0 {
+			refused(existing, "permission denied", "fields", strings.Join(changed, ", "))
+			auth.WriteAdminOnlyFields(w, changed)
+			return nil, false
+		}
+		auth.RemoveAdminOnlyFields(update)
+	}
+	return existing, true
 }
 
 // authorizeNewName checks the name that a scoped token gives a record in this
@@ -422,13 +429,24 @@ func scopedRecord(record bunny.Record) bunny.Record {
 	return record
 }
 
-// answerRecord returns bunny.net's answer to an added or updated record as
-// the token of the request may see it.
-func answerRecord(r *http.Request, record *bunny.Record) *bunny.Record {
-	if auth.GetKeyInfo(r.Context()) == nil {
-		return record
+// answerRecord returns bunny.net's answer to an added or updated record, nil if
+// it has none, as the token of the request may see it. A record that a scoped
+// token may not see is not the one that it added or updated: that is an error,
+// as in getZone. status is the status of the answer.
+func answerRecord(r *http.Request, zoneID int64, record *bunny.Record, status int) (*bunny.Record, error) {
+	keyInfo := auth.GetKeyInfo(r.Context())
+	if keyInfo == nil || record == nil {
+		return record, nil
 	}
-	return new(scopedRecord(*record))
+	checked := *record
+	if checked.Name == nil {
+		checked.Name = new("") // the zone itself, as in the request
+	}
+	if auth.RecordRefusal(keyInfo, zoneID, &checked) != "" {
+		return nil, &bunny.APIError{StatusCode: status, ErrorKey: "wrong_record",
+			Message: "the answer is not the record that was added or updated"}
+	}
+	return new(scopedRecord(*record)), nil
 }
 
 // readRecordRequest reads the body of a request to add or update a record. If
@@ -670,8 +688,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Call client to get zone
-	zone, err := h.client.GetZone(r.Context(), zoneID)
+	zone, err := h.getZone(r.Context(), zoneID)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
@@ -1131,6 +1148,9 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	// Call client to add record
 	ctx, sent := countSent(r.Context())
 	record, err := h.client.AddRecord(ctx, zoneID, req)
+	if err == nil {
+		record, err = answerRecord(r, zoneID, record, http.StatusCreated)
+	}
 	if err != nil {
 		var recordType string
 		if req.Type != nil {
@@ -1144,7 +1164,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	h.logRecordChange(r, slog.LevelInfo, "add record", zoneID, record.ID, recordTypeName(record.Type), "name", text(req.Name))
 
 	// Return 201 Created with the record
-	writeJSON(w, r, http.StatusCreated, answerRecord(r, record))
+	writeJSON(w, r, http.StatusCreated, record)
 }
 
 // HandleUpdateRecord updates an existing DNS record in the specified zone.
@@ -1175,13 +1195,16 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
-	recordType := typeOf(existing)
-	if req.Type != nil {
+	recordType := typeOf(existing) // an update does not change it, whatever the request says
+	if existing == nil && req.Type != nil {
 		recordType = recordTypeName(*req.Type)
 	}
 	name := updatedName(existing, req.Name)
 	ctx, sent := countSent(r.Context())
 	record, err := h.client.UpdateRecord(ctx, zoneID, recordID, req)
+	if err == nil {
+		record, err = answerRecord(r, zoneID, record, http.StatusOK)
+	}
 	if err != nil {
 		h.recordChangeFailed(w, r, err, sent, auth.ActionUpdateRecord, zoneID, recordID, recordType, name...)
 		return
@@ -1197,7 +1220,7 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return 200 OK with the record
-	writeJSON(w, r, http.StatusOK, answerRecord(r, record))
+	writeJSON(w, r, http.StatusOK, record)
 }
 
 // HandleDeleteRecord removes a DNS record from the specified zone.

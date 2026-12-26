@@ -75,6 +75,19 @@ type Record struct {
 	AccelerationStatus    int                `json:"AccelerationStatus"` // 0 = None, 1 = Pending, 2 = Processing, 3 = Completed, 4 = Failed
 }
 
+// UnmarshalJSON implements json.Unmarshaler for Record. A record without a type
+// gets -1, which is no type: with Go's 0 it would be an A record, and a token
+// for A records could see it.
+func (r *Record) UnmarshalJSON(b []byte) error {
+	type plain Record // without this method
+	p := plain{Type: -1}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = Record(p)
+	return nil
+}
+
 // RecordVariable is a setting for the edge script of a Script record
 // (DnsRecordEnviromentalVariableModel in bunny.net's spec).
 type RecordVariable struct {
