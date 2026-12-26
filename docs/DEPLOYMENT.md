@@ -982,7 +982,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
-**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Tokens created after the upgrade are not in the backup.
+**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. Tokens created after the upgrade are not in the backup.
 
 ### Docker Upgrade
 
@@ -1020,6 +1020,8 @@ docker compose up -d
 docker compose logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
+
+To go back, run `docker compose stop`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure), but leave out the last command, `docker start`. Then set the older version as `image` and run `docker compose up -d`.
 
 ### Kubernetes Upgrade
 

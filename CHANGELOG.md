@@ -74,6 +74,9 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
   | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
   | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
 
+### Documentation
+- **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.
+
 ## Release 2026.12.1
 
 **Release Date:** December 26, 2026
