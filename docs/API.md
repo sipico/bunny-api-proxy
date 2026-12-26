@@ -874,9 +874,9 @@ Two errors have a code in `error` and the text in `message`: `admin_required` (`
 | `no_admin_token_exists` | 422 | During bootstrap, create an admin token first |
 | `internal_error` | 500 | Server error |
 
-A missing, invalid or expired key gets `401` with plain text, not JSON: `missing API key`, `Invalid token` or `Token expired`.
+A missing, invalid or expired key gets `401` with plain text, not JSON: `missing API key`, `Invalid token` or `Token expired`. If the database fails while the key is checked, the answer is `500` with the plain text `Internal error`.
 
-**431 Request Header Fields Too Large**
+**Both APIs, 431 Request Header Fields Too Large**
 
 The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
 
