@@ -30,9 +30,10 @@ func (h *Handler) SetZoneGetter(z ZoneGetter) {
 // zoneWarnings reads the zones at bunny.net, one after another, and returns a
 // warning for each one that the proxy's key may not use or that does not
 // exist, and for each of the record names that has the name of the zone in it:
-// a new record cannot have such a name. When bunny.net does not answer normally or in time, it stops and
-// returns the warnings it has. Call it before writing to the database: a
-// client that disconnects during the check then leaves nothing behind.
+// a new record cannot have such a name. When bunny.net does not answer normally
+// or in time, it stops and returns the warnings it has. Call it before writing
+// to the database: a client that disconnects during the check then leaves
+// nothing behind.
 func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64, names []string) []string {
 	if h.zones == nil {
 		return nil

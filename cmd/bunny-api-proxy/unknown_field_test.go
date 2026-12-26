@@ -40,8 +40,9 @@ func TestAdminAPI_UnknownField(t *testing.T) {
 				t.Errorf("POST %s with %s: %d %s, want 400 with the name of the field", request.path, tc.fields, status, body)
 			}
 		}
-		// Unusable JSON has the same answer as before.
-		for _, body := range []string{"", "{", "[]", "{" + request.fields + `,"record_names":"a"}`} {
+		// Also a second value after a complete one: it could be the limit.
+		for _, body := range []string{"", "{", "[]", "{" + request.fields + `,"record_names":"a"}`,
+			"{" + request.fields + `}{"record_names":["a"]}`, "{" + request.fields + "} trailing", "{" + request.fields + "}}"} {
 			if status, answer := e.do(roleAdmin, http.MethodPost, request.path, body); status != http.StatusBadRequest || !strings.Contains(string(answer), "Invalid JSON in request body") {
 				t.Errorf("POST %s with %s: %d %s", request.path, body, status, answer)
 			}
