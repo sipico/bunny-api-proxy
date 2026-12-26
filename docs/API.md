@@ -134,7 +134,7 @@ This endpoint is useful for:
 
 #### GET /admin/api/tokens
 
-List all admin tokens (names and creation dates only - full tokens are never returned).
+List all tokens, admin and scoped. The answer never has the tokens themselves. `expires_at` is only there for a token that expires.
 
 **Authentication:** AccessKey required
 **Response:** 200 OK
@@ -151,11 +151,13 @@ curl -X GET http://localhost:8080/admin/api/tokens \
   {
     "id": 1,
     "name": "my-ci-token",
+    "is_admin": true,
     "created_at": "2025-01-20T10:30:00Z"
   },
   {
     "id": 2,
     "name": "my-webhook-token",
+    "is_admin": false,
     "created_at": "2025-01-21T14:15:00Z"
   }
 ]
@@ -257,6 +259,40 @@ curl -X POST http://localhost:8080/admin/api/tokens/2/permissions \
 ```
 
 Older versions stored more than one permission for a zone. Those stay as they are: only the one with the lowest ID counts, and the proxy logs a warning at startup with the token ID, the zone ID and the permission IDs. Delete the ones you do not need. If you delete the one with the lowest ID, the next one counts from then on.
+
+---
+
+#### GET /admin/api/tokens/{id}
+
+Get one token with its permissions. The token itself is never returned.
+
+**Authentication:** AccessKey required
+**Path Parameters:** `id` - The token ID
+**Response:** 200 OK
+
+**Example Request:**
+```bash
+curl -X GET http://localhost:8080/admin/api/tokens/2 \
+  -H "AccessKey: <admin-token>"
+```
+
+**Example Response:**
+```json
+{
+  "id": 2,
+  "name": "acme-client",
+  "is_admin": false,
+  "created_at": "2025-01-21T14:15:00Z",
+  "permissions": [
+    {
+      "id": 1,
+      "zone_id": 123456,
+      "allowed_actions": ["list_records", "add_record", "delete_record"],
+      "record_types": ["TXT"]
+    }
+  ]
+}
+```
 
 ---
 

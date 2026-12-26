@@ -558,6 +558,7 @@ func TestE2E_AdminTokenLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created.ID, detail.ID)
 	require.GreaterOrEqual(t, len(detail.Permissions), 1, "scoped token should have at least 1 permission")
+	require.Equal(t, zone.ID, detail.Permissions[0].ZoneID)
 
 	// Step 4: Verify the scoped token actually works for its permitted zone
 	proxyResp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d", zone.ID), created.Token, nil)
