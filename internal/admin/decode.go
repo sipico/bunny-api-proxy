@@ -18,19 +18,19 @@ import (
 // false, it has answered the request.
 func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 	var body json.RawMessage
-	if err := middleware.DecodeJSON(r, &body); err != nil {
-		writeBodyError(w, err, "Invalid JSON in request body")
-		return false
+	err := middleware.DecodeJSON(r, &body)
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		err = dec.Decode(v)
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err != nil {
 		if field, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
 			WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 				"Unknown field "+field, "Nothing was changed. Check the spelling.")
-			return false
+		} else {
+			writeBodyError(w, err, "Invalid JSON in request body")
 		}
-		writeBodyError(w, err, "Invalid JSON in request body")
 		return false
 	}
 	if field := duplicateField(body); field != "" {
@@ -50,8 +50,11 @@ func duplicateField(body []byte) string {
 	}
 	var seen []string
 	for dec.More() {
-		name, _ := dec.Token()
-		field, _ := name.(string)
+		name, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		field := fmt.Sprint(name)
 		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, field) }) {
 			return field
 		}
