@@ -15,7 +15,7 @@
 | Before | Now |
 |--------|-----|
 | Plain text line per request (`"GET http://... HTTP/1.1" from ... - 200 ...`) | `Request completed` with `method`, `path` (without the query), `status`, `duration_ms`, `size`, `remote_addr` |
-| `bunny.net unreachable` for a client that disconnects | `client disconnected before bunny.net answered` (`INFO`). `Request completed` has status `499`; the label `status` of the metrics is `UNKNOWN` |
+| `bunny.net unreachable` for a client that disconnects | `client disconnected before bunny.net answered` (`INFO`). `Request completed` has status `499` |
 | `Bunny API call failed` for a call that was cancelled | `Bunny API call cancelled` (`INFO`) |
 | `Server failed: <error>`, plain text on standard error | `Server failed` (`ERROR`) with `error`, on standard output |
 | Order of the attributes | `request_id`, `token_id` and `token_name` come directly after `msg` |
@@ -31,6 +31,20 @@
 New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`. `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
+
+### Metrics
+- **Change your dashboards and alerts: the label `status` is now the status code**, `502` instead of `Bad Gateway`. A query with the old text finds nothing and gives no error, so an alert stays silent. This is about `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds`:
+
+  | Before | Now |
+  |--------|-----|
+  | `rate(bunny_proxy_requests_total{status="Bad Gateway"}[5m])` | `rate(bunny_proxy_requests_total{status="502"}[5m])` |
+  | `rate(bunny_proxy_requests_total{status=~"Internal Server Error\|Bad Gateway\|Service Unavailable\|Gateway Timeout"}[5m])` | `rate(bunny_proxy_requests_total{status=~"5.."}[5m])` |
+  | `status="UNKNOWN"`: a status without a text | Its code: `499` for a client that disconnected |
+
+  For a graph that also shows the time before the upgrade, use both: `status=~"Bad Gateway|502"`.
+- **`bunny_proxy_auth_failures_total` now counts.** It never did. It counts every request that is refused because of its key or its permissions, by the same `reason` as in the log.
+- **`bunny_proxy_info` has the version of the proxy.** It always said `1.0.0`.
+- **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) work.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. If you copied them, replace them. There are two new ones about refused requests.
 
 ### Fixes
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.

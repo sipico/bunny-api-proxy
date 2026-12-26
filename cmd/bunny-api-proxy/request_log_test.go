@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -115,7 +116,8 @@ func wantLine(t *testing.T, lines map[string]map[string]any, msg string, want ma
 
 // TestRequestLog_EveryRoute sends every request of the authorization matrix
 // as every role. send checks each line. Each request gets one summary line.
-// A refused one also gets one WARN line that says why, and who it was.
+// A refused one also gets one WARN line that says why, and who it was, and
+// the metrics count it for the same reason.
 func TestRequestLog_EveryRoute(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
 	e := newLogEnv(t)
@@ -126,7 +128,9 @@ func TestRequestLog_EveryRoute(t *testing.T) {
 		}
 		for _, role := range []string{roleNoKey, roleInvalid, roleExpired, roleMaster, roleScoped, roleAdmin} {
 			method, path, body := c.req(e.matrixEnv)
+			failures := metricSeries(t, authFailuresName, "reason")
 			status, lines := e.send(t, role, method, path, body)
+			counted := increased(failures, metricSeries(t, authFailuresName, "reason"))
 			summary := map[string]any{"level": "INFO", "method": method, "path": strings.SplitN(path, "?", 2)[0],
 				"status": status, "remote_addr": "192.0.2.1:1234", "token_name": nil}
 			if !c.public {
@@ -137,6 +141,15 @@ func TestRequestLog_EveryRoute(t *testing.T) {
 			reason := reasons[role]
 			if role == roleScoped && status == http.StatusForbidden {
 				reason = "permission_denied"
+			}
+			logged := map[string]float64{}
+			for _, line := range lines {
+				if line["reason"] != nil {
+					logged[fmt.Sprint(line["reason"])]++
+				}
+			}
+			if !maps.Equal(counted, logged) {
+				t.Errorf("%s as %s: the metrics count %v, the log has %v", c.route, role, counted, logged)
 			}
 			if c.public || reason == "" {
 				continue

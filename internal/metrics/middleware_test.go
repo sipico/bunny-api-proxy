@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -434,7 +435,7 @@ func routed(path string, handler http.HandlerFunc) http.Handler {
 func TestMetricsMiddlewareNormalStatus(t *testing.T) {
 	// Not parallel: Init() modifies global state
 	reg := prometheus.NewRegistry()
-	if err := Init(reg); err != nil {
+	if err := Init(reg, "1.2.3"); err != nil {
 		t.Fatalf("Init() failed: %v", err)
 	}
 
@@ -443,8 +444,9 @@ func TestMetricsMiddlewareNormalStatus(t *testing.T) {
 		send int // 0: the handler does not call WriteHeader
 		want string
 	}{
-		{"/normal-no-header", 0, "OK"},
-		{"/normal-404", http.StatusNotFound, "Not Found"},
+		{"/normal-no-header", 0, "200"},
+		{"/normal-404", http.StatusNotFound, "404"},
+		{"/normal-499", 499, "499"}, // a client that disconnects; HTTP has no text for it
 	} {
 		handler := routed(tc.path, func(w http.ResponseWriter, _ *http.Request) {
 			if tc.send != 0 {
@@ -459,7 +461,7 @@ func TestMetricsMiddlewareNormalStatus(t *testing.T) {
 // checkCountedOnce expects one GET of path, counted under status only.
 func checkCountedOnce(t *testing.T, reg *prometheus.Registry, path, status string) {
 	t.Helper()
-	text, err := GetMetricsText(reg)
+	text, err := getMetricsText(reg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +479,7 @@ func checkCountedOnce(t *testing.T, reg *prometheus.Registry, path, status strin
 func TestMetricsMiddlewarePanic(t *testing.T) {
 	// Not parallel: Init() modifies global state
 	reg := prometheus.NewRegistry()
-	if err := Init(reg); err != nil {
+	if err := Init(reg, "1.2.3"); err != nil {
 		t.Fatalf("Init() failed: %v", err)
 	}
 
@@ -509,7 +511,30 @@ func TestMetricsMiddlewarePanic(t *testing.T) {
 		if w.Code != tc.send {
 			t.Errorf("%s: status %d written, want %d", tc.path, w.Code, tc.send)
 		}
-		checkCountedOnce(t, reg, tc.path, "Internal Server Error")
+		checkCountedOnce(t, reg, tc.path, "500")
+	}
+}
+
+// TestMetricsMiddlewareInvalidStatus: net/http panics for a status that has
+// not three digits. It is counted as a 500, so there are at most 900 values.
+func TestMetricsMiddlewareInvalidStatus(t *testing.T) {
+	// Not parallel: Init() modifies global state
+	reg := prometheus.NewRegistry()
+	if err := Init(reg, "1.2.3"); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
+	for _, status := range []int{-1, 0, 99, 1000} {
+		path := fmt.Sprintf("/invalid-status-%d", status)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("status %d: no panic", status)
+				}
+			}()
+			routed(path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+		}()
+		checkCountedOnce(t, reg, path, "500")
 	}
 }
 
