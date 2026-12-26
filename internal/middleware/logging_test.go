@@ -106,9 +106,9 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 		t.Error("Full authorization token should be masked")
 	}
 
-	// Should contain last 4 chars
-	if !strings.Contains(logOutput, "****2345") {
-		t.Error("Should show last 4 chars of token")
+	// Nor a part of it
+	if strings.Contains(logOutput, "2345") || !strings.Contains(logOutput, "[REDACTED]") {
+		t.Error("Should show no part of the token")
 	}
 
 	// Non-sensitive headers should be unchanged
@@ -636,7 +636,7 @@ func TestRequestLogging(t *testing.T) {
 		}
 		entry := logEntries(t, logs.String())["HTTP Request received"]
 		delete(entry, "time")
-		want := map[string]any{"level": "DEBUG", "msg": "HTTP Request received", "request_id": "",
+		want := map[string]any{"level": "DEBUG", "msg": "HTTP Request received",
 			"method": "POST", "url": "/test", "content_length": 7.0}
 		if !reflect.DeepEqual(entry, want) {
 			t.Errorf("logged %v, want %v", entry, want)

@@ -329,7 +329,7 @@ LISTEN_ADDR=:8080
 DATABASE_PATH=/data/proxy.db
 ```
 
-**Production (minimal logging):**
+**Production (warnings and errors only; changes of records and tokens are then not logged):**
 ```bash
 BUNNY_API_KEY=your-bunny-net-api-key
 LOG_LEVEL=warn
@@ -379,14 +379,13 @@ LOG_LEVEL=debug
    - Rotate scoped keys regularly (quarterly recommended)
    - Delete unused keys immediately
    - Use the principle of least privilege (limit permissions/zones)
-   - Audit key usage via logs (enable info or debug logging)
+   - Audit key usage via the log at level `info` (see [Logging](#logging-best-practices))
    - Never share keys via email or chat (use secure secret management)
 
 6. **Monitoring and Logging**
    - Aggregate logs to centralized service (ELK, Splunk, CloudWatch)
-   - Alert on authentication failures
-   - Monitor for permission denied errors (potential attacks)
-   - Keep audit trail of key creation/deletion/modification
+   - Alert on authentication failures and denied requests (see [Alerts on the log](#alerts-on-the-log))
+   - Keep the log of changes to tokens and records (level `info`)
 
 7. **Backup and Disaster Recovery**
    - Back up `/data/proxy.db` regularly (daily minimum)
@@ -1018,9 +1017,9 @@ services:
 ### Key Metrics to Monitor
 
 1. **Availability**: `/ready` endpoint status
-2. **Error rate**: Count of 4xx/5xx responses in logs
-3. **Authentication failures**: Permission denied errors
-4. **Request latency**: Time to respond to requests
+2. **Error rate**: Count of 4xx/5xx in `status` of the log lines `Request completed`
+3. **Authentication failures**: Log lines with a `reason` (see [Alerts on the log](#alerts-on-the-log))
+4. **Request latency**: `duration_ms` of `Request completed`
 5. **Database connectivity**: Any DB errors in logs
 6. **Uptime**: Container restart frequency
 7. **Crashes**: Any `Panic while handling a request` in the logs is a bug in the proxy; please report it with the `stack` field
@@ -1082,9 +1081,9 @@ groups:
 
 | Level | Use Case | Performance Impact |
 |-------|----------|-------------------|
-| `error` | Production - minimal logging | Lowest |
-| `warn` | Production - security focus | Very low |
-| `info` | Default - balance | Low |
+| `error` | Failures only | Lowest |
+| `warn` | Also refused requests: wrong keys and missing permissions | Very low |
+| `info` | Default. Also every request, and who changed what | Low |
 | `debug` | Troubleshooting only | Medium (verbose) |
 
 **Change Log Level at Runtime** (no restart needed):
@@ -1096,27 +1095,52 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
   -d '{"level":"debug"}'
 ```
 
-**Log JSON Structure**
+**What a line looks like**
 
-Logs are output as JSON for structured analysis:
+The log goes to standard output. Every line is one JSON object:
 
 ```json
-{
-  "time": "2024-01-25T10:30:45.123Z",
-  "level": "INFO",
-  "msg": "Request processed",
-  "request_id": "abc123",
-  "method": "GET",
-  "path": "/dnszone",
-  "status": 200,
-  "duration_ms": 45
-}
+{"time":"2026-12-26T10:30:45.123Z","level":"INFO","msg":"add record","request_id":"0b7e4c1a-5d0f-4f7e-9d0c-6a1c2f3e4d5b","token_id":3,"token_name":"acme-client","name":"_acme-challenge","zone_id":12345,"record_id":67890,"record_type":"TXT"}
+{"time":"2026-12-26T10:30:45.124Z","level":"INFO","msg":"Request completed","request_id":"0b7e4c1a-5d0f-4f7e-9d0c-6a1c2f3e4d5b","token_id":3,"token_name":"acme-client","method":"PUT","path":"/dnszone/12345/records","status":201,"duration_ms":87,"size":512,"remote_addr":"172.18.0.2:41234"}
 ```
 
-Parse with tools like `jq`:
+- `request_id` is in all lines of a request, and in the `X-Request-ID` header of the answer. A client can choose it with the same header, so it is no proof of who sent a request.
+- `token_id` and `token_name` say which token made the request. Requests with the bunny.net key, which only the first setup accepts, have `master_key` instead. Lines about managing tokens also name the token that was changed, as `id` or `target_token_id`.
+- `Request completed` comes once per request, also for health checks and for requests without a token. It has the path without the query.
+- `remote_addr` is the address of the connection. **Behind a reverse proxy, that is the reverse proxy**: use its own log for the addresses of your clients.
+- Status `499` means that the client disconnected before the answer. That is not a failure of the proxy or of bunny.net.
+- A text of more than 500 bytes is cut off, except bodies and query parameters at level `debug`, and the stack of a panic. Line breaks and control characters are escaped, so nobody can forge a line. Read the lines with a JSON parser, and do not rely on the order of the attributes.
+- Tokens, keys and the values of records are never logged at level `info` and above. The names of records and zones are. Level `debug` also logs the values, but no tokens and keys: see [API.md](API.md#log-level-management).
+
+**Who changed what** (level `info`): `add record`, `update record`, `delete record`, `create zone`, `update zone`, `delete zone`, `import records`, `enable DNSSEC`, `disable DNSSEC`, `issue certificate`, `trigger DNS scan`, `token created`, `token deleted`, `permission added`, `permission deleted` and `log level changed`. A line means that bunny.net or the database confirmed the change. `record_type` is missing if an admin token deletes a record, or changes it without naming its type. After a timeout or a broken connection a change may have been applied without such a line: look for `Request completed` with a `status` of `499` or above.
+
 ```bash
-docker logs bunny-api-proxy | jq 'select(.level=="ERROR")'
+# Everything the token acme-client changed
+docker logs bunny-api-proxy | jq -c 'select(.token_name=="acme-client" and .level=="INFO" and (.msg | test("^(add|update|delete) record$")))'
+# All lines of one request
+docker logs bunny-api-proxy | jq -c 'select(.request_id=="0b7e4c1a-5d0f-4f7e-9d0c-6a1c2f3e4d5b")'
 ```
+
+#### Alerts on the log
+
+Every request that is refused because of its key or its permissions has one line at level `WARN` with a `reason`:
+
+| `reason` | Meaning | Also in the line |
+|----------|---------|------------------|
+| `missing` | No key | |
+| `invalid` | Unknown or deleted key, or the bunny.net key after the first setup | |
+| `expired` | The token has expired | `token_id`, `token_name`, `expired_at` |
+| `permission_denied` | The token may not do this | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type` and `fields` where they apply |
+
+All of them have `method`, `path` and `remote_addr`.
+
+```bash
+docker logs bunny-api-proxy | jq -c 'select(.reason)'
+```
+
+- **Alert on each `permission_denied` and `expired`.** They need a token that exists: it is configured wrongly, or someone else has it.
+- **Alert on the rate of `missing` and `invalid`, not on each line.** Anyone who can reach the proxy can cause them, for example a scanner. Such a request writes two short lines at level `info`. Limit the number of requests [in the reverse proxy](#allow-list-and-rate-limiting), and the size of the log [in Docker](https://docs.docker.com/engine/logging/configure/).
+- **Alert on level `ERROR`**: bunny.net or the proxy has a problem, for example `upstream authentication failed` (the bunny.net key is invalid).
 
 ## Troubleshooting
 

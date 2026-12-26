@@ -15,7 +15,7 @@ An API proxy for bunny.net that enables scoped and limited API keys. Perfect for
 - **Bootstrap Security** - Master key can only create the first admin token, then is locked out
 - **DNS API Support** - 18 of bunny.net's 19 DNS zone endpoints; scoped tokens for records, admin tokens for the rest (see [docs/API.md](docs/API.md#implemented-endpoints))
 - **SQLite Storage** - Lightweight, embedded database with persistent storage
-- **Structured Logging** - JSON-formatted logs with runtime log level control
+- **Structured Logging** - JSON log of every request, with the token that made it; runtime log level control
 - **Health Endpoints** - Liveness and readiness probes for container orchestration
 - **Comprehensive Tests** - >85% test coverage with security scanning
 

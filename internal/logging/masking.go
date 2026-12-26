@@ -12,31 +12,23 @@ import (
 // Returns the redacted value suitable for logging.
 //
 // Rules:
-//   - Password/secret headers, cookies and Proxy-Authorization, which usually
-//     holds a password: "[REDACTED]" (no partial reveal)
-//   - Token/API key headers: "****" + last4chars (e.g., "****ab3f")
+//   - Headers with a password, secret, token or key, and cookies: "[REDACTED]",
+//     without any part of the value
 //   - Other headers: returned unchanged
 func MaskHeader(name, value string) string {
 	lowerName := strings.ToLower(name)
 
-	// Password/secret headers and cookies - full redaction
-	if lowerName == "cookie" || lowerName == "set-cookie" ||
+	// Not even a part of the value: the log has the name of the token instead
+	if lowerName == "authorization" ||
+		lowerName == "accesskey" ||
+		lowerName == "x-api-key" ||
+		lowerName == "x-access-key" ||
+		lowerName == "cookie" || lowerName == "set-cookie" ||
 		lowerName == "proxy-authorization" ||
 		strings.Contains(lowerName, "password") ||
 		strings.Contains(lowerName, "secret") ||
 		strings.Contains(lowerName, "private-key") {
 		return "[REDACTED]"
-	}
-
-	// Token/API key headers - show last 4 chars
-	if lowerName == "authorization" ||
-		lowerName == "accesskey" ||
-		lowerName == "x-api-key" ||
-		lowerName == "x-access-key" {
-		if len(value) < 4 {
-			return "****"
-		}
-		return "****" + value[len(value)-4:]
 	}
 
 	// All other headers - return unchanged

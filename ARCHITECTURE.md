@@ -227,19 +227,21 @@ All secrets are stored as one-way hashes. The master API key is hashed in memory
 
 ## Logging
 
-- **Format**: JSON (structured, works with log aggregators)
+- **Format**: JSON, one object per line on standard output, attribute names in snake_case
 - **Default level**: Info
 - **Dynamic adjustment**: Via Admin API without restart
-- **Never logged**: API keys, passwords, sensitive record values
+- **Who did it**: the attributes of a request (`request_id`, then `token_id` and `token_name` after the authentication) are kept in its context. `logging.FromContext` adds them to every line about the request
+- **Never logged**: Tokens and keys, not even in part. Values of records only at debug level
+- **Input from outside**: `logging.NewHandler` cuts off long texts, and JSON escapes line breaks. Requests without a valid token never have their headers, query or body logged
 
 ### Log Levels
 
 | Level | Content |
 |-------|---------|
-| Error | Failures, security violations |
-| Warn | Denied requests, suspicious activity |
-| Info | Successful requests (audit trail) |
-| Debug | Detailed request/response data |
+| Error | Failures of the proxy or of bunny.net |
+| Warn | Failed authentication and denied requests (`auth.LogRefusal`), configuration problems |
+| Info | One line per request, and who changed what (audit trail) |
+| Debug | Headers and bodies of requests with a valid token |
 
 ## API Endpoints
 

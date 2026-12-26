@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -60,8 +61,10 @@ func IsAdminFromContext(ctx context.Context) bool {
 	return false
 }
 
-// WithToken adds a token to the context.
+// WithToken adds a token to the context, and its ID and name to the log lines
+// of the request.
 func WithToken(ctx context.Context, token *storage.Token) context.Context {
+	ctx = logging.With(ctx, "token_id", token.ID, "token_name", token.Name)
 	return context.WithValue(ctx, tokenKey, token)
 }
 
@@ -70,8 +73,12 @@ func WithPermissions(ctx context.Context, perms []*storage.Permission) context.C
 	return context.WithValue(ctx, permissionsKey, perms)
 }
 
-// WithMasterKey marks the context as authenticated with master key.
+// WithMasterKey marks the context as authenticated with master key. The log
+// lines of the request then have master_key instead of a token.
 func WithMasterKey(ctx context.Context, isMaster bool) context.Context {
+	if isMaster {
+		ctx = logging.With(ctx, "master_key", true)
+	}
 	return context.WithValue(ctx, masterKeyKey, isMaster)
 }
 

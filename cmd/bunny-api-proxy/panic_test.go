@@ -97,13 +97,12 @@ func TestPanic_ProductionChain(t *testing.T) {
 		answered  bool   // 500 with wantBody; otherwise the connection closes
 		wantPanic string // empty: nothing is logged
 		wantStack string
-		wantID    bool // health, readiness and unknown routes have no request ID
 	}{
 		{path: "/panic/string", answered: true, wantPanic: "boom", wantStack: ".crashHere("},
-		{path: "/admin/panic/string", answered: true, wantPanic: "boom", wantStack: ".crashHere(", wantID: true},
-		{path: "/panic/proxy", answered: true, wantPanic: "boom", wantStack: ".crashHere(", wantID: true},
-		{path: "/panic/runtime", answered: true, wantPanic: "assignment to entry in nil map", wantStack: "TestPanic_ProductionChain", wantID: true},
-		{path: "/panic/sent", wantPanic: "boom", wantStack: "TestPanic_ProductionChain", wantID: true},
+		{path: "/admin/panic/string", answered: true, wantPanic: "boom", wantStack: ".crashHere("},
+		{path: "/panic/proxy", answered: true, wantPanic: "boom", wantStack: ".crashHere("},
+		{path: "/panic/runtime", answered: true, wantPanic: "assignment to entry in nil map", wantStack: "TestPanic_ProductionChain"},
+		{path: "/panic/sent", wantPanic: "boom", wantStack: "TestPanic_ProductionChain"},
 		{path: "/panic/abort"},
 		{path: "/panic/none", status: "Not Found"},
 	} {
@@ -142,7 +141,7 @@ func TestPanic_ProductionChain(t *testing.T) {
 				t.Errorf("answer = %d %v %s, want 500 %s", resp.StatusCode, resp.Header, body, wantBody)
 			}
 
-			checkPanicLog(t, logs()[before:], tc.path, tc.wantPanic, tc.wantStack, map[bool]string{true: requestID}[tc.wantID])
+			checkPanicLog(t, logs()[before:], tc.path, tc.wantPanic, tc.wantStack, requestID)
 
 			w := httptest.NewRecorder()
 			c.metricsRouter.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -166,7 +165,7 @@ func checkPanicLog(t *testing.T, logs, path, wantPanic, wantStack, wantID string
 	for line := range strings.Lines(logs) {
 		var entry map[string]any
 		if json.Unmarshal([]byte(line), &entry) != nil || entry["stack"] == nil {
-			continue // the access log of chi's Logger is plain text
+			continue
 		}
 		entries = append(entries, entry)
 		for _, secret := range []string{"secret-", "panic-master-key"} {

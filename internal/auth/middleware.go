@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
@@ -48,18 +50,20 @@ func NewAuthenticator(tokens TokenStore, bootstrap *BootstrapService) *Authentic
 // - IsAdmin flag
 func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
 		// Extract API key from AccessKey header
 		apiKey := extractAccessKey(r)
 		if apiKey == "" {
+			LogRefusal(ctx, slog.Default(), r, ReasonMissing, "authentication failed")
 			writeJSONError(w, http.StatusUnauthorized, "missing API key")
 			return
 		}
 
-		ctx := r.Context()
-
 		// First, check if this is the master key (only during UNCONFIGURED state)
 		isMasterKeyValid, err := m.bootstrap.ValidateMasterKey(ctx, apiKey)
 		if err != nil {
+			logging.FromContext(ctx, slog.Default()).Error("failed to check bootstrap state", "error", err)
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -80,21 +84,26 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		token, err := m.tokens.GetTokenByHash(ctx, keyHash)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
+				LogRefusal(ctx, slog.Default(), r, ReasonInvalid, "authentication failed")
 				writeJSONError(w, http.StatusUnauthorized, "invalid API key")
 				return
 			}
+			logging.FromContext(ctx, slog.Default()).Error("failed to look up the token", "error", err)
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
+		// Set the token in the context first, so that the log names it
+		ctx = WithToken(ctx, token)
+
 		// Optional expiry (issue #400): an expired token is rejected
 		if token.IsExpired(time.Now()) {
+			LogRefusal(ctx, slog.Default(), r, ReasonExpired, "authentication failed", "expired_at", token.ExpiresAt)
 			writeJSONError(w, http.StatusUnauthorized, "token expired")
 			return
 		}
 
-		// Token found - set context
-		ctx = WithToken(ctx, token)
+		// Token is valid - set the rest of the context
 		ctx = WithMasterKey(ctx, false)
 		ctx = WithAdmin(ctx, token.IsAdmin)
 
@@ -102,6 +111,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		if !token.IsAdmin {
 			perms, err := m.tokens.GetPermissionsForToken(ctx, token.ID)
 			if err != nil {
+				logging.FromContext(ctx, slog.Default()).Error("failed to get permissions", "error", err)
 				writeJSONError(w, http.StatusInternalServerError, "internal error")
 				return
 			}
@@ -144,6 +154,7 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 		}
 
 		if req.Action == ActionUpdateZone || req.Action == ActionCreateZone || req.Action == ActionDeleteZone || req.Action == ActionCheckAvailability || req.Action == ActionImportRecords || req.Action == ActionExportRecords || req.Action == ActionEnableDNSSEC || req.Action == ActionDisableDNSSEC || req.Action == ActionIssueCertificate || req.Action == ActionGetStatistics || req.Action == ActionTriggerDNSScan || req.Action == ActionGetDNSScanResult {
+			logDenial(r, req)
 			writeJSONErrorWithCode(w, http.StatusForbidden, "admin_required", "This endpoint requires an admin token.")
 			return
 		}
@@ -166,14 +177,17 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 
 		// Check permissions
 		if err := CheckPermission(keyInfo, req); err != nil {
+			logDenial(r, req)
 			writeJSONError(w, http.StatusForbidden, "permission denied")
 			return
 		}
 
 		// Refused, not dropped: a client must not believe that it set them.
 		if len(req.AdminOnlyFields) > 0 {
+			fields := strings.Join(req.AdminOnlyFields, ", ")
+			logDenial(r, req, "fields", fields)
 			writeJSONErrorWithCode(w, http.StatusBadRequest, "admin_only_field",
-				"Only an admin token may set these fields: "+strings.Join(req.AdminOnlyFields, ", ")+". Leave them out.")
+				"Only an admin token may set these fields: "+fields+". Leave them out.")
 			return
 		}
 

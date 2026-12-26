@@ -36,57 +36,6 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	return m.response, m.err
 }
 
-// TestRedactSensitiveData tests the redaction of API keys and authorization headers.
-func TestRedactSensitiveData(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{
-			name:     "standard api key redaction",
-			input:    "test-api-key-12345",
-			expected: "test...2345",
-		},
-		{
-			name:     "short key becomes all asterisks",
-			input:    "short",
-			expected: "****",
-		},
-		{
-			name:     "empty string becomes asterisks",
-			input:    "",
-			expected: "****",
-		},
-		{
-			name:     "exactly 12 characters",
-			input:    "12345678901234",
-			expected: "1234...1234",
-		},
-		{
-			name:     "very long key",
-			input:    "very-long-api-key-that-has-many-characters-in-it",
-			expected: "very...n-it",
-		},
-		{
-			name:     "single character",
-			input:    "x",
-			expected: "****",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			result := redactSensitiveData(tt.input)
-			if result != tt.expected {
-				t.Errorf("redactSensitiveData(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
 // TestLoggingTransport_Success tests successful HTTP request/response logging.
 func TestLoggingTransport_Success(t *testing.T) {
 	t.Parallel()
@@ -249,12 +198,9 @@ func TestLoggingTransport_RedactsAPIKeys(t *testing.T) {
 	// AccessKey should be redacted
 	if accessKey, ok := headers["AccessKey"]; ok {
 		accessKeyStr := accessKey.(string)
-		// Should be redacted (starts with "secret" and ends with "2345")
-		if strings.Contains(accessKeyStr, "secret-api-key-12345") {
+		// Not even a part of it
+		if accessKeyStr != "[REDACTED]" {
 			t.Errorf("AccessKey should be redacted, got: %s", accessKeyStr)
-		}
-		if !strings.HasSuffix(accessKeyStr, "...2345") {
-			t.Logf("AccessKey redaction: %s", accessKeyStr)
 		}
 	}
 
@@ -877,14 +823,9 @@ func TestLoggingTransport_RequestIDEmpty(t *testing.T) {
 		t.Fatalf("Failed to decode request log: %v", err)
 	}
 
-	// request_id field should exist and be empty string
-	requestID, exists := requestLog["request_id"]
-	if !exists {
-		t.Error("request_id field should exist in logs even when empty")
-	}
-
-	if requestID != "" && requestID != nil {
-		t.Logf("request_id present but empty/nil as expected: %v", requestID)
+	// Outside a request, such as for the key check at startup, there is none.
+	if requestID, exists := requestLog["request_id"]; exists {
+		t.Errorf("request_id = %v without a request", requestID)
 	}
 }
 

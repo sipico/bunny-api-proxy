@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Logging
+- **The log says which token did what.** All lines of a request now have `request_id`, `token_id` and `token_name`, also warnings and errors. Before, no line said which token changed a record. The setup with the bunny.net key has `master_key` instead of a token.
+- **Requests with a missing, invalid or expired key, and requests that a token may not do, are logged** at level `WARN` with a `reason`. In the DNS API they were not logged at all. [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerts-on-the-log) says how to alert on them.
+- **Every line is JSON.** One line per request was coloured plain text and ignored the log level. Errors that end the proxy were plain text too.
+- **A client that disconnects no longer looks like a failure of bunny.net.** It was logged as `bunny.net unreachable` at level `ERROR` and counted as status `502`.
+- **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
+- Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
+
+**If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
+
+| Before | Now |
+|--------|-----|
+| Plain text line per request (`"GET http://... HTTP/1.1" from ... - 200 ...`) | `Request completed` with `method`, `path` (without the query), `status`, `duration_ms`, `size`, `remote_addr` |
+| `bunny.net unreachable` for a client that disconnects | `client disconnected before bunny.net answered` (`INFO`). `Request completed` has status `499`; the label `status` of the metrics is `UNKNOWN` |
+| `Bunny API call failed` for a call that was cancelled | `Bunny API call cancelled` (`INFO`) |
+| `Server failed: <error>`, plain text on standard error | `Server failed` (`ERROR`) with `error`, on standard output |
+| Order of the attributes | `request_id`, `token_id` and `token_name` come directly after `msg` |
+| `Server starting`: `logLevel`, `listenAddr` | `log_level`, `listen_addr` |
+| `list zones`: `perPage` | `per_page` |
+| `create zone`: `zoneID` | `zone_id` |
+| `add record`, `update record`: `type` (a number) | `record_type` (a name such as `TXT`, as in permissions). `add record` also has `record_id` |
+| `trigger DNS scan`: `zone_id` and `domain`, one of them `null` | Only the one that was given |
+| `permission added`, `permission deleted` and errors about the permissions of a token: `token_id` was the token that is changed | `target_token_id`. `token_id` is now always the token that made the request |
+| `url` of `HTTP request failed` and the URL in error texts, with the query | Without the query: a search text can be the value of a record |
+| `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]` |
+
+New messages: `authentication failed` (DNS API), `missing admin token`, `permission denied`. `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
+
+`/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
+
 ### Fixes
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
 - **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.

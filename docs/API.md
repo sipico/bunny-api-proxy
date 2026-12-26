@@ -308,7 +308,7 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, and tokens and keys in the headers completely (tokens and keys are never logged), but DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script.
 
 - **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
 - **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are not cut off.
@@ -740,7 +740,7 @@ The proxy retries reads and deletes itself when bunny.net answers with 5xx: up t
 4. **Limit actions** - Use only required actions (e.g., just `add_record` and `delete_record` for ACME)
 5. **Limit record types** - Restrict to needed types (e.g., just `TXT` for ACME DNS-01)
 6. **Rotate regularly** - Delete and recreate keys periodically
-7. **Monitor usage** - Log all key usage through the proxy logs
+7. **Monitor usage** - The log says which token did what, see [Audit Logging](#audit-logging)
 
 ---
 
@@ -811,11 +811,14 @@ Currently, there are no built-in rate limits. A `429` comes from bunny.net, see 
 
 ## Audit Logging
 
-All API requests are logged with structured JSON logging. Check server logs for:
-- Authentication attempts (successful and failed)
-- API key creation/deletion
-- Admin token operations
-- Record modifications
+Every request is logged as JSON, with the ID and name of its token (`token_id`, `token_name`). The log also has:
+- Requests with a missing, invalid or expired key
+- Requests that a token's permissions do not allow
+- Changes of zones, records, tokens and permissions
+
+Each answer has an `X-Request-ID` header. All log lines of that request have the same ID as `request_id`, so give it to the administrator when you report a problem. You can also send your own in the same header: at most 128 letters, digits, `-`, `_` and `.`. Do not put a secret in it.
+
+See [DEPLOYMENT.md](DEPLOYMENT.md#logging-best-practices) for the lines, examples and alerts.
 
 ---
 

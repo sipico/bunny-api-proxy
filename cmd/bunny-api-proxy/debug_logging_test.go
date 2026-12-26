@@ -72,7 +72,7 @@ func TestDebugLogging_NothingReadBeforeAuthentication(t *testing.T) {
 	}
 	// Method, path and size are logged.
 	line := findLog(t, out, "HTTP Request received", "/admin/api/tokens")
-	if line["method"] == "" || line["content_length"] != float64(len(content)) || line["request_id"] == "" {
+	if line["method"] == "" || line["content_length"] != float64(len(content)) || line["request_id"] == nil {
 		t.Errorf("log line = %v, want method, request ID and content_length %d", line, len(content))
 	}
 }

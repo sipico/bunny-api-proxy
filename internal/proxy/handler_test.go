@@ -253,7 +253,7 @@ func TestWriteJSON_Success(t *testing.T) {
 	}
 
 	data := testData{Name: "test", Value: 42}
-	writeJSON(w, http.StatusOK, data)
+	writeJSON(w, newTestRequest(http.MethodGet, "/", nil, nil), http.StatusOK, data)
 
 	// Check status code
 	if w.Code != http.StatusOK {
