@@ -6,10 +6,14 @@ package main
 // production stack, see upstream_timeout_test.go.
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 // TestWrongAnswer_AnotherZone: GET /dnszone/{zoneID} gives 502 when the answer
@@ -76,6 +80,67 @@ func TestWrongAnswer_SameIDTwice(t *testing.T) {
 					status, body, err := p.do(t, p.scoped, method, "/dnszone/1/records/13", `{"Value":"x"}`)
 					if got := written(); err != nil || status != http.StatusNotFound || len(got) != 0 {
 						t.Errorf("%s: %d %s (%v), bunny.net got %q, want 404 and no change", method, status, body, err, got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestWrongAnswer_AnotherRecord: the answer to a change is a record that the
+// token may not see. It gets 502 and nothing of the record; an admin gets it.
+// The change may have been made, so the log says who tried it.
+func TestWrongAnswer_AnotherRecord(t *testing.T) {
+	const txt = `{"Type":3,"Name":"www","Value":"v"}`
+	for name, tc := range map[string]struct {
+		body, answer string
+		anyName      int // status of the add for a token without a limit to names
+		www          int // the same for a token for the names www and @
+	}{
+		"right record":             {txt, `{"Id":13,"Type":3,"Name":"www","Value":"v"}`, 201, 201},
+		"other capitals":           {txt, `{"Id":13,"Type":3,"Name":"WWW","Value":"v"}`, 201, 201},
+		"zone itself, name null":   {`{"Type":3,"Name":"@"}`, `{"Id":13,"Type":3,"Name":null}`, 201, 201},
+		"zone itself, name empty":  {`{"Type":3}`, `{"Id":13,"Type":3,"Name":""}`, 201, 201},
+		"another type":             {txt, `{"Id":13,"Type":4,"Name":"www","Value":"secret"}`, 502, 502},
+		"unknown type":             {txt, `{"Id":13,"Type":99,"Name":"www","Value":"secret"}`, 502, 502},
+		"no type":                  {txt, `{"Id":13,"Name":"www","Value":"secret"}`, 502, 502},
+		"another name":             {txt, `{"Id":13,"Type":3,"Name":"mail","Value":"other"}`, 201, 502},
+		"empty, which has no type": {txt, `{}`, 502, 502},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method {
+					case http.MethodGet:
+						_, _ = io.WriteString(w, `{"Id":1,"Domain":"a.example","Records":[{"Id":13,"Type":3,"Name":"www"}]}`)
+						return
+					case http.MethodPut:
+						w.WriteHeader(http.StatusCreated)
+					}
+					_, _ = io.WriteString(w, tc.answer)
+				})
+				if _, err := p.store.CreateTokenWithPermissions(t.Context(), "www", false, auth.HashToken("www"), nil, []*storage.Permission{{ZoneID: 1,
+					AllowedActions: []string{"add_record", "update_record"}, RecordTypes: []string{"TXT"}, RecordNames: []string{"www", "@"}}}); err != nil {
+					t.Fatal(err)
+				}
+				for token, want := range map[string]int{p.admin: 201, p.scoped: tc.anyName, "www": tc.www} {
+					for path, methods := range map[string][]string{"/dnszone/1/records": {http.MethodPut, http.MethodPost}, "/dnszone/1/records/13": {http.MethodPost}} {
+						for _, method := range methods {
+							before := len(logs())
+							status, body, err := p.do(t, token, method, path, tc.body)
+							log := logs()[before:]
+							if want == 502 {
+								if err != nil || status != want || strings.Contains(body, "secret") || strings.Contains(body, "other") || !strings.Contains(body, "may have been applied") {
+									t.Errorf("%s: %s %s: %d %s (%v), want 502 with nothing of the record", token, method, path, status, body, err)
+								}
+								if !strings.Contains(log, `"msg":"change not confirmed"`) || strings.Contains(log, "secret") {
+									t.Errorf("%s: %s %s: the log does not have the change: %s", token, method, path, log)
+								}
+							} else if err != nil || status >= 300 || !strings.Contains(body, `"Id":`) {
+								t.Errorf("%s: %s %s: %d %s (%v), want the record", token, method, path, status, body, err)
+							}
+						}
 					}
 				}
 			})

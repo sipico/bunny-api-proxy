@@ -429,13 +429,24 @@ func scopedRecord(record bunny.Record) bunny.Record {
 	return record
 }
 
-// answerRecord returns bunny.net's answer to an added or updated record as
-// the token of the request may see it.
-func answerRecord(r *http.Request, record *bunny.Record) *bunny.Record {
-	if auth.GetKeyInfo(r.Context()) == nil {
-		return record
+// answerRecord returns bunny.net's answer to an added or updated record, nil if
+// it has none, as the token of the request may see it. A record that a scoped
+// token may not see is not the one that it added or updated: that is an error,
+// as in getZone. status is the status of the answer.
+func answerRecord(r *http.Request, zoneID int64, record *bunny.Record, status int) (*bunny.Record, error) {
+	keyInfo := auth.GetKeyInfo(r.Context())
+	if keyInfo == nil || record == nil {
+		return record, nil
 	}
-	return new(scopedRecord(*record))
+	checked := *record
+	if checked.Name == nil {
+		checked.Name = new("") // the zone itself, as in the request
+	}
+	if auth.RecordRefusal(keyInfo, zoneID, &checked) != "" {
+		return nil, &bunny.APIError{StatusCode: status, ErrorKey: "wrong_record",
+			Message: "the answer is not the record that was added or updated"}
+	}
+	return new(scopedRecord(*record)), nil
 }
 
 // readRecordRequest reads the body of a request to add or update a record. If
@@ -1137,6 +1148,9 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	// Call client to add record
 	ctx, sent := countSent(r.Context())
 	record, err := h.client.AddRecord(ctx, zoneID, req)
+	if err == nil {
+		record, err = answerRecord(r, zoneID, record, http.StatusCreated)
+	}
 	if err != nil {
 		var recordType string
 		if req.Type != nil {
@@ -1150,7 +1164,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	h.logRecordChange(r, slog.LevelInfo, "add record", zoneID, record.ID, recordTypeName(record.Type), "name", text(req.Name))
 
 	// Return 201 Created with the record
-	writeJSON(w, r, http.StatusCreated, answerRecord(r, record))
+	writeJSON(w, r, http.StatusCreated, record)
 }
 
 // HandleUpdateRecord updates an existing DNS record in the specified zone.
@@ -1188,6 +1202,9 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	name := updatedName(existing, req.Name)
 	ctx, sent := countSent(r.Context())
 	record, err := h.client.UpdateRecord(ctx, zoneID, recordID, req)
+	if err == nil {
+		record, err = answerRecord(r, zoneID, record, http.StatusOK)
+	}
 	if err != nil {
 		h.recordChangeFailed(w, r, err, sent, auth.ActionUpdateRecord, zoneID, recordID, recordType, name...)
 		return
@@ -1203,7 +1220,7 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return 200 OK with the record
-	writeJSON(w, r, http.StatusOK, answerRecord(r, record))
+	writeJSON(w, r, http.StatusOK, record)
 }
 
 // HandleDeleteRecord removes a DNS record from the specified zone.
