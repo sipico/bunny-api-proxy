@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"io"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,9 +44,7 @@ func TestE2E_Measure_ErrorMessages(t *testing.T) {
 	}
 	send := func(key, name string, fields map[string]any) (int, []byte) {
 		body := map[string]any{"Name": name, "Ttl": 300}
-		for k, v := range fields {
-			body[k] = v
-		}
+		maps.Copy(body, fields)
 		return sendRecord(t, "PUT", records, key, body)
 	}
 	for newType, fields := range added {
