@@ -72,7 +72,7 @@ The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 
 ### 2. First steps
 
 <!-- quickstart:begin -->
-Create the first admin token with your bunny.net API key. This works only once: after it, the API key is locked out of the admin API. Store the admin token safely, it is shown only once.
+Create the first admin token with your bunny.net API key. The proxy accepts the API key only for this, and only once: for everything else you need a token. Store the admin token safely, it is shown only once.
 
 ```bash
 PROXY=http://localhost:8080

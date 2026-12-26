@@ -1173,7 +1173,7 @@ func TestE2E_ScopedTokenAdminAPIRestrictions(t *testing.T) {
 // from a fresh proxy with no pre-existing admin tokens.
 //
 // This test covers:
-// 1. Master key authentication in UNCONFIGURED state
+// 1. Master key authentication in UNCONFIGURED state, only for the setup
 // 2. Creating first admin token via master key
 // 3. Master key lockout after admin token creation
 // 4. Admin token can create scoped tokens
@@ -1223,6 +1223,17 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, whoami.IsAdmin, "master key should have admin permissions")
 		require.True(t, whoami.IsMasterKey, "master key should be identified as master key")
+	})
+
+	t.Run("Step 1b: Master key is refused on a DNS route", func(t *testing.T) {
+		resp := env.MakeRequestWithMasterKey(t, "GET", "/dnszone", nil)
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, "body: %s", body)
+		require.Contains(t, string(body), "no_admin_token_exists")
+		require.Contains(t, string(body), "POST /admin/api/tokens", "the answer should say what to do")
 	})
 
 	// Step 2: Bootstrap first admin token

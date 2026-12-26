@@ -210,7 +210,7 @@ docker run -d \
 | Admin API | AccessKey header | Scripts, automation, key management |
 | Proxy API | AccessKey header | Scoped DNS operations |
 
-- Bootstrap: Use bunny.net master API key to create first admin token
+- Bootstrap: Use bunny.net master API key to create first admin token. The key works for nothing else (except `whoami`), and not at all once an admin token exists
 - Admin tokens: Generated via Admin API, stored hashed in DB
 - Scoped keys: For limited DNS API access, stored hashed in DB
 

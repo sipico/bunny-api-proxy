@@ -53,8 +53,10 @@ const (
 	roleNoKey   = "no key"
 	roleInvalid = "invalid key"
 	roleMaster  = "master key after bootstrap"
+	roleSetup   = "master key before bootstrap" // needs a proxy without tokens
 )
 
+// allRoles are the callers of a proxy that has been set up.
 var allRoles = []string{roleAdmin, roleScoped, roleNamed, roleExpired, roleNoKey, roleInvalid, roleMaster}
 
 // allowed means: the request was let through (not 401/403) and did not fail
@@ -89,9 +91,8 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	return newMatrixEnvWithKey(t, nil)
 }
 
-// newMatrixEnvWithKey is newMatrixEnv with a scoped bunny.net key as the
-// proxy's own key; nil means the account key.
-func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEnv {
+// newMatrixEnvBeforeSetup is newMatrixEnv without any token.
+func newMatrixEnvBeforeSetup(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEnv {
 	t.Helper()
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
@@ -136,8 +137,19 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	}
 	t.Cleanup(func() { _ = c.store.Close() })
 	e.handler, e.metrics, e.store = c.mainRouter, c.metricsRouter, c.store
+	e.tokens[roleNoKey] = ""
+	e.tokens[roleInvalid] = "not-a-real-token"
+	e.tokens[roleMaster] = upstreamKey
+	e.tokens[roleSetup] = upstreamKey
+	return e
+}
 
-	admin := e.createToken(t, upstreamKey, `{"name":"matrix-admin","is_admin":true}`)
+// newMatrixEnvWithKey is newMatrixEnv with a scoped bunny.net key as the
+// proxy's own key; nil means the account key.
+func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEnv {
+	t.Helper()
+	e := newMatrixEnvBeforeSetup(t, scopedKey)
+	admin := e.createToken(t, e.tokens[roleMaster], `{"name":"matrix-admin","is_admin":true}`)
 	e.tokens[roleAdmin] = admin.Token
 	scoped := e.createToken(t, admin.Token, fmt.Sprintf(
 		`{"name":"matrix-scoped","is_admin":false,"zones":[%d],"actions":["list_records","add_record","update_record","delete_record"],"record_types":["TXT"]}`,
@@ -149,10 +161,7 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		e.allowedZone)).Token
 	// The API refuses an expiry in the past, so the expired token is written
 	// directly, as a token looks once its expiry has passed.
-	e.tokens[roleExpired] = createExpiredToken(t, c.store, e.allowedZone)
-	e.tokens[roleNoKey] = ""
-	e.tokens[roleInvalid] = "not-a-real-token"
-	e.tokens[roleMaster] = upstreamKey
+	e.tokens[roleExpired] = createExpiredToken(t, e.store, e.allowedZone)
 
 	// The permission ID of the scoped token, for the permission routes.
 	status, body := e.do(roleAdmin, http.MethodGet, fmt.Sprintf("/admin/api/tokens/%d", e.scopedTokenID), "")
@@ -227,7 +236,8 @@ const (
 // matrixCase is one request to one route. want lists the expected status per
 // role; roles left out get the default: 200 on public routes, 401 otherwise
 // for every caller that is not an active token (expired, no key, invalid
-// key, master key after bootstrap), and for roleNamed that of roleScoped.
+// key, master key after bootstrap), for roleNamed that of roleScoped, and 403
+// for the master key before bootstrap.
 type matrixCase struct {
 	route  string // "METHOD pattern", as chi.Walk reports it
 	name   string
@@ -274,7 +284,7 @@ func matrixCases() []matrixCase {
 		// Admin API.
 		{route: "GET /admin/api/whoami", name: "any active token",
 			req:  get(func(e *matrixEnv) string { return "/admin/api/whoami" }),
-			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusOK}},
+			want: map[string]int{roleAdmin: http.StatusOK, roleScoped: http.StatusOK, roleSetup: http.StatusOK}},
 		adminOnly("GET /admin/api/tokens", http.MethodGet, func(e *matrixEnv) string { return "/admin/api/tokens" }, ""),
 		{route: "POST /admin/api/tokens", name: "create scoped token",
 			req: func(e *matrixEnv) (string, string, string) {
@@ -282,17 +292,17 @@ func matrixCases() []matrixCase {
 					`{"name":"m-new","is_admin":false,"zones":[%d],"actions":["list_records"],"record_types":["TXT"]}`, e.otherZone)
 			},
 			// The master key is locked after bootstrap: 401 like any unknown key.
-			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden, roleSetup: http.StatusUnprocessableEntity}},
 		{route: "POST /admin/api/tokens", name: "same zone twice",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/admin/api/tokens", newTokenBody(e.otherZone, e.otherZone)
 			},
-			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden}},
+			want: map[string]int{roleAdmin: http.StatusBadRequest, roleScoped: http.StatusForbidden, roleSetup: http.StatusUnprocessableEntity}},
 		{route: "POST /admin/api/tokens", name: "create admin token",
 			req: func(e *matrixEnv) (string, string, string) {
 				return http.MethodPost, "/admin/api/tokens", `{"name":"m-admin2","is_admin":true}`
 			},
-			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden}},
+			want: map[string]int{roleAdmin: http.StatusCreated, roleScoped: http.StatusForbidden, roleSetup: http.StatusCreated}},
 		adminOnly("GET /admin/api/tokens/{id}", http.MethodGet, func(e *matrixEnv) string {
 			return fmt.Sprintf("/admin/api/tokens/%d", e.scopedTokenID)
 		}, ""),
@@ -509,6 +519,9 @@ func (c matrixCase) expected(role string) int {
 	if c.public {
 		return http.StatusOK
 	}
+	if role == roleSetup {
+		return http.StatusForbidden
+	}
 	return http.StatusUnauthorized
 }
 
@@ -557,7 +570,8 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 	if role == roleNamed && (bytes.Contains(resp, []byte(otherName)) || bytes.Contains(resp, []byte(otherNameValue))) {
 		t.Errorf("%s %s: the token finds out about a record with another name: %s", method, path, resp)
 	}
-	if role != roleAdmin && saysHowKeyIsSetUp(resp) {
+	// The master key before bootstrap is that key, and is told to create a token.
+	if role != roleAdmin && role != roleSetup && saysHowKeyIsSetUp(resp) {
 		t.Errorf("%s %s: %s learns how the proxy's bunny.net key is set up: %s", method, path, role, resp)
 	}
 	if role == roleAdmin && c.adminCheck != nil && status < 300 {

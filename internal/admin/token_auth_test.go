@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockstore"
@@ -87,11 +88,15 @@ func TestTokenAuthMiddlewareMasterKey(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 
-		// Apply middleware
-		handler := h.TokenAuthMiddleware(testHandler)
+		// Apply middleware, in a router: it looks at the route
+		handler := chi.NewRouter()
+		handler.Route("/api", func(r chi.Router) {
+			r.Use(h.TokenAuthMiddleware)
+			r.Get("/whoami", testHandler)
+		})
 
 		// Create request with master key
-		req := httptest.NewRequest("GET", "/api/test", nil)
+		req := httptest.NewRequest("GET", "/api/whoami", nil)
 		req.Header.Set("AccessKey", masterKey)
 		w := httptest.NewRecorder()
 
@@ -109,6 +114,14 @@ func TestTokenAuthMiddlewareMasterKey(t *testing.T) {
 		}
 		if !isAdmin {
 			t.Error("expected isAdmin to be true")
+		}
+
+		// Without a router there is no route, so the key is refused.
+		isMasterKey = false
+		w = httptest.NewRecorder()
+		h.TokenAuthMiddleware(testHandler).ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden || isMasterKey {
+			t.Errorf("without a router: status %d, handler reached %v; want 403", w.Code, isMasterKey)
 		}
 	})
 }
