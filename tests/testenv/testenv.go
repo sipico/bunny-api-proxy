@@ -70,10 +70,12 @@ const (
 // 1. Unit test mode (ProxyURL empty): Uses Client directly to talk to backend
 // 2. E2E test mode (ProxyURL set): Makes HTTP requests through proxy
 type TestEnv struct {
-	// Client is the bunny.net API client for direct backend access (unit tests)
-	// or direct verification (E2E real mode only).
+	// Client is the bunny.net API client for direct backend access (unit
+	// tests). Not for E2E tests: unless BUNNY_TEST_MODE or MOCKBUNNY_URL is
+	// set, it talks to an empty mockbunny of its own, not to the API that the
+	// proxy uses.
 	Client *bunny.Client
-	// Mode indicates whether we're running in mock or real mode.
+	// Mode is the API that Client talks to: mock or real.
 	Mode TestMode
 	// CommitHash is the short Git commit hash used in test domain names.
 	CommitHash string
@@ -134,8 +136,8 @@ func SetupFresh(t *testing.T, fresh bool) *TestEnv {
 	// Verify account is completely empty before starting
 	// This ensures tests start with clean state and don't leave garbage
 	if env.ProxyURL != "" {
-		// E2E tests: Clean up stale zones from previous failed runs, then verify empty
-		env.CleanupStaleZones(t)
+		// E2E tests: Delete what cancelled CI runs left behind, then verify empty
+		env.deleteZonesOfOtherRuns(t)
 		env.VerifyEmptyState(t)
 	} else {
 		// Unit tests: Clean up stale zones if any exist
@@ -185,7 +187,7 @@ func (e *TestEnv) CreateTestZones(t *testing.T, count int) []*bunny.Zone {
 // Cleanup deletes all created zones and verifies account is empty.
 // This is registered automatically via t.Cleanup() in Setup().
 //
-// In E2E mode: Deletes via proxy and verifies via proxy + direct API (real mode).
+// In E2E mode: Deletes and verifies via proxy.
 // In unit test mode: Deletes and verifies via direct client.
 func (e *TestEnv) Cleanup(t *testing.T) {
 	t.Helper()
@@ -279,7 +281,7 @@ func (e *TestEnv) reportCleanupFailure(t *testing.T, zoneID int64, zoneDomain st
 }
 
 // verifyCleanupComplete verifies that all our tracked zones were successfully deleted.
-// For E2E mode with proxy, performs dual verification (proxy + direct API in real mode).
+// For E2E mode, fails the test if the proxy still lists a zone.
 // For unit tests, only logs information about cleanup status.
 func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 	t.Helper()
@@ -292,7 +294,6 @@ func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 		}
 	}
 
-	// Verification 1: Via proxy (or direct client in unit test mode)
 	var zones []bunny.Zone
 	if e.ProxyURL != "" {
 		// E2E mode: Check via proxy - must be completely empty
@@ -335,35 +336,21 @@ func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 			t.Logf("Note: %d other zones exist (not created by this test)", len(otherZones))
 		}
 	}
-
-	// Verification 2: Direct API call (E2E real mode only, for absolute confirmation)
-	if e.Mode == ModeReal && e.ProxyURL != "" {
-		resp, err := e.Client.ListZones(e.ctx, nil)
-		if err != nil {
-			t.Logf("Warning: Failed to verify cleanup via direct API: %v", err)
-			return
-		}
-		resp.Items = withoutCheckZones(resp.Items)
-		t.Logf("Cleanup verification via direct bunny.net API: found %d zones", len(resp.Items))
-		if len(resp.Items) > 0 {
-			t.Errorf("Direct API verification failed! Still found %d zones after cleanup: %+v", len(resp.Items), resp.Items)
-		} else {
-			t.Log("✓ Cleanup verified via direct API: Account is empty")
-		}
-	}
 }
 
 // CleanupStaleZones removes orphaned zones from previous failed test runs.
 // It looks for zones matching the pattern "*-bap.xyz" and deletes them.
 // Failures are logged but do not cause test failure.
+// Only for unit tests: it uses Client. See deleteZonesOfOtherRuns for E2E tests.
 //
-// For real API mode (E2E), adds resilience for eventual consistency:
-// - Waits briefly after initial cleanup
-// - Retries up to 3 times if stale zones remain after deletion
-// - Waits 3 seconds between retries
+// It does nothing at the real API: a test on a developer's machine does not
+// have the lock of ci.yml, and could delete the zones of a busy CI run.
 func (e *TestEnv) CleanupStaleZones(t *testing.T) {
+	if e.Mode == ModeReal {
+		return
+	}
+
 	const maxRetries = 3
-	const retryDelay = 3 * time.Second
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		// List all zones
@@ -398,12 +385,6 @@ func (e *TestEnv) CleanupStaleZones(t *testing.T) {
 				t.Logf("Cleaned up stale zone: %s (ID: %d)", zone.Domain, zone.ID)
 			}
 		}
-
-		// If in real mode, wait for eventual consistency before retrying
-		if e.Mode == ModeReal && attempt < maxRetries-1 {
-			t.Logf("Waiting %v for eventual consistency before retry...", retryDelay)
-			time.Sleep(retryDelay)
-		}
 	}
 
 	// Final warning if we couldn't clean up all stale zones
@@ -417,15 +398,59 @@ func (e *TestEnv) CleanupStaleZones(t *testing.T) {
 	}
 }
 
+// The zones that the E2E tests make in a CI run: getZoneDomain, and the zone of
+// TestE2E_CreateZone. The run ID is E2E_RUN_ID in ci.yml.
+var (
+	ciRunPattern  = regexp.MustCompile(`^r[0-9]+a[0-9]+$`)
+	ciZonePattern = regexp.MustCompile(`^(?:[0-9]+-(r[0-9]+a[0-9]+)|(r[0-9]+a[0-9]+)-create)-bap\.xyz$`)
+)
+
+// otherRunsWait is the time bunny.net gets to stop listing deleted zones.
+var otherRunsWait = 3 * time.Second
+
+// deleteZonesOfOtherRuns deletes, via the proxy, the zones that another CI run
+// left behind because it was cancelled (#519). It only logs problems:
+// VerifyEmptyState then fails on what is left.
+//
+// It deletes nothing else. A zone of our own run means that a test does not
+// clean up, and must stay visible. Outside CI it does nothing: only a CI run
+// knows, by the lock in ci.yml, that no other run is still busy.
+func (e *TestEnv) deleteZonesOfOtherRuns(t *testing.T) {
+	t.Helper()
+
+	if !ciRunPattern.MatchString(e.CommitHash) {
+		return
+	}
+	e.ensureAdminToken(t)
+
+	const maxAttempts = 3
+	for range maxAttempts {
+		found := false
+		for _, zone := range e.listZonesViaProxy(t) {
+			m := ciZonePattern.FindStringSubmatch(zone.Domain)
+			if m == nil || m[1]+m[2] == e.CommitHash {
+				continue
+			}
+			found = true
+			if err := e.deleteZoneViaProxy(t, zone.ID); err != nil {
+				t.Logf("Warning: could not delete zone %s (ID: %d) of another run: %v", zone.Domain, zone.ID, err)
+			} else {
+				t.Logf("Deleted zone %s (ID: %d), left behind by another run", zone.Domain, zone.ID)
+			}
+		}
+		if !found {
+			return
+		}
+		time.Sleep(otherRunsWait) // then look again
+	}
+}
+
 // VerifyEmptyState verifies that no zones exist in the account before tests start.
-// For E2E tests in real mode, performs dual verification:
-// 1. Via proxy (using admin token)
-// 2. Direct API call to bunny.net (for absolute confirmation)
+// E2E tests check via proxy (using admin token), unit tests via Client.
 // Fails the test if any zones are found - manual cleanup required.
 func (e *TestEnv) VerifyEmptyState(t *testing.T) {
 	t.Helper()
 
-	// Verification 1: Via proxy (or direct client in unit test mode)
 	var zones []bunny.Zone
 	if e.ProxyURL != "" {
 		// E2E mode: Check via proxy
@@ -444,19 +469,6 @@ func (e *TestEnv) VerifyEmptyState(t *testing.T) {
 
 	if len(zones) > 0 {
 		t.Fatalf("Account is not empty! Found %d zones. Please delete all zones before running tests. Zones: %+v", len(zones), zones)
-	}
-
-	// Verification 2: Direct API call (real mode only, for absolute confirmation)
-	if e.Mode == ModeReal && e.ProxyURL != "" {
-		resp, err := e.Client.ListZones(e.ctx, nil)
-		if err != nil {
-			t.Fatalf("Failed to verify empty state via direct API: %v", err)
-		}
-		resp.Items = withoutCheckZones(resp.Items)
-		t.Logf("Verification via direct bunny.net API: found %d zones", len(resp.Items))
-		if len(resp.Items) > 0 {
-			t.Fatalf("Direct API verification failed! Account not empty. Found %d zones: %+v", len(resp.Items), resp.Items)
-		}
 	}
 
 	t.Log("✓ Empty state verified: Account has no zones")
@@ -641,11 +653,25 @@ func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t *testing.T) {
 	t.Logf("Bootstrapped admin token: %s", e.AdminToken[:12]+"...")
 }
 
-// listZonesViaProxy lists all zones via HTTP request to proxy.
+// listZonesViaProxy lists all zones, on every page, via the proxy.
 func (e *TestEnv) listZonesViaProxy(t *testing.T) []bunny.Zone {
 	t.Helper()
 
-	req, err := http.NewRequest("GET", e.ProxyURL+"/dnszone", nil)
+	var zones []bunny.Zone
+	for page := 1; ; page++ {
+		result := e.listZonesPageViaProxy(t, page)
+		zones = append(zones, result.Items...)
+		if !result.HasMoreItems || len(result.Items) == 0 {
+			return withoutCheckZones(zones)
+		}
+	}
+}
+
+// listZonesPageViaProxy gets one page of the zone list via the proxy.
+func (e *TestEnv) listZonesPageViaProxy(t *testing.T, page int) bunny.ListZonesResponse {
+	t.Helper()
+
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s/dnszone?page=%d", e.ProxyURL, page), nil)
 	if err != nil {
 		t.Fatalf("Failed to create request: %v", err)
 	}
@@ -669,14 +695,12 @@ func (e *TestEnv) listZonesViaProxy(t *testing.T) []bunny.Zone {
 		t.Fatalf("Failed to list zones, got status %d: %s", resp.StatusCode, string(bodyContent))
 	}
 
-	var result struct {
-		Items []bunny.Zone `json:"Items"`
-	}
+	var result bunny.ListZonesResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("Failed to decode zones response: %v", err)
 	}
 
-	return withoutCheckZones(result.Items)
+	return result
 }
 
 // withoutCheckZones leaves out the temporary zones of a check of the scoped
