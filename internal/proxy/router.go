@@ -9,7 +9,8 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
-// NewRouter creates a Chi router with all proxy endpoints.
+// NewRouter creates a Chi router with all proxy endpoints. The main router
+// sets the request ID and handles panics.
 // The authMiddleware parameter should be auth.Middleware(validator).
 // The logger parameter is used for debug logging of requests before they are
 // authenticated: method, path and size. Headers and bodies are logged by
@@ -19,7 +20,6 @@ func NewRouter(handler *Handler, authMiddleware func(http.Handler) http.Handler,
 	r := chi.NewRouter()
 
 	// Apply middlewares in order
-	r.Use(middleware.RequestID)              // Add request ID first
 	r.Use(middleware.MaxBodySize(1 << 20))   // 1MB limit, before anything reads the body
 	r.Use(middleware.RequestLogging(logger)) // Method, path and size only
 	r.Use(authMiddleware)                    // Auth after logging

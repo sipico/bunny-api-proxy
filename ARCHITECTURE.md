@@ -227,19 +227,22 @@ All secrets are stored as one-way hashes. The master API key is hashed in memory
 
 ## Logging
 
-- **Format**: JSON (structured, works with log aggregators)
+- **Format**: JSON, one object per line on standard output, attribute names in snake_case
 - **Default level**: Info
 - **Dynamic adjustment**: Via Admin API without restart
-- **Never logged**: API keys, passwords, sensitive record values
+- **Who did it**: the attributes of a request (`request_id`, then `token_id` and `token_name` after the authentication) are kept in its context. `logging.FromContext` adds them to every line about the request
+- **Not logged**: Tokens and keys, not even in part. Values of records, and bunny.net's error texts, which can repeat a request, only at debug level. `logging.NewHandler` hides the proxy's bunny.net key in every line
+- **Client disconnects**: `middleware.ClientGone` tells them from failures, for both APIs
+- **Input from outside**: `logging.NewHandler` cuts off long texts, and JSON escapes line breaks. Requests without a valid token never have their headers, query or body logged
 
 ### Log Levels
 
 | Level | Content |
 |-------|---------|
-| Error | Failures, security violations |
-| Warn | Denied requests, suspicious activity |
-| Info | Successful requests (audit trail) |
-| Debug | Detailed request/response data |
+| Error | Failures of the proxy or of bunny.net |
+| Warn | Failed authentication and denied requests (`auth.LogRefusal`), configuration problems |
+| Info | One line per request, and who changed what (audit trail) |
+| Debug | Headers and bodies of requests with a valid token |
 
 ## API Endpoints
 
@@ -266,19 +269,28 @@ Mirror bunny.net DNS API structure (MVP endpoints listed above).
 
 ### Multi-stage Build
 
+The main steps of the [Dockerfile](Dockerfile):
+
 ```dockerfile
 # Stage 1: Build
 FROM golang:1.27.5-alpine AS builder
 WORKDIR /app
 COPY . .
-RUN go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN CGO_ENABLED=0 GOOS=linux go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+RUN mkdir /data
 
-# Stage 2: Runtime
-FROM alpine:latest
-COPY --from=builder /app/bunny-api-proxy /usr/local/bin/
+# Stage 2: Runtime (the Dockerfile pins the image by digest)
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /app
+COPY --from=builder /app/bunny-api-proxy .
+COPY --from=builder --chown=65532:65532 --chmod=700 /data /data
 EXPOSE 8080
-CMD ["bunny-api-proxy"]
+HEALTHCHECK CMD ["/app/bunny-api-proxy", "health"]
+USER nonroot:nonroot
+ENTRYPOINT ["/app/bunny-api-proxy"]
 ```
+
+The image has no shell and no package manager. The proxy runs as user `nonroot` (UID 65532), which must be able to write to `/data`.
 
 ### TLS
 

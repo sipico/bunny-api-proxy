@@ -2,11 +2,13 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -15,19 +17,14 @@ import (
 // - AccessKey header: validated against stored admin tokens or master API key
 func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		accessKey := r.Header.Get("AccessKey")
-		if accessKey == "" {
-			http.Error(w, "missing API key", http.StatusUnauthorized)
-			return
-		}
-
-		token := strings.TrimSpace(accessKey)
-		if token == "" {
-			http.Error(w, "missing API key", http.StatusUnauthorized)
-			return
-		}
-
 		ctx := r.Context()
+
+		token := strings.TrimSpace(r.Header.Get("AccessKey"))
+		if token == "" {
+			auth.LogRefusal(ctx, h.logger, r, auth.ReasonMissing, "missing admin token")
+			http.Error(w, "missing API key", http.StatusUnauthorized)
+			return
+		}
 
 		// SECURITY: Every request performs the same work (master key check,
 		// bootstrap state lookup and token lookup), and a locked master key
@@ -41,20 +38,25 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			var err error
 			canUseMasterKey, err = h.bootstrap.CanUseMasterKey(ctx)
 			if err != nil {
-				h.logger.Error("failed to check bootstrap state", "error", err)
-				http.Error(w, "Internal error", http.StatusInternalServerError)
+				h.authError(w, r, "failed to check bootstrap state", err)
 				return
 			}
 		}
 
 		// Check against unified tokens (Issue 147)
 		unifiedToken, err := h.validateUnifiedToken(ctx, token)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			// Before anything depends on the master key: the answer must not
+			// tell it from an unknown key (see above).
+			h.authError(w, r, "failed to look up the token", err)
+			return
+		}
 
 		// Master key is allowed only during bootstrap (UNCONFIGURED state)
 		if isMasterKey && canUseMasterKey {
 			ctx = auth.WithMasterKey(ctx, true)
 			ctx = auth.WithAdmin(ctx, true)
-			h.logger.Debug("admin API request via master key")
+			h.log(ctx).Debug("admin API request via master key")
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
@@ -64,34 +66,43 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if err == nil && unifiedToken != nil && unifiedToken.IsExpired(time.Now()) {
+		if unifiedToken != nil && unifiedToken.IsExpired(time.Now()) {
 			// Optional expiry (issue #400)
-			h.logger.Warn("expired token used", "token_name", unifiedToken.Name,
-				"expired_at", unifiedToken.ExpiresAt, "remote_addr", r.RemoteAddr)
+			ctx = auth.WithToken(ctx, unifiedToken) // so that the log names it
+			auth.LogRefusal(ctx, h.logger, r, auth.ReasonExpired, "expired token used", "expired_at", unifiedToken.ExpiresAt)
 			http.Error(w, "Token expired", http.StatusUnauthorized)
 			return
 		}
 
-		if err == nil && unifiedToken != nil {
+		if unifiedToken != nil {
 			// Add token and admin status to context
 			ctx = auth.WithToken(ctx, unifiedToken)
 			ctx = auth.WithAdmin(ctx, unifiedToken.IsAdmin)
-			h.logger.Debug("admin API request via unified token", "token_name", unifiedToken.Name, "is_admin", unifiedToken.IsAdmin)
+			h.log(ctx).Debug("admin API request via unified token", "is_admin", unifiedToken.IsAdmin)
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
 		// No valid token found
-		h.logger.Warn("invalid admin token attempt", "remote_addr", r.RemoteAddr)
+		auth.LogRefusal(ctx, h.logger, r, auth.ReasonInvalid, "invalid admin token attempt")
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
 	})
+}
+
+// authError logs a failure of the storage and answers 500.
+func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	if middleware.ClientGone(w, r, h.logger, err) {
+		return
+	}
+	h.log(r.Context()).Error(msg, "error", err)
+	http.Error(w, "Internal error", http.StatusInternalServerError)
 }
 
 // refuseMasterKey answers a request with the locked master key. The hint goes
 // to the server log only: the client gets the same 401 as any invalid token.
 func (h *Handler) refuseMasterKey(w http.ResponseWriter, r *http.Request) {
-	h.logger.Warn("master API key used after bootstrap; it is locked, use an admin token instead",
-		"remote_addr", r.RemoteAddr)
+	auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonInvalid,
+		"master API key used after bootstrap; it is locked, use an admin token instead")
 	http.Error(w, "Invalid token", http.StatusUnauthorized)
 }
 

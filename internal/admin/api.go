@@ -52,14 +52,16 @@ func (h *Handler) HandleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Logged at every level: nobody can turn the log off without a trace.
+	h.logLevel.Set(min(level, slog.LevelWarn))
+	h.log(r.Context()).Warn("log level changed", "new_level", req.Level)
 	h.logLevel.Set(level)
-	h.logger.Info("log level changed", "new_level", req.Level)
 
 	resp := map[string]string{"level": req.Level}
 	if level == slog.LevelDebug {
 		// Debug logs request/response bodies (masked by allowlist, but DNS
 		// record values and bunny.net payloads are visible) (issue #399).
-		h.logger.Warn("Debug logging enabled: request/response bodies will be logged. " +
+		h.log(r.Context()).Warn("Debug logging enabled: request/response bodies will be logged. " +
 			"Do not use in production, sensitive data may be exposed.")
 		resp["warning"] = debugLogWarning
 	}
@@ -187,12 +189,12 @@ func generateRandomKey(length int) (string, error) {
 
 // WhoamiResponse represents the current token's identity.
 type WhoamiResponse struct {
-	TokenID     int64                 `json:"token_id,omitempty"`
-	Name        string                `json:"name,omitempty"`
-	IsAdmin     bool                  `json:"is_admin"`
-	IsMasterKey bool                  `json:"is_master_key"`
-	Permissions []*storage.Permission `json:"permissions,omitempty"`
-	Warnings    []string              `json:"warnings,omitempty"`
+	TokenID     int64                `json:"token_id,omitempty"`
+	Name        string               `json:"name,omitempty"`
+	IsAdmin     bool                 `json:"is_admin"`
+	IsMasterKey bool                 `json:"is_master_key"`
+	Permissions []PermissionResponse `json:"permissions,omitempty"`
+	Warnings    []string             `json:"warnings,omitempty"`
 }
 
 // HandleWhoami returns the current token's identity and permissions.
@@ -216,11 +218,10 @@ func (h *Handler) HandleWhoami(w http.ResponseWriter, r *http.Request) {
 		if !token.IsAdmin {
 			perms, err := h.storage.GetPermissionsForToken(ctx, token.ID)
 			if err != nil {
-				h.logger.Error("failed to get permissions", "error", err)
-				WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get permissions")
+				h.internalError(w, r, err, "failed to get permissions", "Failed to get permissions")
 				return
 			}
-			resp.Permissions = perms
+			resp.Permissions = permissionResponses(perms)
 			resp.Warnings = permissionWarnings(perms)
 		}
 	}
@@ -246,8 +247,7 @@ type UnifiedTokenResponse struct {
 func (h *Handler) HandleListUnifiedTokens(w http.ResponseWriter, r *http.Request) {
 	tokens, err := h.storage.ListTokens(r.Context())
 	if err != nil {
-		h.logger.Error("failed to list tokens", "error", err)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to list tokens")
+		h.internalError(w, r, err, "failed to list tokens", "Failed to list tokens")
 		return
 	}
 
@@ -335,8 +335,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	if h.bootstrap != nil {
 		state, err := h.bootstrap.GetState(ctx)
 		if err != nil {
-			h.logger.Error("failed to get bootstrap state", "error", err)
-			WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to check bootstrap state")
+			h.internalError(w, r, err, "failed to get bootstrap state", "Failed to check bootstrap state")
 			return
 		}
 
@@ -407,8 +406,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	// Generate secure token
 	plainToken, err := generateRandomKey(64) // 64 hex chars = 32 bytes = 256 bits
 	if err != nil {
-		h.logger.Error("failed to generate secure token", "error", err)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to generate token")
+		h.internalError(w, r, err, "failed to generate secure token", "Failed to generate token")
 		return
 	}
 
@@ -417,10 +415,14 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	keyHash := hex.EncodeToString(hash[:])
 
 	// Create the token with all its permissions, or nothing
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
 	var token *storage.Token
 	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
 		// Bootstrap: only one admin token can be created with the master key
-		token, err = h.storage.CreateFirstAdminToken(ctx, req.Name, keyHash)
+		token, err = h.storage.CreateFirstAdminToken(changeCtx, req.Name, keyHash)
 	} else {
 		var perms []*storage.Permission
 		if !req.IsAdmin {
@@ -432,7 +434,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 				})
 			}
 		}
-		token, err = h.storage.CreateTokenWithPermissions(ctx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
+		token, err = h.storage.CreateTokenWithPermissions(changeCtx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrAdminExists) { // created by another request in the meantime
@@ -444,12 +446,11 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 				"A token with this hash already exists", "Try creating the token again.")
 			return
 		}
-		h.logger.Error("failed to create token", "error", err)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to create token")
+		h.internalError(w, r, err, "failed to create token", "Failed to create token")
 		return
 	}
 
-	h.logger.Info("token created", "id", token.ID, "name", req.Name, "is_admin", req.IsAdmin)
+	h.log(ctx).Info("token created", "id", token.ID, "name", req.Name, "is_admin", req.IsAdmin)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -468,13 +469,13 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 // UnifiedTokenDetailResponse includes token details and permissions.
 type UnifiedTokenDetailResponse struct {
-	ID          int64                 `json:"id"`
-	Name        string                `json:"name"`
-	IsAdmin     bool                  `json:"is_admin"`
-	CreatedAt   string                `json:"created_at"`
-	ExpiresAt   *string               `json:"expires_at,omitempty"`
-	Permissions []*storage.Permission `json:"permissions,omitempty"`
-	Warnings    []string              `json:"warnings,omitempty"`
+	ID          int64                `json:"id"`
+	Name        string               `json:"name"`
+	IsAdmin     bool                 `json:"is_admin"`
+	CreatedAt   string               `json:"created_at"`
+	ExpiresAt   *string              `json:"expires_at,omitempty"`
+	Permissions []PermissionResponse `json:"permissions,omitempty"`
+	Warnings    []string             `json:"warnings,omitempty"`
 }
 
 // HandleGetUnifiedToken returns token details.
@@ -495,8 +496,7 @@ func (h *Handler) HandleGetUnifiedToken(w http.ResponseWriter, r *http.Request) 
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
 			return
 		}
-		h.logger.Error("failed to get token", "error", err, "id", id)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get token")
+		h.internalError(w, r, err, "failed to get token", "Failed to get token", "id", id)
 		return
 	}
 
@@ -512,11 +512,10 @@ func (h *Handler) HandleGetUnifiedToken(w http.ResponseWriter, r *http.Request) 
 	if !token.IsAdmin {
 		perms, err := h.storage.GetPermissionsForToken(ctx, token.ID)
 		if err != nil {
-			h.logger.Error("failed to get permissions", "error", err, "token_id", id)
-			WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get permissions")
+			h.internalError(w, r, err, "failed to get permissions", "Failed to get permissions", "target_token_id", id)
 			return
 		}
-		resp.Permissions = perms
+		resp.Permissions = permissionResponses(perms)
 		resp.Warnings = permissionWarnings(perms)
 	}
 
@@ -537,9 +536,11 @@ func (h *Handler) HandleDeleteUnifiedToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ctx := r.Context()
-
-	err = h.storage.DeleteToken(ctx, id)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	err = h.storage.DeleteToken(changeCtx, id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
@@ -551,12 +552,11 @@ func (h *Handler) HandleDeleteUnifiedToken(w http.ResponseWriter, r *http.Reques
 				"Create a new admin token before deleting this one.")
 			return
 		}
-		h.logger.Error("failed to delete token", "error", err, "id", id)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to delete token")
+		h.internalError(w, r, err, "failed to delete token", "Failed to delete token", "id", id)
 		return
 	}
 
-	h.logger.Info("token deleted", "id", id)
+	h.log(r.Context()).Info("token deleted", "id", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -567,14 +567,31 @@ type AddPermissionRequest struct {
 	RecordTypes    []string `json:"record_types"`
 }
 
-// PermissionResponse represents a permission in API responses.
+// PermissionResponse represents a permission in every API response that has one.
 type PermissionResponse struct {
 	ID             int64    `json:"id"`
 	ZoneID         int64    `json:"zone_id"`
 	AllowedActions []string `json:"allowed_actions"`
 	RecordTypes    []string `json:"record_types"`
-	// Warnings says why the permission will not work (see zoneWarnings).
+	// Warnings says why a new permission will not work (see zoneWarnings).
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+func newPermissionResponse(p *storage.Permission) PermissionResponse {
+	return PermissionResponse{
+		ID:             p.ID,
+		ZoneID:         p.ZoneID,
+		AllowedActions: p.AllowedActions,
+		RecordTypes:    p.RecordTypes,
+	}
+}
+
+func permissionResponses(perms []*storage.Permission) []PermissionResponse {
+	out := make([]PermissionResponse, len(perms))
+	for i, p := range perms {
+		out[i] = newPermissionResponse(p)
+	}
+	return out
 }
 
 // HandleAddTokenPermission adds a permission to a token.
@@ -597,8 +614,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
 			return
 		}
-		h.logger.Error("failed to get token", "error", err, "id", tokenID)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get token")
+		h.internalError(w, r, err, "failed to get token", "Failed to get token", "id", tokenID)
 		return
 	}
 
@@ -637,8 +653,7 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 	// again when it adds the permission.
 	perms, err := h.storage.GetPermissionsForToken(ctx, tokenID)
 	if err != nil {
-		h.logger.Error("failed to get permissions", "error", err, "token_id", tokenID)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get permissions")
+		h.internalError(w, r, err, "failed to get permissions", "Failed to get permissions", "target_token_id", tokenID)
 		return
 	}
 	if slices.ContainsFunc(perms, func(p *storage.Permission) bool { return p.ZoneID == req.ZoneID }) {
@@ -654,7 +669,11 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		RecordTypes:    req.RecordTypes,
 	}
 
-	createdPerm, err := h.storage.AddPermissionForToken(ctx, tokenID, perm)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	createdPerm, err := h.storage.AddPermissionForToken(changeCtx, tokenID, perm)
 	if errors.Is(err, storage.ErrDuplicate) { // added by another request in the meantime
 		writeDuplicatePermission(w, req.ZoneID)
 		return
@@ -664,22 +683,17 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		h.logger.Error("failed to add permission", "error", err, "token_id", tokenID)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to add permission")
+		h.internalError(w, r, err, "failed to add permission", "Failed to add permission", "target_token_id", tokenID)
 		return
 	}
 
-	h.logger.Info("permission added", "token_id", tokenID, "permission_id", createdPerm.ID, "zone_id", req.ZoneID)
+	h.log(ctx).Info("permission added", "target_token_id", tokenID, "permission_id", createdPerm.ID, "zone_id", req.ZoneID)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	encErr := json.NewEncoder(w).Encode(PermissionResponse{
-		ID:             createdPerm.ID,
-		ZoneID:         createdPerm.ZoneID,
-		AllowedActions: createdPerm.AllowedActions,
-		RecordTypes:    createdPerm.RecordTypes,
-		Warnings:       warnings,
-	})
+	resp := newPermissionResponse(createdPerm)
+	resp.Warnings = warnings
+	encErr := json.NewEncoder(w).Encode(resp)
 	if encErr != nil {
 		_ = encErr
 	}
@@ -720,23 +734,25 @@ func (h *Handler) HandleDeleteTokenPermission(w http.ResponseWriter, r *http.Req
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Token not found")
 			return
 		}
-		h.logger.Error("failed to get token", "error", err, "id", tokenID)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to get token")
+		h.internalError(w, r, err, "failed to get token", "Failed to get token", "id", tokenID)
 		return
 	}
 
 	// Delete the permission (only if it belongs to this token)
-	err = h.storage.RemovePermissionForToken(ctx, tokenID, permID)
+	changeCtx, ok := h.changeContext(w, r)
+	if !ok {
+		return
+	}
+	err = h.storage.RemovePermissionForToken(changeCtx, tokenID, permID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, ErrCodeNotFound, "Permission not found for this token")
 			return
 		}
-		h.logger.Error("failed to delete permission", "error", err, "token_id", tokenID, "permission_id", permID)
-		WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to delete permission")
+		h.internalError(w, r, err, "failed to delete permission", "Failed to delete permission", "target_token_id", tokenID, "permission_id", permID)
 		return
 	}
 
-	h.logger.Info("permission deleted", "token_id", tokenID, "permission_id", permID)
+	h.log(ctx).Info("permission deleted", "target_token_id", tokenID, "permission_id", permID)
 	w.WriteHeader(http.StatusNoContent)
 }

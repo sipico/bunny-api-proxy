@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -61,6 +62,11 @@ func NewHandler(storage Storage, logLevel *slog.LevelVar, logger *slog.Logger) *
 		logLevel: logLevel,
 		logger:   logger,
 	}
+}
+
+// log returns the logger for a request: with its request ID, and who made it.
+func (h *Handler) log(ctx context.Context) *slog.Logger {
+	return logging.FromContext(ctx, h.logger)
 }
 
 // SetBootstrapService sets the bootstrap service for handling token creation during bootstrap.

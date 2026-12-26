@@ -1,12 +1,14 @@
 package metrics
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // TestInitSucceeds verifies that Init() registers metrics without error
@@ -15,7 +17,7 @@ func TestInitSucceeds(t *testing.T) {
 	reg := prometheus.NewRegistry()
 
 	// Init should not panic and should register metrics
-	err := Init(reg)
+	err := Init(reg, "1.2.3")
 	if err != nil {
 		t.Fatalf("Init() failed: %v", err)
 	}
@@ -88,13 +90,48 @@ func TestHandler(t *testing.T) {
 	}
 }
 
-// TestGetMetricsTextWithInitializedRegistry checks GetMetricsText output format
-func TestGetMetricsTextWithInitializedRegistry(t *testing.T) {
+// getMetricsText returns the metrics of a registry in the text format.
+func getMetricsText(reg prometheus.Gatherer) (string, error) {
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK {
+		return "", fmt.Errorf("status %d: %s", w.Code, w.Body)
+	}
+	return w.Body.String(), nil
+}
+
+// TestInit_Output: the version is the one that was passed in, and each reason
+// of an auth failure is there from the start. Without its 0, Prometheus does
+// not see the first failure as an increase.
+func TestInit_Output(t *testing.T) {
+	// Not parallel: Init() modifies global state
+	reg := prometheus.NewRegistry()
+	if err := Init(reg, "2026.12.2", "missing", "expired"); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
+	RecordAuthFailure("expired")
+	text, err := getMetricsText(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`bunny_proxy_info{version="2026.12.2"} 1`,
+		`bunny_proxy_auth_failures_total{reason="missing"} 0`,
+		`bunny_proxy_auth_failures_total{reason="expired"} 1`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("no line %s in:\n%s", want, text)
+		}
+	}
+}
+
+// TestMetricsText_AllMetrics checks the output format
+func TestMetricsText_AllMetrics(t *testing.T) {
 	// Don't run in parallel - calls Init() which modifies global state
 
 	// Create a new registry and initialize it
 	reg := prometheus.NewRegistry()
-	if err := Init(reg); err != nil {
+	if err := Init(reg, "1.2.3"); err != nil {
 		t.Fatalf("Init() failed: %v", err)
 	}
 
@@ -103,11 +140,11 @@ func TestGetMetricsTextWithInitializedRegistry(t *testing.T) {
 	RecordRequestDuration("GET", "/dnszone", "200", 0.05)
 	RecordAuthFailure("invalid_key")
 
-	output, err := GetMetricsText(reg)
+	output, err := getMetricsText(reg)
 
 	// Should succeed and return valid output
 	if err != nil {
-		t.Errorf("GetMetricsText() unexpected error: %v", err)
+		t.Errorf("getMetricsText() unexpected error: %v", err)
 	}
 
 	// Should contain TYPE and HELP comments
@@ -139,7 +176,7 @@ func TestGetMetricsTextWithInitializedRegistry(t *testing.T) {
 func TestRecordVariousMetrics(t *testing.T) {
 	// Don't run in parallel - modifies global metrics state
 	reg := prometheus.NewRegistry()
-	if err := Init(reg); err != nil {
+	if err := Init(reg, "1.2.3"); err != nil {
 		t.Fatalf("Init() failed: %v", err)
 	}
 
@@ -160,9 +197,9 @@ func TestRecordVariousMetrics(t *testing.T) {
 	RecordAuthFailure("permission_denied")
 	RecordAuthFailure("missing_key")
 
-	output, err := GetMetricsText(reg)
+	output, err := getMetricsText(reg)
 	if err != nil {
-		t.Errorf("GetMetricsText() error: %v", err)
+		t.Errorf("getMetricsText() error: %v", err)
 	}
 
 	// Verify all metric types are present
@@ -185,13 +222,13 @@ func TestInitRegistrationErrors(t *testing.T) {
 	reg := prometheus.NewRegistry()
 
 	// First Init should succeed
-	err := Init(reg)
+	err := Init(reg, "1.2.3")
 	if err != nil {
 		t.Fatalf("first Init failed: %v", err)
 	}
 
 	// Second Init with same registry should fail (duplicate registration)
-	err = Init(reg)
+	err = Init(reg, "1.2.3")
 	if err == nil {
 		t.Fatal("expected error on duplicate registration, got nil")
 	}

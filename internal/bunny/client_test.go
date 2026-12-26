@@ -360,7 +360,7 @@ func TestAddRecord(t *testing.T) {
 		}
 
 		// Check error message contains field information
-		if err.Error() != "bunny: InvalidInput (field: Type): Invalid record type" {
+		if err.Error() != "bunny: InvalidInput (status 500, field: Type)" {
 			t.Errorf("unexpected error message: %v", err)
 		}
 	})
@@ -916,7 +916,7 @@ func TestAPIError(t *testing.T) {
 			Message:    "Invalid email address",
 		}
 
-		expected := "bunny: ValidationError (field: email): Invalid email address"
+		expected := "bunny: ValidationError (status 400, field: email)"
 		if apiErr.Error() != expected {
 			t.Errorf("expected %q, got %q", expected, apiErr.Error())
 		}
@@ -930,7 +930,7 @@ func TestAPIError(t *testing.T) {
 			Message:    "Internal server error occurred",
 		}
 
-		expected := "bunny: ServerError: Internal server error occurred"
+		expected := "bunny: ServerError (status 500)"
 		if apiErr.Error() != expected {
 			t.Errorf("expected %q, got %q", expected, apiErr.Error())
 		}

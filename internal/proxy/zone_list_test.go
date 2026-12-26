@@ -15,6 +15,7 @@ import (
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -128,8 +129,8 @@ func TestHandleListZones_EndsBetweenReads(t *testing.T) {
 	}}
 	w := httptest.NewRecorder()
 	NewHandler(client, slog.New(slog.DiscardHandler)).HandleListZones(w, r.WithContext(ctx))
-	if w.Code < 500 || strings.Contains(w.Body.String(), "own.example") {
-		t.Errorf("answer %d %s, want an error", w.Code, w.Body)
+	if w.Code != middleware.StatusClientClosedRequest || strings.Contains(w.Body.String(), "own.example") {
+		t.Errorf("answer %d %s, want an error (499)", w.Code, w.Body)
 	}
 }
 

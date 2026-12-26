@@ -16,12 +16,22 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/config"
 )
 
-const requestsTotalName = "bunny_proxy_requests_total"
+const (
+	requestsTotalName = "bunny_proxy_requests_total"
+	authFailuresName  = "bunny_proxy_auth_failures_total"
+)
 
 // requestSeries returns the value of every requests_total series, keyed by
-// "method path status". The metrics live in the global registry, so tests
-// compare before and after.
+// "method path status".
 func requestSeries(t *testing.T) map[string]float64 {
+	t.Helper()
+	return metricSeries(t, requestsTotalName, "method", "path", "status")
+}
+
+// metricSeries returns the value of every series of a counter, keyed by the
+// values of labelNames. The metrics live in the global registry, so tests
+// compare before and after.
+func metricSeries(t *testing.T, name string, labelNames ...string) map[string]float64 {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -29,7 +39,7 @@ func requestSeries(t *testing.T) map[string]float64 {
 	}
 	series := map[string]float64{}
 	for _, f := range families {
-		if f.GetName() != requestsTotalName {
+		if f.GetName() != name {
 			continue
 		}
 		for _, m := range f.GetMetric() {
@@ -37,7 +47,11 @@ func requestSeries(t *testing.T) map[string]float64 {
 			for _, l := range m.GetLabel() {
 				labels[l.GetName()] = l.GetValue()
 			}
-			series[labels["method"]+" "+labels["path"]+" "+labels["status"]] = m.GetCounter().GetValue()
+			key := make([]string, len(labelNames))
+			for i, l := range labelNames {
+				key[i] = labels[l]
+			}
+			series[strings.Join(key, " ")] = m.GetCounter().GetValue()
 		}
 	}
 	return series
@@ -111,12 +125,12 @@ func TestMetrics_ClientsCannotCreateSeries(t *testing.T) {
 
 	got := increased(before, requestSeries(t))
 	want := map[string]float64{
-		"GET unmatched Unauthorized":             250 + 2, // plus /%ff and the 900 KB path
-		"GET /dnszone/:id/records Unauthorized":  250,
-		"GET unmatched Not Found":                250,
-		"GET /admin/api/tokens/:id Unauthorized": 250,
-		"GET /dnszone/:id Unauthorized":          1,
-		"other unmatched Method Not Allowed":     100,
+		"GET unmatched 401":             250 + 2, // plus /%ff and the 900 KB path
+		"GET /dnszone/:id/records 401":  250,
+		"GET unmatched 404":             250,
+		"GET /admin/api/tokens/:id 401": 250,
+		"GET /dnszone/:id 401":          1,
+		"other unmatched 405":           100,
 	}
 	total := 0.0
 	for _, v := range got {
@@ -158,7 +172,7 @@ func TestMetrics_EveryRouteHasItsOwnLabel(t *testing.T) {
 				}
 			}
 			label := routeMethod + " " + strings.Join(segments, "/")
-			if key := label + " " + http.StatusText(status); len(got) != 1 || got[key] != 1 {
+			if key := fmt.Sprint(label, " ", status); len(got) != 1 || got[key] != 1 {
 				t.Errorf("%s as %s: series %v, want one request in %q", c.route, role, got, key)
 			}
 			if other, ok := labelOf[label]; ok && other != c.route {
@@ -189,12 +203,12 @@ func TestMetrics_ErrorAnswersAreCounted(t *testing.T) {
 	e := newMatrixEnv(t)
 	zone := fmt.Sprintf("/dnszone/%d", e.otherZone)
 	for _, tc := range []struct{ role, path, want string }{
-		{roleInvalid, zone, "GET /dnszone/:id Unauthorized"},
-		{roleScoped, zone, "GET /dnszone/:id Forbidden"},
-		{roleAdmin, "/dnszone/999999", "GET /dnszone/:id Not Found"},
-		{roleScoped, "/admin/api/tokens", "GET /admin/api/tokens Forbidden"},
-		{roleAdmin, "/no/such/route", "GET unmatched Not Found"},
-		{roleNoKey, "/no/such/route", "GET unmatched Unauthorized"},
+		{roleInvalid, zone, "GET /dnszone/:id 401"},
+		{roleScoped, zone, "GET /dnszone/:id 403"},
+		{roleAdmin, "/dnszone/999999", "GET /dnszone/:id 404"},
+		{roleScoped, "/admin/api/tokens", "GET /admin/api/tokens 403"},
+		{roleAdmin, "/no/such/route", "GET unmatched 404"},
+		{roleNoKey, "/no/such/route", "GET unmatched 401"},
 	} {
 		before := requestSeries(t)
 		e.do(tc.role, http.MethodGet, tc.path, "")

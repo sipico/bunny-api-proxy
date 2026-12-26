@@ -8,6 +8,8 @@ import (
 	"runtime/debug"
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
 
 // Recoverer returns middleware that logs a panic in a handler as one error
@@ -31,11 +33,8 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 					panic(value)
 				}
 
-				// No headers, query or body: they can hold secrets. The request
-				// ID comes from the response header, because RequestID runs
-				// further in and its context is not visible here.
-				logger.Error("Panic while handling a request",
-					"request_id", w.Header().Get("X-Request-ID"),
+				// No headers, query or body: they can hold secrets.
+				logging.FromContext(r.Context(), logger).Error("Panic while handling a request",
 					"method", r.Method,
 					"url", r.URL.Path,
 					"panic", panicText(value),

@@ -131,7 +131,10 @@ func TestClient_Requests(t *testing.T) {
 			return "failed to " + action + ": "
 		}
 
+		// Without the query: errors end up in the log, and a search text can be
+		// the value of a record.
 		method, uri, _ := strings.Cut(tc.request, " ")
+		uri, _, _ = strings.Cut(uri, "?")
 		want := fmt.Sprintf("%s%s \"http://bunny.test%s\": %v", prefix(tc.action), method[:1]+strings.ToLower(method[1:]), uri, cause)
 		if err := callWith(0, nil); !errors.Is(err, cause) || err.Error() != want {
 			t.Errorf("%s: no connection: error %v, want %s", name, err, want)

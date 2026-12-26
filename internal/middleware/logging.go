@@ -24,8 +24,7 @@ const maxLoggedBody = 64 << 10
 func RequestLogging(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			logger.DebugContext(r.Context(), "HTTP Request received",
-				"request_id", GetRequestID(r.Context()),
+			logging.FromContext(r.Context(), logger).Debug("HTTP Request received",
 				"method", r.Method,
 				"url", r.URL.Path,
 				"content_length", r.ContentLength, // -1 when unknown
@@ -83,8 +82,6 @@ func HTTPLogging(logger *slog.Logger, allowlist []string) func(http.Handler) htt
 
 // logRequest logs the incoming HTTP request
 func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
-	requestID := GetRequestID(r.Context())
-
 	// Read the start of the request body, one byte more than is logged to see
 	// whether there is more
 	var reqBody []byte
@@ -102,7 +99,7 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 		}{io.MultiReader(bytes.NewReader(reqBody), rest), r.Body}
 		if err != nil {
 			// An incomplete body cannot be masked, so it is not logged
-			logger.Error("Failed to read request body", "error", err)
+			logging.FromContext(r.Context(), logger).Error("Failed to read request body", "error", err)
 			return
 		}
 	}
@@ -114,11 +111,10 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 	maskedBody := maskBody(reqBody, allowlist)
 
 	// Extract query parameters
-	queryParams := r.URL.RawQuery
+	queryParams := logging.MaskQuery(r.URL.RawQuery)
 
 	// Log request
-	logger.Debug("HTTP Request",
-		"request_id", requestID,
+	logging.FromContext(r.Context(), logger).Debug("HTTP Request",
 		"method", r.Method,
 		"url", r.URL.Path,
 		"query_params", queryParams,
@@ -129,8 +125,6 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 
 // logResponse logs the HTTP response
 func logResponse(logger *slog.Logger, r *http.Request, rec *responseRecorder, duration time.Duration, allowlist []string) {
-	requestID := GetRequestID(r.Context())
-
 	// Mask response headers
 	respHeaders := maskHeaders(rec.Header())
 
@@ -138,8 +132,7 @@ func logResponse(logger *slog.Logger, r *http.Request, rec *responseRecorder, du
 	maskedBody := maskBody(rec.body.Bytes(), allowlist)
 
 	// Log response
-	logger.Debug("HTTP Response",
-		"request_id", requestID,
+	logging.FromContext(r.Context(), logger).Debug("HTTP Response",
 		"method", r.Method,
 		"url", r.URL.Path,
 		"status_code", rec.statusCode,

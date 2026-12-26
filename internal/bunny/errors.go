@@ -18,12 +18,14 @@ type APIError struct {
 	Message    string
 }
 
-// Error implements the error interface for APIError.
+// Error implements the error interface for APIError. It leaves out Message:
+// errors are logged, and bunny.net or a gateway can repeat the request in it,
+// with the API key and the values of a record.
 func (e *APIError) Error() string {
 	if e.Field != "" {
-		return fmt.Sprintf("bunny: %s (field: %s): %s", e.ErrorKey, e.Field, e.Message)
+		return fmt.Sprintf("bunny: %s (status %d, field: %s)", e.ErrorKey, e.StatusCode, e.Field)
 	}
-	return fmt.Sprintf("bunny: %s: %s", e.ErrorKey, e.Message)
+	return fmt.Sprintf("bunny: %s (status %d)", e.ErrorKey, e.StatusCode)
 }
 
 // Is makes every 403 answer match ErrForbidden.

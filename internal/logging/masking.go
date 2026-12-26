@@ -4,43 +4,40 @@ package logging
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-// MaskHeader redacts sensitive header values based on header name.
-// Returns the redacted value suitable for logging.
-//
-// Rules:
-//   - Password/secret headers, cookies and Proxy-Authorization, which usually
-//     holds a password: "[REDACTED]" (no partial reveal)
-//   - Token/API key headers: "****" + last4chars (e.g., "****ab3f")
-//   - Other headers: returned unchanged
+// redacted replaces a secret in the log.
+const redacted = "[REDACTED]"
+
+// secretNames are parts of the names of headers and query parameters that
+// hold a secret.
+var secretNames = []string{"authorization", "cookie", "key", "password", "secret", "token"}
+
+// MaskHeader returns the value of a header for the log: "[REDACTED]", without
+// any part of the value, if the name says that it is a secret (see
+// secretNames), or else the value itself.
 func MaskHeader(name, value string) string {
 	lowerName := strings.ToLower(name)
-
-	// Password/secret headers and cookies - full redaction
-	if lowerName == "cookie" || lowerName == "set-cookie" ||
-		lowerName == "proxy-authorization" ||
-		strings.Contains(lowerName, "password") ||
-		strings.Contains(lowerName, "secret") ||
-		strings.Contains(lowerName, "private-key") {
-		return "[REDACTED]"
+	if slices.ContainsFunc(secretNames, func(s string) bool { return strings.Contains(lowerName, s) }) {
+		return redacted
 	}
-
-	// Token/API key headers - show last 4 chars
-	if lowerName == "authorization" ||
-		lowerName == "accesskey" ||
-		lowerName == "x-api-key" ||
-		lowerName == "x-access-key" {
-		if len(value) < 4 {
-			return "****"
-		}
-		return "****" + value[len(value)-4:]
-	}
-
-	// All other headers - return unchanged
 	return value
+}
+
+// MaskQuery redacts the values of parameters in a raw query by the same rule.
+func MaskQuery(query string) string {
+	params := strings.Split(query, "&")
+	for i, param := range params {
+		name, value, _ := strings.Cut(param, "=")
+		if plain, err := url.QueryUnescape(name); err != nil || MaskHeader(plain, value) != value {
+			params[i] = name + "=" + redacted
+		}
+	}
+	return strings.Join(params, "&")
 }
 
 // MaskJSONBody redacts non-allowlisted fields in a JSON body.

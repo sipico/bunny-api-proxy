@@ -57,9 +57,9 @@ func checkBunnyKey(ctx context.Context, client *bunny.Client, store tokenLister,
 // checkTokenZones is for a key that may not list zones. It reads the zones of
 // the proxy's tokens by ID, one after another, and logs which ones the key
 // may read. It never tries a change, so the log does not promise that changes
-// work. refusal is bunny.net's answer to the zone list. The log has the text of
-// one 403: preferably one that does not name the key as the cause, because
-// that one may come from something else, such as a gateway.
+// work. refusal is bunny.net's answer to the zone list. The log has the
+// error key of one 403: preferably one that does not name the key as the cause,
+// because that one may come from something else, such as a gateway.
 func checkTokenZones(ctx context.Context, client *bunny.Client, store tokenLister, refusal error, logger *slog.Logger) {
 	zones, err := tokenZones(ctx, store)
 	checked := min(len(zones), maxCheckedZones)
@@ -108,7 +108,7 @@ func checkTokenZones(ctx context.Context, client *bunny.Client, store tokenListe
 		apiErr = &bunny.APIError{}
 	}
 	attrs := []any{"zones_ok", ok, "zones_refused", refused, "zones_not_found", notFound,
-		"error_key", apiErr.ErrorKey, "error_message", apiErr.Message}
+		"error_key", apiErr.ErrorKey}
 	if err != nil {
 		msg += " Not all zones of the tokens could be checked."
 	}

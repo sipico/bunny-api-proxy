@@ -51,7 +51,7 @@ func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64) []string {
 		case errors.Is(err, bunny.ErrNotFound):
 			warnings = append(warnings, fmt.Sprintf("zone %d: bunny.net has no zone with this ID. Check the ID.", id))
 		default:
-			h.logger.Warn("could not check the zones of a new token or permission", "zone_id", id, "error", err)
+			h.log(ctx).Warn("could not check the zones of a new token or permission", "zone_id", id, "error", err)
 			return warnings
 		}
 	}
