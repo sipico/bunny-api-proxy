@@ -112,6 +112,10 @@ func TestDebugLogging_AuthenticatedRequests(t *testing.T) {
 		t.Fatalf("create token: %d %s", status, body)
 	}
 
+	if status, body := e.do(roleAdmin, http.MethodPost, "/admin/api/tokens", strings.TrimSuffix(newTokenBody(e.allowedZone), "}")+`,"record_names":["logged-limit"]}`); status != http.StatusCreated {
+		t.Fatalf("create token with record_names: %d %s", status, body)
+	}
+
 	var requests, responses []string
 	for line := range strings.Lines(logs()) {
 		if strings.Contains(line, created.Token) {
@@ -136,12 +140,12 @@ func TestDebugLogging_AuthenticatedRequests(t *testing.T) {
 			responses = append(responses, fmt.Sprintf("%d %s", entry.Status, entry.Body))
 		}
 	}
-	for _, want := range []string{"allowed-name", "refused-name", "logged-token"} {
+	for _, want := range []string{"allowed-name", "refused-name", "logged-token", `"record_names":["logged-limit"]`} {
 		if !strings.Contains(strings.Join(requests, "\n"), want) {
 			t.Errorf("no request body with %q in the log: %q", want, requests)
 		}
 	}
-	for _, want := range []string{"201 ", "403 ", "permission denied", `"token":"[REDACTED]"`} {
+	for _, want := range []string{"201 ", "403 ", "permission denied", `"token":"[REDACTED]"`, `"record_names":["logged-limit"]`} {
 		if !strings.Contains(strings.Join(responses, "\n"), want) {
 			t.Errorf("no response with %q in the log: %q", want, responses)
 		}

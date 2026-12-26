@@ -42,7 +42,7 @@ echo "Token: $BUNNYNET_API_KEY"
 
 Both the CLI and Terraform read these two variables. **Always set both.** With only the token, they send it to bunny.net instead of the proxy, unless the address is in your Terraform file. The names start with `BUNNYNET`; `BUNNY_API_KEY` is the bunny.net key of the proxy itself.
 
-These tools read the records together with the zone (`GET /dnszone/{zoneID}`). Every token may do that for its zones and sees the records of its record types, so the examples need no action for reading. A tool that uses the separate list of records (`GET /dnszone/{zoneID}/records`) needs `list_records`.
+These tools read the records together with the zone (`GET /dnszone/{zoneID}`). Every token may do that for its zones and sees the records of its record types and, if it is limited to them, [names](API.md#record-names), so the examples need no action for reading. A tool that uses the separate list of records (`GET /dnszone/{zoneID}/records`) needs `list_records`.
 
 ## bunny.net's CLI
 
@@ -133,4 +133,4 @@ terraform apply
 
 ## certbot
 
-[`bunny-proxy-hook.sh`](../examples/certbot/bunny-proxy-hook.sh) adds the TXT record for a certificate and removes it afterwards. Its token needs only `add_record`, `delete_record` and `TXT`, like the one in the Quick Start. The [README](../README.md#3-get-certificates-acme-dns-01) has the commands.
+[`bunny-proxy-hook.sh`](../examples/certbot/bunny-proxy-hook.sh) adds the TXT record for a certificate and removes it afterwards. Its token needs only `add_record`, `delete_record` and `TXT`. Also limit it to the names of the challenges with `"record_names": ["_acme-challenge", "_acme-challenge.*"]`, like the one in the Quick Start. The [README](../README.md#3-get-certificates-acme-dns-01) has the commands.
