@@ -5,7 +5,7 @@
 ### Features
 - **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [docs/API.md](docs/API.md#record-names).
 
-**A field that does not exist is refused** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, with `400` and the name of the field. The same is true for a field that is there twice. Before, a typo such as `record_name` was ignored, and the token had more access than intended. **Scripts that send an extra field to these endpoints now get `400`: remove the field.**
+**A field that does not exist is refused** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, with `400` and the name of the field. The same is true for a field that is there twice, and for anything after the JSON object. Before, a typo such as `record_name` was ignored, and the token had more access than intended. **Scripts that send an extra field to these endpoints now get `400`: remove the field.**
 
 **A database that this version has opened cannot be used by an older release.** The proxy writes a backup before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations).
 
@@ -32,7 +32,8 @@
 | `list zones`: `perPage` | `per_page` |
 | `create zone`: `zoneID` | `zone_id` |
 | `add record`, `update record`: `type` (a number) | `record_type` (a name such as `TXT`, as in permissions). `add record` also has `record_id` |
-| `add record`, `update record`: `name` is `null` if the request has none | `""` |
+| `add record`, `update record`: `name` is `null` if the request has none | `add record`: `""`. `update record`: the name of the record for a scoped token, no `name` for an admin token |
+| `update record`: `name` is the one in the request | For a scoped token the name of the record, which an update cannot change |
 | `list zones`: `search` | Not logged |
 | `trigger DNS scan`: `zone_id` and `domain`, one of them `null` | Only the one that was given |
 | `permission added`, `permission deleted` and errors about the permissions of a token: `token_id` was the token that is changed | `target_token_id`. `token_id` is now always the token that made the request |

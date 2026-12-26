@@ -336,19 +336,19 @@ func (h *Handler) zoneBeforeChange(w http.ResponseWriter, r *http.Request, zoneI
 // allowed in this zone, and its admin-only fields must have the values of that
 // same record, and are removed from it, see auth.RemoveAdminOnlyFields. For a
 // delete it is nil. On refusal it writes the response and returns false. It
-// also returns the type of the record, or "" for an admin.
-func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64, update *bunny.AddRecordRequest) (recordType string, ok bool) {
+// also returns the record as it was in the zone, or nil for an admin.
+func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64, update *bunny.AddRecordRequest) (existing *bunny.Record, ok bool) {
 	keyInfo := auth.GetKeyInfo(r.Context())
 	if keyInfo == nil {
-		return "", true
+		return nil, true
 	}
 	zone := h.zoneBeforeChange(w, r, zoneID)
 	if zone == nil {
-		return "", false
+		return nil, false
 	}
 	// Before the search for the record: the answer is the same for every ID.
 	if update != nil && update.Name != nil && !h.authorizeNewName(w, r, auth.ActionUpdateRecord, zoneID, update.Name, zone) {
-		return "", false
+		return nil, false
 	}
 	for _, rec := range zone.Records {
 		if rec.ID != recordID {
@@ -371,14 +371,14 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
 				refused("permission denied", "fields", strings.Join(changed, ", "))
 				auth.WriteAdminOnlyFields(w, changed)
-				return "", false
+				return nil, false
 			}
 			auth.RemoveAdminOnlyFields(update)
 		}
-		return recType, true
+		return &rec, true
 	}
 	writeError(w, http.StatusNotFound, "resource not found")
-	return "", false
+	return nil, false
 }
 
 // authorizeNewName checks the name that a scoped token gives a record in this
@@ -1071,6 +1071,30 @@ func recordTypeName(recordType int) string {
 	return cmp.Or(auth.MapRecordTypeToString(recordType), strconv.Itoa(recordType))
 }
 
+// typeOf returns the name of the type of the record that
+// authorizeExistingRecord found, or "" if it is not known.
+func typeOf(existing *bunny.Record) string {
+	if existing == nil {
+		return ""
+	}
+	return auth.MapRecordTypeToString(existing.Type)
+}
+
+// updatedName returns the log attribute with the name of an updated record.
+// bunny.net never changes the name in an update, so it is the name of the
+// record that authorizeExistingRecord found. For an admin, the proxy only knows
+// the name in the request. If there is none, there is no attribute: an empty
+// name would be the zone itself.
+func updatedName(existing *bunny.Record, requested *string) []any {
+	if existing != nil {
+		requested = new(text(existing.Name))
+	}
+	if requested == nil {
+		return nil
+	}
+	return []any{"name", *requested}
+}
+
 // text returns the text of an optional field, or "".
 func text(field *string) string {
 	if field == nil {
@@ -1144,25 +1168,27 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	// The middleware checked the record type and name in the body, if there
 	// are any; the record being changed must be a permitted one too, and keep
 	// the values that only an admin may set.
-	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, req)
+	existing, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, req)
 	if !ok {
 		return
 	}
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
+	recordType := typeOf(existing)
 	if req.Type != nil {
 		recordType = recordTypeName(*req.Type)
 	}
+	name := updatedName(existing, req.Name)
 	ctx, sent := countSent(r.Context())
 	record, err := h.client.UpdateRecord(ctx, zoneID, recordID, req)
 	if err != nil {
-		h.recordChangeFailed(w, r, err, sent, auth.ActionUpdateRecord, zoneID, recordID, recordType, "name", text(req.Name))
+		h.recordChangeFailed(w, r, err, sent, auth.ActionUpdateRecord, zoneID, recordID, recordType, name...)
 		return
 	}
 
 	// Log the request
-	h.logRecordChange(r, slog.LevelInfo, "update record", zoneID, recordID, recordType, "name", text(req.Name))
+	h.logRecordChange(r, slog.LevelInfo, "update record", zoneID, recordID, recordType, name...)
 
 	// If record is nil (204 No Content from backend), return 204
 	if record == nil {
@@ -1187,10 +1213,11 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A delete request names no record type or name: check the existing record's.
-	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, nil)
+	existing, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, nil)
 	if !ok {
 		return
 	}
+	recordType := typeOf(existing)
 
 	// Call client to delete record
 	ctx, sent := countSent(r.Context())

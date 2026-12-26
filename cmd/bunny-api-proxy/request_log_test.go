@@ -276,6 +276,15 @@ func TestRequestLog_Changes(t *testing.T) {
 		// Without a type in the request, only the look-up for a scoped token knows it.
 		known := map[string]string{roleScoped: "TXT"}[role]
 		change("update record", http.MethodPost, path, `{"Name":"changed","Value":"secret-value"}`, known)
+		// The name of a record that the proxy looked up, else the one in the
+		// request, or none: "" would be the zone itself.
+		for body, name := range map[string]any{`{"Value":"secret-value"}`: nil, `{"Name":"other","Value":"secret-value"}`: "other", `{"Name":"","Value":"secret-value"}`: ""} {
+			if role == roleScoped {
+				name = "changed"
+			}
+			_, lines := e.send(t, role, http.MethodPost, path, body)
+			wantLine(t, lines, "update record", map[string]any{"record_id": added, "name": name})
+		}
 		change("delete record", http.MethodDelete, path, "", known)
 	}
 
@@ -620,8 +629,8 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 		}{
 			{http.MethodPut, "/dnszone/1/records", `{"Type":3,"Name":"n","Value":"secret-value"}`,
 				map[string]any{"action": "add_record", "record_id": nil, "record_type": "TXT", "name": "n"}},
-			{http.MethodPost, "/dnszone/1/records/10", `{"Name":"n","Value":"secret-value"}`,
-				map[string]any{"action": "update_record", "record_id": 10, "record_type": "TXT", "name": "n"}},
+			{http.MethodPost, "/dnszone/1/records/10", `{"Name":"n","Value":"secret-value"}`, // it keeps the name "a"
+				map[string]any{"action": "update_record", "record_id": 10, "record_type": "TXT", "name": "a"}},
 			{http.MethodDelete, "/dnszone/1/records/10", "",
 				map[string]any{"action": "delete_record", "record_id": 10, "record_type": "TXT", "name": nil}},
 		} {
