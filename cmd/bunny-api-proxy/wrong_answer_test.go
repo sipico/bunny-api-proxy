@@ -35,3 +35,31 @@ func TestWrongAnswer_AnotherZone(t *testing.T) {
 		})
 	}
 }
+
+// TestWrongAnswer_RecordWithoutType: a record without a type is not an A
+// record, although that type is number 0. A token for A records does not see
+// it and cannot delete or change it.
+func TestWrongAnswer_RecordWithoutType(t *testing.T) {
+	for name, field := range map[string]string{"left out": "", "null": `"Type":null,`} {
+		t.Run(name, func(t *testing.T) {
+			recordProxyWith(t, `{"Id":13,`+field+`"Name":"secret","Value":"secret"},`+upstreamPlainRecord, func(t *testing.T, p *timeoutProxy, written func() []string) {
+				tokenA := p.createToken(t, p.admin, `{"name":"a","is_admin":false,"zones":[1],"actions":["list_records","update_record","delete_record"],"record_types":["A"]}`)
+				for _, path := range []string{"/dnszone", "/dnszone/1", "/dnszone/1/records"} {
+					status, body, err := p.do(t, tokenA, http.MethodGet, path, "")
+					if err != nil || status != http.StatusOK || strings.Contains(body, "secret") || len(recordsIn(t, body)) != 1 {
+						t.Errorf("GET %s: %d %s (%v), want only the A record", path, status, body, err)
+					}
+					if status, body, err := p.do(t, p.admin, http.MethodGet, path, ""); err != nil || status != http.StatusOK || len(recordsIn(t, body)) != 2 {
+						t.Errorf("GET %s as admin: %d %s (%v), want both records", path, status, body, err)
+					}
+				}
+				for _, method := range []string{http.MethodDelete, http.MethodPost} {
+					status, body, err := p.do(t, tokenA, method, "/dnszone/1/records/13", `{"Value":"192.0.2.8"}`)
+					if got := written(); err != nil || status != http.StatusNotFound || len(got) != 0 {
+						t.Errorf("%s: %d %s (%v), bunny.net got %q, want 404 and no change", method, status, body, err, got)
+					}
+				}
+			})
+		})
+	}
+}
