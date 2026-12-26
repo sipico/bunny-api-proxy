@@ -94,7 +94,7 @@ func TestAdminEndpointsRequireAdminToken(t *testing.T) {
 			path:           "/api/tokens/1",
 			adminToken:     adminTokenSecret,
 			scopedToken:    scopedTokenSecret,
-			wantAdminCode:  http.StatusOK
+			wantAdminCode:  http.StatusOK,
 			wantScopedCode: http.StatusForbidden,
 		},
 		{
