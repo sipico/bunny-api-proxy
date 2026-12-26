@@ -1058,7 +1058,7 @@ Then create dashboards in Kibana to visualize:
 
 ### Alerting Rules (Example)
 
-The metrics start at 0 with each start of the proxy, and a series for an error appears only with that error. So use these rules together with the [alerts on the log](#alerts-on-the-log), which also see the first error.
+The metrics start at 0 with each start of the proxy, and a series for an error appears only with that error. So use these rules together with the [alerts on the log](#alerts-on-the-log), which also see the first failed request to bunny.net.
 
 ```yaml
 # Prometheus alerting rules
@@ -1087,7 +1087,7 @@ groups:
         # after a start of the proxy: also alert on level ERROR in the log
         expr: |
           sum by (instance) (increase(bunny_proxy_requests_total{status=~"5..",path!~"/health|/ready"}[15m]))
-            / sum by (instance) (increase(bunny_proxy_requests_total{status!="401",path!~"/health|/ready|unmatched"}[15m])) > 0.05
+            / sum by (instance) (increase(bunny_proxy_requests_total{status!="401",path!~"/health|/ready|/admin/?|unmatched"}[15m])) > 0.05
         annotations:
           summary: "High error rate: more than 5% of the requests failed"
 

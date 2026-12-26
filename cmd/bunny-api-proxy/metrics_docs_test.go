@@ -32,8 +32,9 @@ func scrape(t *testing.T) []map[string]string {
 	for _, role := range allRoles {
 		e.do(role, http.MethodGet, zone, "")
 	}
-	e.do(roleNoKey, http.MethodGet, "/health", "")
-	e.do(roleNoKey, http.MethodGet, "/no/such/path", "")
+	for _, path := range []string{"/health", "/admin", "/no/such/path"} {
+		e.do(roleNoKey, http.MethodGet, path, "")
+	}
 	e.mock.SetNextError(http.StatusUnauthorized, "failed", 1)
 	if status, _ := e.do(roleAdmin, http.MethodGet, zone, ""); status != http.StatusBadGateway {
 		t.Errorf("failure of bunny.net: status %d, want 502", status)
