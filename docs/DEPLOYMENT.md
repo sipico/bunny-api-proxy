@@ -940,17 +940,19 @@ docker rm bunny-api-proxy
 docker volume rm bunny-proxy-data
 ```
 
+Your volume can have another name; see `docker volume ls`.
+
 With the Docker Compose example of this guide, `docker compose down -v` does the same. Without Docker, or if `/data` is a directory of your machine (as in the `docker-compose.yml` of the repository), stop the proxy and delete `proxy.db`, `proxy.db-wal` and `proxy.db-shm` in it (the last two may not exist).
 
 **You have scoped tokens to keep:** make a [backup](#backup-procedure), then stop the proxy and delete only the admin tokens. All of them stop working; the scoped tokens stay as they are.
 
 ```bash
 docker stop bunny-api-proxy
-docker run --rm -v bunny-proxy-data:/data alpine sh -c \
+docker run --rm --volumes-from bunny-api-proxy alpine sh -c \
   'apk add -q sqlite && sqlite3 /data/proxy.db "DELETE FROM tokens WHERE is_admin = 1"'
 ```
 
-Your volume can have another name, for example with Docker Compose; see `docker volume ls`. Without Docker, install `sqlite3` and run (the path is an example):
+Stop the container, but do not remove it: `--volumes-from` finds the volume through it. Without Docker, install `sqlite3` and run (the path is an example):
 
 ```bash
 sudo systemctl stop bunny-api-proxy
