@@ -465,10 +465,22 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		return answer
 	}
 
-	// What bunny.net adds to a record with geolocation routing, by name. The
-	// other records have null.
-	geolocationInfo := map[string]any{
-		"geolocation": map[string]any{"Country": "DE", "City": "Grunewald", "Latitude": 52.5, "Longitude": 13.25},
+	// bunny.net adds a GeolocationInfo to a record with geolocation routing. The
+	// other records have null. The test does not check which country and city:
+	// bunny.net looks them up, so they can change.
+	requireGeolocationInfo := func(record map[string]any) {
+		if record["Name"] != "geolocation" {
+			require.Nil(t, record["GeolocationInfo"], "%v", record["Name"])
+			return
+		}
+		info, ok := record["GeolocationInfo"].(map[string]any)
+		require.True(t, ok, "GeolocationInfo is %v", record["GeolocationInfo"])
+		require.IsType(t, "", info["Country"])
+		require.NotEmpty(t, info["Country"])
+		require.IsType(t, "", info["City"])
+		require.NotEmpty(t, info["City"])
+		require.EqualValues(t, 52.5, info["Latitude"])
+		require.EqualValues(t, 13.25, info["Longitude"])
 	}
 	leftOut := make(map[any]map[string]any) // by record ID
 	for _, sample := range []struct {
@@ -487,7 +499,7 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		add["Ttl"] = 300
 		maps.Copy(add, sample.fields)
 		created := send("PUT", records, add)
-		require.Equal(t, geolocationInfo[sample.name], created["GeolocationInfo"], "answer to the add of %s", sample.name)
+		requireGeolocationInfo(created)
 		id := created["Id"]
 		send("POST", fmt.Sprintf("%s/%.0f", records, id), update)
 		leftOut[id] = sample.fields
@@ -499,7 +511,7 @@ func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
 		order = append(order, after["Name"])
 		require.Contains(t, leftOut, after["Id"])
 		require.EqualValues(t, 120, after["Ttl"], "the update of %v", after["Name"])
-		require.Equal(t, geolocationInfo[after["Name"].(string)], after["GeolocationInfo"], "%v in the list", after["Name"])
+		requireGeolocationInfo(after)
 		for field, sent := range leftOut[after["Id"]] {
 			require.EqualValues(t, sent, after[field], "%s of %v", field, after["Name"])
 		}
