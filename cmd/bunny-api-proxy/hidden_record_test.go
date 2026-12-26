@@ -75,6 +75,8 @@ func TestHiddenRecord_LooksMissing(t *testing.T) {
 			"delete":                {http.MethodDelete, ""},
 			"update":                {http.MethodPost, `{"Type":3,"Value":"x"}`},
 			"update without a type": {http.MethodPost, `{"Value":"x"}`},
+			// Compared with the record, but only if the token may see it.
+			"update with admin-only fields": {http.MethodPost, `{"Accelerated":false,"MonitorType":0}`},
 		} {
 			missing := scopedAnswer(t, p, tc.method, missingRecord, tc.body)
 			if !strings.HasPrefix(missing, "404 ") || !strings.HasSuffix(missing, `{"error":"resource not found"}`+"\n") {
@@ -119,8 +121,8 @@ func TestHiddenRecord_RefusedRequests(t *testing.T) {
 			"type of the hidden record":       {`{"Type":0,"Value":"192.0.2.9"}`, "403 "},
 			"other forbidden type":            {`{"Type":4,"Value":"x"}`, "403 "},
 			"unknown type":                    {`{"Type":999,"Value":"x"}`, "403 "},
-			"admin-only field":                {`{"Type":3,"Value":"x","PullZoneId":42}`, "400 "},
-			"admin-only field without a type": {`{"PullZoneId":42}`, "400 "},
+			"admin-only field":                {`{"Type":3,"Value":"x","ScriptId":42}`, "400 "},
+			"admin-only field without a type": {`{"ScriptId":42}`, "400 "},
 			"broken JSON":                     {`{"Type":`, "400 "},
 		} {
 			calls()

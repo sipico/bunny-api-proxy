@@ -371,9 +371,11 @@ func TestParseRequest_RecordFields(t *testing.T) {
 		wantAdminOnly        []string
 	}{
 		{"/dnszone/1/records", `{"Type":3,"Ttl":0}`, "TXT", false, nil},
-		{"/dnszone/1/records", `{"Type":3,"scriptid":0,"PullZoneId":1}`, "TXT", false, []string{"PullZoneId", "ScriptId"}},
+		{"/dnszone/1/records", `{"Type":3,"scriptid":2,"PullZoneId":1}`, "TXT", false, []string{"PullZoneId", "ScriptId"}},
+		{"/dnszone/1/records", `{"Type":3,"scriptid":0,"PullZoneId":1}`, "TXT", false, []string{"PullZoneId"}},
 		{"/dnszone/1/records/2", `{"Type":0}`, "A", false, nil},
-		{"/dnszone/1/records/2", `{"MonitorType":1}`, "", true, []string{"MonitorType"}},
+		// The handler compares MonitorType with the record. It cannot do that for ScriptId.
+		{"/dnszone/1/records/2", `{"MonitorType":1,"ScriptId":0}`, "", true, []string{"ScriptId"}},
 		{"/dnszone/1/records/2", `{"Type":99}`, "", false, nil},
 	} {
 		req, err := ParseRequest(httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
