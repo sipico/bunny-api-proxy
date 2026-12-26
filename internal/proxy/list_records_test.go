@@ -34,7 +34,7 @@ func upstreamRecords() []bunny.Record {
 type fakeUpstream struct {
 	records []bunny.Record
 	calls   []bunny.ListRecordsOptions
-	zones   int // how often the whole zone was read
+	zones   int // how often the zone was read
 	err     error
 
 	wrongZone bool // answers with another zone than the requested one
@@ -199,7 +199,7 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 	named.Permissions[0].RecordNames = []string{"r1", "r3"}
 	namedTwo := key("TXT", "A")
 	namedTwo.Permissions[0].RecordNames = []string{"r1", "r3"}
-	const everyType, wholeZone = -1, -2
+	const everyType = -1
 	for _, tc := range []struct {
 		name, query string
 		key         *auth.KeyInfo
@@ -209,13 +209,13 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 		{"one type", "", key("TXT"), 3, "[1 3 5 7]"},
 		{"one type, asked for", "type=3", key("TXT"), 3, "[1 3 5 7]"},
 		{"one type, hidden type", "type=0", key("TXT"), 3, "[]"},
-		{"one type, search", "search=R5", key("TXT"), wholeZone, "[5]"},
-		{"one type, search for a hidden record", "search=r2", key("TXT"), wholeZone, "[]"},
-		{"one type, type and search", "type=3&search=r5", key("TXT"), wholeZone, "[5]"},
-		{"one type, hidden type and search", "type=0&search=r2", key("TXT"), wholeZone, "[]"},
-		{"names, search for a hidden record", "search=r5", named, wholeZone, "[]"},
-		{"names, search", "search=r", named, wholeZone, "[1 3]"},
-		{"two types, type and search", "type=3&search=r", key("TXT", "A"), wholeZone, "[1 3 5 7]"},
+		{"one type, search", "search=R5", key("TXT"), 3, "[5]"},
+		{"one type, search for a hidden record", "search=r2", key("TXT"), 3, "[]"},
+		{"one type, type and search", "type=3&search=r5", key("TXT"), 3, "[5]"},
+		{"one type, hidden type and search", "type=0&search=r2", key("TXT"), 3, "[]"},
+		{"names, search for a hidden record", "search=r5", named, 3, "[]"},
+		{"names, search", "search=r", named, 3, "[1 3]"},
+		{"two types, type and search", "type=3&search=r", key("TXT", "A"), 3, "[1 3 5 7]"},
 		{"names and two types", "", namedTwo, everyType, "[1 3]"},
 		{"names and two types, one asked for", "type=3", namedTwo, everyType, "[1 3]"},
 		{"names and two types, hidden records", "type=0", namedTwo, everyType, "[]"},
@@ -223,7 +223,7 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 		{"two types, one asked for", "type=3", key("TXT", "MX"), 3, "[1 3 5 7]"},
 		{"two types, other one", "type=4", key("TXT", "MX"), 4, "[]"},
 		{"two types, hidden type", "type=0", key("TXT", "MX"), everyType, "[]"},
-		{"two types, search for a hidden record", "search=r2", key("TXT", "MX"), wholeZone, "[]"},
+		{"two types, search for a hidden record", "search=r2", key("TXT", "MX"), everyType, "[]"},
 		{"a type that no longer exists", "", key("SPF"), everyType, "[]"},
 	} {
 		up := &fakeUpstream{records: upstreamRecords()}
@@ -231,8 +231,12 @@ func TestHandleListRecords_ScopedFiltersStayHere(t *testing.T) {
 		if got := fmt.Sprint(ids(resp.Items)); got != tc.want || resp.TotalItems != len(resp.Items) {
 			t.Errorf("%s: records %s, TotalItems %d; want %s", tc.name, got, resp.TotalItems, tc.want)
 		}
-		if wantZones := map[bool]int{true: 1}[tc.upstream == wholeZone]; up.zones != wantZones || (wantZones == 1) != (len(up.calls) == 0) {
-			t.Errorf("%s: the zone was read %d times, and %d lists", tc.name, up.zones, len(up.calls))
+		wantZones := 0 // a search needs the domain
+		if strings.Contains(tc.query, "search") {
+			wantZones = 1
+		}
+		if up.zones != wantZones || len(up.calls) == 0 {
+			t.Errorf("%s: the zone was read %d times, want %d; and %d lists", tc.name, up.zones, wantZones, len(up.calls))
 		}
 		for _, call := range up.calls {
 			asked := everyType

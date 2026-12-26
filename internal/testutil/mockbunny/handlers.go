@@ -157,7 +157,9 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.ToLower(q.Get("search"))
 	if search != "" && strings.TrimSpace(search) == "" {
-		s.writeError(w, http.StatusBadRequest, "validation_error", "search", "The search must not be blank")
+		// The Message is measured, without a \r at the end. The other two fields
+		// are not known.
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{ErrorKey: "validation_error", Field: "search", Message: "Model validation failed"})
 		return
 	}
 

@@ -541,7 +541,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Threat**: A scoped token measures response times to find out about records that it may not see
 
 **Mitigation**:
-- The names, values and types of hidden records: the proxy does not send the `search` text of a scoped token to bunny.net, and a `type` only if the token may see all records of that type. A token with only one type always gets that type, and a search always reads the whole zone, whatever the token asks for. So the answer takes the same time whether a hidden record matches or not
+- The names, values and types of hidden records: the proxy does not send the `search` text of a scoped token to bunny.net, and a `type` only if the token may see all records of that type. For a token with only one type, the proxy always asks for that type. So the answer takes the same time whether a hidden record matches or not
 - **Not hidden**: roughly how many records a zone has, and for a token with only one record type, how many of that type. bunny.net always sends a whole zone, also when the proxy only needs it to check a permission, and that takes longer for a large zone. Use a separate zone if this matters
 
 #### SQL Injection
