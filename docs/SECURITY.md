@@ -40,6 +40,7 @@ The proxy enforces **allowlist-based permissions** (deny by default):
 - **No Wildcards**: All permissions must explicitly name zone IDs
 - **Granular Actions**: Can restrict to `list_zones`, `get_zone`, `list_records`, `add_record`, `delete_record`
 - **Record Type Filtering**: Can limit record types (e.g., only `TXT` for ACME)
+- **Record Name Filtering**: Can limit record names (e.g., only `_acme-challenge`), see [API.md](API.md#record-names)
 
 Example permission model:
 ```json
@@ -120,9 +121,11 @@ For each request:
   2. Extract zone_id (if applicable)
   3. Check if key has permission for this zone
   4. Check if action is in allowed_actions for that zone
-  5. For add_record and update_record: check if record type is in allowed_record_types
-  6. For update_record and delete_record: check the type of the existing record too
-     (if it is not allowed: the same 404 as for a record that does not exist)
+  5. For add_record and update_record: check if the record type is in record_types, and
+     the name in record_names, if the permission has them. A name that bunny.net could
+     store as another one (such as one with the zone in it) is not allowed
+  6. For update_record and delete_record: check the type and name of the existing record
+     too (if one is not allowed: the same 404 as for a record that does not exist)
   7. For add_record and update_record: check that the body sets or changes no
      admin-only field (such as PullZoneId, see API.md). In an update, ScriptId and
      EnviromentalVariables are always refused, already before step 6
@@ -265,7 +268,8 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 2. **Permission Granularity**
    - **Zone restriction**: Limit to specific zone IDs only
    - **Action restriction**: Only grant needed actions
-   - **Record type restriction**: For add_record, limit to necessary types
+   - **Record type restriction**: Limit to necessary types
+   - **Record name restriction**: Limit to necessary names. Without it, a token for ACME challenges can also change the SPF, DKIM and DMARC records of the zone
 
    ```json
    {
@@ -274,7 +278,8 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
        {
          "zone_id": 12345,
          "allowed_actions": ["list_records", "add_record", "delete_record"],
-         "record_types": ["TXT"]
+         "record_types": ["TXT"],
+         "record_names": ["_acme-challenge", "_acme-challenge.*"]
        }
      ]
    }
@@ -500,8 +505,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Mitigation**:
 - Allowlist-based permissions (deny by default)
 - Each key restricted to specific zones
-- Each zone permission restricted to specific actions and record types
-- No wildcard permissions or glob patterns
+- Each zone permission restricted to specific actions and record types, and optionally to record names
+- No wildcard permissions for zones, actions or types. A list of record names can end a name with `.*`; there are no other patterns
 
 #### Key Exposure in Logs/Configs
 

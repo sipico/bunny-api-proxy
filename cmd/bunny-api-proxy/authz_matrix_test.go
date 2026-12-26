@@ -43,17 +43,19 @@ const (
 )
 
 // Roles. "scoped" holds list/add/update/delete for TXT records in the allowed
-// zone only; "expired" is the same token with expires_at in the past.
+// zone only; "expired" is the same token with expires_at in the past, and
+// "scoped by name" the same with a limit to the names of ACME challenges.
 const (
 	roleAdmin   = "admin"
 	roleScoped  = "scoped"
+	roleNamed   = "scoped by name"
 	roleExpired = "expired"
 	roleNoKey   = "no key"
 	roleInvalid = "invalid key"
 	roleMaster  = "master key after bootstrap"
 )
 
-var allRoles = []string{roleAdmin, roleScoped, roleExpired, roleNoKey, roleInvalid, roleMaster}
+var allRoles = []string{roleAdmin, roleScoped, roleNamed, roleExpired, roleNoKey, roleInvalid, roleMaster}
 
 // allowed means: the request was let through (not 401/403) and did not fail
 // (< 500). Used for admin calls whose exact status depends on the request.
@@ -72,6 +74,7 @@ type matrixEnv struct {
 
 	allowedZone, otherZone int64
 	txtRecord, aRecord     int64 // in the allowed zone
+	otherNameRecord        int64 // TXT too, with a name that roleNamed may not use
 	otherTXTRecord         int64 // in the other zone
 
 	tokens          map[string]string
@@ -106,9 +109,10 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		{Type: txtType, Name: "_acme-challenge", Value: "allowed-txt", TTL: 300, LinkName: "linked-resource",
 			EnviromentalVariables: []mockbunny.RecordVariable{{Name: new("KEY"), Value: new("secret-setting")}}},
 		{Type: aType, Name: "secret-host", Value: "192.0.2.7", TTL: 300},
+		{Type: txtType, Name: otherName, Value: otherNameValue, TTL: 300},
 	}
 	e.allowedZone = mock.AddZoneWithRecords("allowed.example", allowedRecs)
-	e.txtRecord, e.aRecord = allowedRecs[0].ID, allowedRecs[1].ID
+	e.txtRecord, e.aRecord, e.otherNameRecord = allowedRecs[0].ID, allowedRecs[1].ID, allowedRecs[2].ID
 	otherRecs := []mockbunny.Record{{Type: txtType, Name: "_acme-challenge", Value: "other-txt", TTL: 300}}
 	e.otherZone = mock.AddZoneWithRecords(e.otherZoneDomain, otherRecs)
 	e.otherTXTRecord = otherRecs[0].ID
@@ -139,6 +143,9 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 		e.allowedZone))
 	e.tokens[roleScoped] = scoped.Token
 	e.scopedTokenID = scoped.ID
+	e.tokens[roleNamed] = e.createToken(t, admin.Token, fmt.Sprintf(
+		`{"name":"matrix-named","is_admin":false,"zones":[%d],"actions":["list_records","add_record","update_record","delete_record"],"record_types":["TXT"],"record_names":["_acme-challenge","_acme-challenge.*"]}`,
+		e.allowedZone)).Token
 	// The API refuses an expiry in the past, so the expired token is written
 	// directly, as a token looks once its expiry has passed.
 	e.tokens[roleExpired] = createExpiredToken(t, c.store, e.allowedZone)
@@ -210,10 +217,16 @@ func (e *matrixEnv) do(role, method, path, body string) (int, []byte) {
 	return w.Code, w.Body.Bytes()
 }
 
+// The TXT record of the allowed zone that roleNamed must never find.
+const (
+	otherName      = "_dmarc"
+	otherNameValue = "hidden-by-name"
+)
+
 // matrixCase is one request to one route. want lists the expected status per
 // role; roles left out get the default: 200 on public routes, 401 otherwise
 // for every caller that is not an active token (expired, no key, invalid
-// key, master key after bootstrap).
+// key, master key after bootstrap), and for roleNamed that of roleScoped.
 type matrixCase struct {
 	route  string // "METHOD pattern", as chi.Walk reports it
 	name   string
@@ -378,7 +391,7 @@ func matrixCases() []matrixCase {
 		// Records: update.
 		recordCase(http.MethodPost, "TXT record, TXT body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, txtBody("_acme-challenge"), http.StatusNoContent),
 		recordCase(http.MethodPost, "TXT record, A body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, aBody("_acme-challenge"), http.StatusForbidden),
-		hiddenRecordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", txtBody("secret-host"), http.StatusNotFound),
+		hiddenRecordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", txtBody("secret-host"), http.StatusNotFound).named(http.StatusForbidden),
 		recordCase(http.MethodPost, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusForbidden),
 		recordCase(http.MethodPost, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusNotFound),
 
@@ -396,6 +409,24 @@ func matrixCases() []matrixCase {
 		recordCase(http.MethodPost, "other zone's record through the allowed zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusNotFound),
 	}
 
+	// Records: names that roleNamed may not use, although the type is allowed.
+	allowedZone := func(e *matrixEnv) int64 { return e.allowedZone }
+	challenge := func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }
+	hidden := func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherNameRecord }
+	const fullName = "_acme-challenge.allowed.example" // may become _acme-challenge at bunny.net
+	for _, method := range []string{http.MethodPut, http.MethodPost} {
+		cases = append(cases,
+			addCase(method, "other name", allowedZone, txtBody(otherName), http.StatusCreated).named(http.StatusForbidden),
+			addCase(method, "name with the zone in it", allowedZone, txtBody(fullName), http.StatusCreated).named(http.StatusForbidden))
+	}
+	cases = append(cases,
+		recordCase(http.MethodPost, "rename to another name", challenge, txtBody(otherName), http.StatusNoContent).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "rename to a name with the zone in it", challenge, txtBody(fullName), http.StatusNoContent).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "record with another name", hidden, txtBody(otherName), http.StatusNoContent).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "record with another name, no name in the body", hidden, `{"Value":"matrix"}`, http.StatusNoContent).named(http.StatusNotFound),
+		recordCase(http.MethodPost, "record with another name, renamed to an allowed one", hidden, txtBody("_acme-challenge"), http.StatusNoContent).named(http.StatusNotFound),
+		recordCase(http.MethodDelete, "record with another name", hidden, "", http.StatusNoContent).named(http.StatusNotFound))
+
 	// Records: fields that only an admin may set. TestRecordFields_ScopedToken
 	// checks that these are all of them.
 	for _, field := range adminOnlyRecordFields {
@@ -408,9 +439,9 @@ func matrixCases() []matrixCase {
 	}
 	// The same fields with the values that the record has anyway.
 	return append(cases,
-		addCase(http.MethodPut, "Terraform", func(e *matrixEnv) int64 { return e.allowedZone }, terraformAdd, http.StatusCreated),
-		recordCase(http.MethodPost, "Terraform", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, terraformUpdate, http.StatusNoContent),
-		hiddenRecordCase(http.MethodPost, "Terraform, A record", terraformUpdate, http.StatusNotFound),
+		addCase(http.MethodPut, "Terraform", func(e *matrixEnv) int64 { return e.allowedZone }, terraformAdd, http.StatusCreated).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "Terraform", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, terraformUpdate, http.StatusNoContent).named(http.StatusForbidden),
+		hiddenRecordCase(http.MethodPost, "Terraform, A record", terraformUpdate, http.StatusNotFound).named(http.StatusForbidden),
 		recordCase(http.MethodPost, "Terraform, record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, terraformUpdate, http.StatusForbidden))
 }
 
@@ -461,8 +492,17 @@ func hiddenRecordCase(method, name, body string, scoped int) matrixCase {
 	return c
 }
 
+// named sets the status for roleNamed.
+func (c matrixCase) named(status int) matrixCase {
+	c.want[roleNamed] = status
+	return c
+}
+
 func (c matrixCase) expected(role string) int {
 	if s, ok := c.want[role]; ok {
+		return s
+	}
+	if s, ok := c.want[roleScoped]; ok && role == roleNamed {
 		return s
 	}
 	if c.public {
@@ -500,10 +540,14 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 		t.Errorf("%s %s: status %d, want %d (body %s)", method, path, status, want, resp)
 	}
 
-	if role == roleScoped && status >= 200 && status < 300 {
+	if (role == roleScoped || role == roleNamed) && status >= 200 && status < 300 {
 		for _, leak := range leakCheck(e, resp) {
 			t.Errorf("%s %s: scoped token sees data outside its scope: %s", method, path, leak)
 		}
+	}
+	// In every answer, also an error.
+	if role == roleNamed && (bytes.Contains(resp, []byte(otherName)) || bytes.Contains(resp, []byte(otherNameValue))) {
+		t.Errorf("%s %s: the token finds out about a record with another name: %s", method, path, resp)
 	}
 	if role != roleAdmin && saysHowKeyIsSetUp(resp) {
 		t.Errorf("%s %s: %s learns how the proxy's bunny.net key is set up: %s", method, path, role, resp)
@@ -511,7 +555,7 @@ func checkCase(t *testing.T, e *matrixEnv, c matrixCase, role string) int {
 	if role == roleAdmin && c.adminCheck != nil && status < 300 {
 		c.adminCheck(t, e, resp)
 	}
-	if role == roleScoped && c.scopedCheck != nil && status < 300 {
+	if (role == roleScoped || role == roleNamed) && c.scopedCheck != nil && status < 300 {
 		c.scopedCheck(t, e, resp)
 	}
 	return status

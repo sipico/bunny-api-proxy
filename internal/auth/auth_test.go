@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -85,10 +86,21 @@ func TestGetPermittedZoneIDs_EmptyPermissions(t *testing.T) {
 	}
 }
 
-// TestGetPermittedRecordTypes: only an admin (no KeyInfo) is unrestricted.
+// permittedTypes returns the names of the record types that the key may use,
+// for records with any name.
+func permittedTypes(keyInfo *KeyInfo, zoneID int64) (types []string, all bool) {
+	for typ := -1; typ <= 16; typ++ { // -1 and 16 are unknown types
+		if RecordRefusal(keyInfo, zoneID, &bunny.Record{Type: typ, Name: new("www")}) == "" {
+			types = append(types, MapRecordTypeToString(typ))
+		}
+	}
+	return types, len(types) == 18
+}
+
+// TestRecordRefusal_Types: only an admin (no KeyInfo) is unrestricted.
 // Without a permission for the zone, or with one without types, nothing is
 // permitted.
-func TestGetPermittedRecordTypes(t *testing.T) {
+func TestRecordRefusal_Types(t *testing.T) {
 	t.Parallel()
 	key := func(perms ...*storage.Permission) *KeyInfo { return &KeyInfo{KeyID: 1, Permissions: perms} }
 	for _, tc := range []struct {
@@ -109,8 +121,8 @@ func TestGetPermittedRecordTypes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			types, unrestricted := GetPermittedRecordTypes(tc.keyInfo, tc.zoneID)
-			if !slices.Equal(types, tc.types) || unrestricted != tc.unrestricted {
+			types, unrestricted := permittedTypes(tc.keyInfo, tc.zoneID)
+			if !unrestricted && !slices.Equal(types, tc.types) || unrestricted != tc.unrestricted {
 				t.Errorf("types %v, unrestricted %v; want %v, %v", types, unrestricted, tc.types, tc.unrestricted)
 			}
 		})
@@ -211,7 +223,7 @@ func TestEmptyRecordTypeMatchesNothing(t *testing.T) {
 			t.Errorf("CheckPermission(%+v) = %v, want ErrForbidden", *req, err)
 		}
 	}
-	if types, unrestricted := GetPermittedRecordTypes(key("", "TXT"), 1); unrestricted || !slices.Equal(types, []string{"TXT"}) {
-		t.Errorf("GetPermittedRecordTypes = %q, %v, want only TXT", types, unrestricted)
+	if types, unrestricted := permittedTypes(key("", "TXT"), 1); unrestricted || !slices.Equal(types, []string{"TXT"}) {
+		t.Errorf("permitted types = %q, %v, want only TXT", types, unrestricted)
 	}
 }

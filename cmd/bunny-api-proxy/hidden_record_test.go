@@ -9,13 +9,17 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/sipico/bunny-api-proxy/internal/auth"
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 // The records of zone 1 in hiddenRecordProxy, for a token that may only use
-// TXT records.
+// TXT records, with the name that goneRecord has (issue #537) or with any name.
 const (
 	goneRecord    = 10 // TXT, deleted between the proxy's check and the change
 	hiddenRecord  = 11 // A
+	hiddenName    = 12 // TXT, with another name
 	missingRecord = 99 // not in the zone
 )
 
@@ -32,7 +36,8 @@ func hiddenRecordProxy(t *testing.T, f func(t *testing.T, p *timeoutProxy, calls
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if r.Method == http.MethodGet {
 				_, _ = fmt.Fprintf(w, `{"Id":1,"Domain":"a.example","Records":[{"Id":%d,"Type":3,"Name":"n","Value":"v"},`+
-					`{"Id":%d,"Type":0,"Name":"secret-host","Value":"192.0.2.7"}]}`, goneRecord, hiddenRecord)
+					`{"Id":%d,"Type":0,"Name":"secret-host","Value":"192.0.2.7"},`+
+					`{"Id":%d,"Type":3,"Name":"secret-name","Value":"v"}]}`, goneRecord, hiddenRecord, hiddenName)
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
@@ -108,6 +113,98 @@ func TestHiddenRecord_LooksMissing(t *testing.T) {
 			}
 			if got := calls(); len(got) != 2 {
 				t.Errorf("%s: bunny.net got %v, want the lookup and the change", name, got)
+			}
+		}
+	})
+}
+
+// TestHiddenRecord_ByName: the same for a record whose type is allowed, but not
+// its name. What the token sends is refused for every ID in the same way.
+func TestHiddenRecord_ByName(t *testing.T) {
+	logs := captureStdout(t)
+	hiddenRecordProxy(t, func(t *testing.T, p *timeoutProxy, calls func() []string) {
+		if _, err := p.store.CreateTokenWithPermissions(t.Context(), "named", false, auth.HashToken("named"), nil, []*storage.Permission{{ZoneID: 1,
+			AllowedActions: []string{"add_record", "update_record", "delete_record"}, RecordTypes: []string{"TXT"}, RecordNames: []string{"n", "n.*"}}}); err != nil {
+			t.Fatal(err)
+		}
+		p.scoped = "named"
+		for _, tc := range []struct {
+			name, method, body, status string
+			calls                      int
+		}{
+			{"delete", http.MethodDelete, "", "404 ", 1},
+			{"update", http.MethodPost, `{"Type":3,"Name":"n","Value":"x"}`, "404 ", 1},
+			{"update without a name", http.MethodPost, `{"Value":"x"}`, "404 ", 1},
+			{"update with admin-only fields", http.MethodPost, `{"MonitorType":0,"Accelerated":true}`, "404 ", 1},
+			{"rename to the name of the hidden record", http.MethodPost, `{"Type":3,"Name":"secret-name"}`, "403 ", 0},
+			{"rename to a missing name", http.MethodPost, `{"Type":3,"Name":"missing"}`, "403 ", 0},
+			{"rename to a name with the zone in it", http.MethodPost, `{"Type":3,"Name":"n.a.example"}`, "403 ", 1},
+		} {
+			calls()
+			missing := scopedAnswer(t, p, tc.method, missingRecord, tc.body)
+			if !strings.HasPrefix(missing, tc.status) {
+				t.Errorf("%s of a missing record: %s, want %s", tc.name, missing, tc.status)
+			}
+			before := len(logs())
+			for _, record := range []int{hiddenName, hiddenRecord} {
+				if got := scopedAnswer(t, p, tc.method, record, tc.body); got != missing {
+					t.Errorf("%s: the token can tell record %d from a missing one:\nhidden:  %s\nmissing: %s", tc.name, record, got, missing)
+				}
+			}
+			if got := calls(); len(got) != 3*tc.calls || slices.ContainsFunc(got, func(c string) bool { return c != "GET /dnszone/1" }) {
+				t.Errorf("%s: bunny.net got %v, want %d lookups", tc.name, got, 3*tc.calls)
+			}
+			if log := logs()[before:]; tc.status == "404 " && !strings.Contains(log, `"msg":"record name not permitted for this token"`) ||
+				strings.Count(log, `"level":"WARN"`) != 2 || !strings.Contains(log, `"token_name":"named"`) {
+				t.Errorf("%s: the log does not have the two refusals: %s", tc.name, log)
+			}
+		}
+
+		// Adding: the answer does not depend on what is in the zone.
+		add := func(body string) string {
+			status, _, answer, err := p.doWithHeader(t, p.scoped, http.MethodPut, "/dnszone/1/records", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprint(status, " ", answer)
+		}
+		calls()
+		if exists, missing := add(`{"Type":3,"Name":"secret-name","Value":"x"}`), add(`{"Type":3,"Name":"missing","Value":"x"}`); exists != missing || !strings.HasPrefix(exists, "403 ") {
+			t.Errorf("add with the name of the hidden record: %s, with a missing name: %s; want the same 403", exists, missing)
+		}
+		if got := calls(); len(got) != 0 {
+			t.Errorf("bunny.net got %v, want nothing", got)
+		}
+		// The lookup of the domain works, but bunny.net answers the add with 404.
+		if got := add(`{"Type":3,"Name":"n","Value":"x"}`); !strings.HasPrefix(got, "404 ") {
+			t.Errorf("allowed name: %s, want bunny.net's 404", got)
+		}
+		if got := calls(); !slices.Equal(got, []string{"GET /dnszone/1", "PUT /dnszone/1/records"}) {
+			t.Errorf("bunny.net got %v, want the lookup and the new record", got)
+		}
+	})
+}
+
+// TestAddRecord_NoLookup: a token without a limit to names needs no lookup to
+// add a record. With one, nothing is added if the lookup fails.
+func TestAddRecord_NoLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []string
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
+			got = append(got, r.Method)
+			w.WriteHeader(http.StatusNotFound)
+		})
+		if _, err := p.store.CreateTokenWithPermissions(t.Context(), "named", false, auth.HashToken("named"), nil, []*storage.Permission{{ZoneID: 1,
+			AllowedActions: []string{"add_record"}, RecordTypes: []string{"TXT"}, RecordNames: []string{"_acme-challenge"}}}); err != nil {
+			t.Fatal(err)
+		}
+		for token, want := range map[string]string{p.scoped: http.MethodPut, p.admin: http.MethodPut, "named": http.MethodGet} {
+			got = nil
+			if status, answer, err := p.do(t, token, http.MethodPut, "/dnszone/1/records", recordBody); err != nil || status != http.StatusNotFound {
+				t.Errorf("%d %s %v, want 404", status, answer, err)
+			}
+			if !slices.Equal(got, []string{want}) {
+				t.Errorf("bunny.net got %v, want only %s", got, want)
 			}
 		}
 	})

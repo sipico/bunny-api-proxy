@@ -256,7 +256,7 @@ func TestUpstreamStatus_NotAnError(t *testing.T) {
 // that was not measured, and mockbunny returns an empty page.
 func TestListRecords_PageValues(t *testing.T) {
 	e := newMatrixEnv(t)
-	for role, total := range map[string]int{roleAdmin: 2, roleScoped: 1} {
+	for role, total := range map[string]int{roleAdmin: 3, roleScoped: 2, roleNamed: 1} {
 		for _, tc := range []struct {
 			page   string
 			status int

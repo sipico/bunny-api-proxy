@@ -26,6 +26,7 @@ bunny.net has its own [scoped API keys](https://bunny.net/docs/account/scoped-ap
 Use the proxy when a client should get less than bunny.net's keys can express:
 
 - **Record types**: for example only `TXT` records for ACME DNS-01. bunny.net's `DnsZone.Update` allows changes to every record in the zone, also `A` and `MX`.
+- **Record names**: for example only `_acme-challenge` records, not the other `TXT` records, such as SPF, DKIM and DMARC for mail.
 - **Separate rights to add, update and delete records**: bunny.net has one permission for all three.
 
 ### Which bunny.net key to give the proxy
@@ -91,13 +92,14 @@ echo "Zone ID: $ZONE_ID"
 
 If your bunny.net key is limited to selected zones, bunny.net refuses this list and `ZONE_ID` stays empty. Take the ID of the zone from the bunny.net dashboard and set it yourself, for example `ZONE_ID=123456`.
 
-Create a scoped token for an ACME client: it may only add and delete TXT records in this zone.
+Create a scoped token for an ACME client: it may only add and delete TXT records for ACME challenges in this zone, that is `_acme-challenge` and every name that starts with `_acme-challenge.` (for subdomains).
 
 ```bash
 ACME_TOKEN=$(curl -sf -X POST "$PROXY/admin/api/tokens" \
   -H "AccessKey: $ADMIN_TOKEN" -H "Content-Type: application/json" \
   -d "{\"name\": \"acme\", \"is_admin\": false, \"zones\": [$ZONE_ID],
-       \"actions\": [\"add_record\", \"delete_record\"], \"record_types\": [\"TXT\"]}" | jq -r .token)
+       \"actions\": [\"add_record\", \"delete_record\"], \"record_types\": [\"TXT\"],
+       \"record_names\": [\"_acme-challenge\", \"_acme-challenge.*\"]}" | jq -r .token)
 echo "ACME token: $ACME_TOKEN"
 ```
 
@@ -117,6 +119,14 @@ And what it may not do: an A record (`Type` 0) is refused with `403`.
 curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$PROXY/dnszone/$ZONE_ID/records" \
   -H "AccessKey: $ACME_TOKEN" -H "Content-Type: application/json" \
   -d '{"Type": 0, "Name": "www", "Value": "192.0.2.1", "Ttl": 300}'
+```
+
+A TXT record with another name is refused with `403` too, so the token cannot touch your mail settings:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$PROXY/dnszone/$ZONE_ID/records" \
+  -H "AccessKey: $ACME_TOKEN" -H "Content-Type: application/json" \
+  -d '{"Type": 3, "Name": "_dmarc", "Value": "v=DMARC1; p=none", "Ttl": 300}'
 ```
 <!-- quickstart:end -->
 
@@ -276,6 +286,8 @@ Response:
 ```
 
 **Note:** The `token` is shown only once. Store it securely.
+
+Optional: `record_names` limits the token to records with certain names, for example `["_acme-challenge", "_acme-challenge.*"]`. See [docs/API.md](docs/API.md#record-names).
 
 #### GET /admin/api/tokens/{id}
 Get token details (admin only).

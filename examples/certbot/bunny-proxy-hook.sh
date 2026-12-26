@@ -3,7 +3,8 @@
 #
 # Adds the _acme-challenge TXT record through the proxy with a scoped token
 # (auth) and removes exactly that record again (cleanup). The token only
-# needs add_record and delete_record for TXT in the zone.
+# needs add_record and delete_record for TXT in the zone, and only for the
+# record names "_acme-challenge" and "_acme-challenge.*".
 #
 # Usage:
 #   export BUNNY_PROXY_URL=https://proxy.example.net    # your proxy

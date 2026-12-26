@@ -461,3 +461,18 @@ func TestRecordJSONFieldOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordName: the names that the mock stores. Only "@" is measured, see
+// recordName.
+func TestRecordName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"@": "", "": "", "www": "www", "*": "*", "WWW": "WWW", "www.": "www", " www ": "www", "a b": "a b",
+		"example.com": "", "Example.com.": "", "www.example.com": "www", "www.EXAMPLE.com.": "www",
+		"wwwexample.com": "wwwexample.com", ".example.com": ".example.com", "www.example.com.x": "www.example.com.x",
+	} {
+		if got := recordName(name, "example.com"); got != want {
+			t.Errorf("recordName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

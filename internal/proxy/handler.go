@@ -292,20 +292,20 @@ func isUpstreamUnreachable(err error) bool {
 }
 
 // authorizeExistingRecord checks, for a scoped token, that the record it wants
-// to change or delete has one of the record types of its permission for the
-// zone. Without this a TXT-only token could delete or rewrite A or MX records
+// to change or delete has a type and a name that its permission for the zone
+// allows. Without this a TXT-only token could delete or rewrite A or MX records
 // (the request itself names no type, or only the new one). It looks the record
-// up in the zone. A record of another type gets the same 404 as one that is
+// up in the zone. A record that is not allowed gets the same 404 as one that is
 // not in the zone, and as bunny.net's own 404 in handleBunnyError, so that the
 // token cannot find out which IDs exist; only the log has the reason. Admins
-// need no lookup. For an update, update is the request: its admin-only fields
-// must have the values of that same record, and are removed from it, see
-// auth.RemoveAdminOnlyFields. For a delete it is nil. On refusal it writes the
-// response and returns false. It also returns the type of the record, or ""
-// for an admin.
+// need no lookup. For an update, update is the request: its new name must be
+// allowed in this zone, and its admin-only fields must have the values of that
+// same record, and are removed from it, see auth.RemoveAdminOnlyFields. For a
+// delete it is nil. On refusal it writes the response and returns false. It
+// also returns the type of the record, or "" for an admin.
 func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64, update *bunny.AddRecordRequest) (recordType string, ok bool) {
-	permitted, unrestricted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
-	if unrestricted {
+	keyInfo := auth.GetKeyInfo(r.Context())
+	if keyInfo == nil {
 		return "", true
 	}
 	zone, err := h.client.GetZone(r.Context(), zoneID)
@@ -313,49 +313,64 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 		handleBunnyError(w, r, err)
 		return "", false
 	}
-	refused := func(msg, recType string, attrs ...any) {
-		action := auth.ActionUpdateRecord
-		if update == nil {
-			action = auth.ActionDeleteRecord
-		}
-		auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs,
-			"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType)...)
+	// Before the search for the record: the answer is the same for every ID.
+	if update != nil && update.Name != nil && !h.authorizeNewName(w, r, auth.ActionUpdateRecord, zoneID, update.Name, zone) {
+		return "", false
 	}
 	for _, rec := range zone.Records {
 		if rec.ID != recordID {
 			continue
 		}
 		recType := auth.MapRecordTypeToString(rec.Type)
-		if slices.Contains(permitted, recType) {
+		refused := func(msg string, attrs ...any) {
+			action := auth.ActionUpdateRecord
 			if update == nil {
-				return recType, true
+				action = auth.ActionDeleteRecord
 			}
+			auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, msg, append(attrs,
+				"action", string(action), "zone_id", zoneID, "record_id", recordID, "record_type", recType, "name", text(rec.Name))...)
+		}
+		if why := auth.RecordRefusal(keyInfo, zoneID, &rec); why != "" {
+			refused(why)
+			break
+		}
+		if update != nil {
 			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
-				refused("permission denied", recType, "fields", strings.Join(changed, ", "))
+				refused("permission denied", "fields", strings.Join(changed, ", "))
 				auth.WriteAdminOnlyFields(w, changed)
 				return "", false
 			}
 			auth.RemoveAdminOnlyFields(update)
-			return recType, true
 		}
-		refused("record type not permitted for this token", recType)
-		break
+		return recType, true
 	}
 	writeError(w, http.StatusNotFound, "resource not found")
 	return "", false
 }
 
+// authorizeNewName checks the name that a scoped token gives a record in this
+// zone, see auth.NewNameAllowed; the middleware does not know the domain of the
+// zone. On refusal it writes the response and returns false.
+func (h *Handler) authorizeNewName(w http.ResponseWriter, r *http.Request, action auth.Action, zoneID int64, name *string, zone *bunny.Zone) bool {
+	if auth.NewNameAllowed(auth.GetKeyInfo(r.Context()), zoneID, name, zone.Domain) {
+		return true
+	}
+	auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, "permission denied",
+		"action", string(action), "zone_id", zoneID, "name", text(name))
+	writeError(w, http.StatusForbidden, "permission denied")
+	return false
+}
+
 // filterRecordsByPermission returns the records that a token may see: for an
-// admin (keyInfo nil) all of them, for a scoped token those of its record
-// types, see scopedRecord.
+// admin (keyInfo nil) all of them, for a scoped token those with an allowed
+// type and name, see scopedRecord.
 func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zoneID int64) []bunny.Record {
-	permitted, unrestricted := auth.GetPermittedRecordTypes(keyInfo, zoneID)
-	if unrestricted || records == nil {
+	if keyInfo == nil || records == nil {
 		return records
 	}
 	filtered := make([]bunny.Record, 0, len(records))
 	for _, record := range records {
-		if slices.Contains(permitted, auth.MapRecordTypeToString(record.Type)) {
+		if auth.RecordRefusal(keyInfo, zoneID, &record) == "" {
 			filtered = append(filtered, scopedRecord(record))
 		}
 	}
@@ -418,8 +433,8 @@ const (
 // listNamedZones answers GET /dnszone for a scoped token. It reads the zones
 // of its permissions by ID, because bunny.net's list has pages, and a
 // bunny.net key limited to selected zones may not list at all. Search, order
-// and paging work like at bunny.net, but only over the zones and record types
-// the token may see.
+// and paging work like at bunny.net, but only over the zones and records the
+// token may see.
 func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opts *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
 	ids := auth.GetPermittedZoneIDs(keyInfo)
 	slices.Sort(ids)
@@ -634,7 +649,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Filter records by record type if scoped key
+	// Filter records if scoped key
 	keyInfo := auth.GetKeyInfo(r.Context())
 	zone.Records = filterRecordsByPermission(zone.Records, keyInfo, zoneID)
 
@@ -942,7 +957,7 @@ const (
 // a paginated list (CurrentPage, TotalItems, HasMoreItems, Items) with the
 // optional query parameters page, perPage, type and search.
 //
-// Scoped tokens only see the record types they may access. Filtering one
+// Scoped tokens only see the records they may access. Filtering one
 // bunny.net page would give short pages and a TotalItems that counts hidden
 // records, so the proxy reads every matching record from bunny.net, filters
 // them, and pages the result itself: TotalItems and HasMoreItems describe
@@ -1047,8 +1062,19 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The middleware checked that these fields change nothing.
-	if auth.GetKeyInfo(r.Context()) != nil {
+	keyInfo := auth.GetKeyInfo(r.Context())
+	if keyInfo != nil {
 		auth.RemoveAdminOnlyFields(req)
+	}
+	if auth.LimitsRecordNames(keyInfo, zoneID) {
+		zone, err := h.client.GetZone(r.Context(), zoneID)
+		if err != nil {
+			handleBunnyError(w, r, err)
+			return
+		}
+		if !h.authorizeNewName(w, r, auth.ActionAddRecord, zoneID, req.Name, zone) {
+			return
+		}
 	}
 
 	// Call client to add record
@@ -1083,9 +1109,9 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The middleware checked the record type in the body, if there is one; the
-	// record being changed must be of a permitted type too, and keep the
-	// values that only an admin may set.
+	// The middleware checked the record type and name in the body, if there
+	// are any; the record being changed must be a permitted one too, and keep
+	// the values that only an admin may set.
 	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, req)
 	if !ok {
 		return
@@ -1127,7 +1153,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A delete request names no record type: check the existing record's.
+	// A delete request names no record type or name: check the existing record's.
 	recordType, ok := h.authorizeExistingRecord(w, r, zoneID, recordID, nil)
 	if !ok {
 		return

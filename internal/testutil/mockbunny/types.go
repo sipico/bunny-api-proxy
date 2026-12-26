@@ -206,10 +206,7 @@ func (r *Record) setGeolocationInfo() {
 
 // insertRecords adds records and keeps the zone in order.
 func (z *Zone) insertRecords(records ...Record) {
-	for _, rec := range records {
-		rec.Name = recordName(rec.Name)
-		z.Records = append(z.Records, rec)
-	}
+	z.Records = append(z.Records, records...)
 	z.sortRecords()
 }
 
@@ -225,11 +222,21 @@ func (z *Zone) sortRecords() {
 	})
 }
 
-// recordName returns a record name as the real API stores it: "@", the zone
-// itself, becomes an empty name.
-func recordName(name string) string {
-	if name == "@" {
+// recordName returns a record name as the real API stores it, relative to the
+// zone. Measured: "@", the zone itself, becomes an empty name.
+//
+// ASSUMED, not measured: spaces around the name, a dot at the end and the name
+// of the zone are removed, and upper and lower case stay as they are. That is
+// the worst case for a token that may only use certain names, because the name
+// in the request is then not the name of the record. TestE2E_RecordNames_Stored
+// logs what the real API does.
+func recordName(name, domain string) string {
+	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
+	if name == "@" || strings.EqualFold(name, domain) {
 		return ""
+	}
+	if cut := len(name) - len(domain) - 1; cut > 0 && strings.EqualFold(name[cut:], "."+domain) {
+		return name[:cut]
 	}
 	return name
 }

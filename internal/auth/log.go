@@ -40,5 +40,8 @@ func logDenial(r *http.Request, req *Request, attrs ...any) {
 	if req.RecordType != "" {
 		attrs = append(attrs, "record_type", req.RecordType)
 	}
+	if req.RecordName != nil {
+		attrs = append(attrs, "name", *req.RecordName)
+	}
 	LogRefusal(r.Context(), slog.Default(), r, ReasonDenied, "permission denied", attrs...)
 }

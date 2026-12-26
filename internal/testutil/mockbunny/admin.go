@@ -82,7 +82,7 @@ func (s *Server) handleAdminCreateRecord(w http.ResponseWriter, r *http.Request)
 	// Create record with sensible defaults using shared helper
 	record := s.newRecord(addRecordRequestInput{
 		Type:  req.Type,
-		Name:  req.Name,
+		Name:  recordName(req.Name, zone.Domain),
 		Value: req.Value,
 		TTL:   req.TTL,
 	})

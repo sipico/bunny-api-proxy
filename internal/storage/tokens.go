@@ -237,7 +237,8 @@ func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 }
 
 // AddPermissionForToken creates a new permission for a token.
-// The perm.AllowedActions and perm.RecordTypes are JSON-encoded for storage.
+// The perm.AllowedActions, perm.RecordTypes and perm.RecordNames are
+// JSON-encoded for storage; RecordNames nil becomes NULL.
 // Returns the new permission, or ErrDuplicate if the token already has a
 // permission for the zone, or ErrNotFound if the token doesn't exist.
 func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64, perm *Permission) (*Permission, error) {
@@ -261,6 +262,9 @@ func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permi
 	if len(perm.RecordTypes) == 0 {
 		return nil, fmt.Errorf("record types cannot be empty")
 	}
+	if perm.RecordNames != nil && len(perm.RecordNames) == 0 {
+		return nil, fmt.Errorf("record names cannot be empty")
+	}
 
 	// JSON-encode arrays
 	allowedActionsJSON, err := marshalStringArray(perm.AllowedActions)
@@ -273,13 +277,22 @@ func insertPermission(ctx context.Context, db execer, tokenID int64, perm *Permi
 		return nil, fmt.Errorf("failed to marshal record types: %w", err)
 	}
 
+	var recordNames any // NULL
+	if perm.RecordNames != nil {
+		recordNamesJSON, err := marshalStringArray(perm.RecordNames)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal record names: %w", err)
+		}
+		recordNames = string(recordNamesJSON)
+	}
+
 	// One statement, so that two requests at the same time cannot both find
 	// that there is no permission yet. A unique index would be refused by
 	// databases of older versions, which can have several.
 	result, err := db.ExecContext(ctx,
-		`INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types)
-		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE token_id = ? AND zone_id = ?)`,
-		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON), tokenID, perm.ZoneID)
+		`INSERT INTO permissions (token_id, zone_id, allowed_actions, record_types, record_names)
+		SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE token_id = ? AND zone_id = ?)`,
+		tokenID, perm.ZoneID, string(allowedActionsJSON), string(recordTypesJSON), recordNames, tokenID, perm.ZoneID)
 	if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
 		return nil, ErrNotFound // no such token
 	}
@@ -331,10 +344,11 @@ func (s *SQLiteStorage) RemovePermissionForToken(ctx context.Context, tokenID, p
 // GetPermissionsForToken retrieves all permissions for a token, by ID: if an
 // older version stored several for one zone, the first in this list counts.
 // Returns empty slice if no permissions exist (not an error).
-// The AllowedActions and RecordTypes are JSON-decoded.
+// The AllowedActions, RecordTypes and RecordNames are JSON-decoded. Record
+// names that cannot be read become an empty list, which allows no records.
 func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*Permission, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, token_id, zone_id, allowed_actions, record_types FROM permissions WHERE token_id = ? ORDER BY id ASC",
+		"SELECT id, token_id, zone_id, allowed_actions, record_types, record_names FROM permissions WHERE token_id = ? ORDER BY id ASC",
 		tokenID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query permissions: %w", err)
@@ -345,8 +359,9 @@ func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int6
 	for rows.Next() {
 		var p Permission
 		var allowedActionsJSON, recordTypesJSON string
+		var recordNamesJSON sql.NullString
 
-		if err := rows.Scan(&p.ID, &p.TokenID, &p.ZoneID, &allowedActionsJSON, &recordTypesJSON); err != nil {
+		if err := rows.Scan(&p.ID, &p.TokenID, &p.ZoneID, &allowedActionsJSON, &recordTypesJSON, &recordNamesJSON); err != nil {
 			return nil, fmt.Errorf("failed to scan permission row: %w", err)
 		}
 
@@ -357,6 +372,12 @@ func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int6
 
 		if err := unmarshalStringArray(recordTypesJSON, &p.RecordTypes); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal record types: %w", err)
+		}
+
+		if recordNamesJSON.Valid {
+			if err := unmarshalStringArray(recordNamesJSON.String, &p.RecordNames); err != nil || p.RecordNames == nil {
+				p.RecordNames = []string{} // nil would mean no limit
+			}
 		}
 
 		permissions = append(permissions, &p)

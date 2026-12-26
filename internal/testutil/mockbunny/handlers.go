@@ -260,7 +260,8 @@ type AddRecordRequest struct {
 	AutoSslIssuance       *bool             `json:"AutoSslIssuance"`
 }
 
-// applyTo sets the fields of a record that are in the request. Not here:
+// applyTo sets the fields of a record in the zone domain that are in the
+// request. Not here:
 //   - Type, which the real API does not change in an update
 //   - PullZoneId and ScriptId: a record in an answer has no such fields. What
 //     the real API does with them is not measured.
@@ -271,11 +272,11 @@ type AddRecordRequest struct {
 // AutoSslIssuance (CI run 51918530983, TXT record). Assumed, not measured:
 // the rest is kept too, and null is the same as not in the request.
 // cmd/apiprobe has steps to find out.
-func (req *AddRecordRequest) applyTo(rec *Record) {
+func (req *AddRecordRequest) applyTo(rec *Record, domain string) {
 	set(&rec.TTL, req.TTL)
 	set(&rec.Value, req.Value)
 	if req.Name != nil {
-		rec.Name = recordName(*req.Name)
+		rec.Name = recordName(*req.Name, domain)
 	}
 	set(&rec.Weight, req.Weight)
 	set(&rec.Priority, req.Priority)
@@ -352,7 +353,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	found := false
 	for i, record := range zone.Records {
 		if record.ID == recordID {
-			req.applyTo(&zone.Records[i])
+			req.applyTo(&zone.Records[i], zone.Domain)
 			zone.sortRecords() // the name can be a new one
 
 			// Update zone's DateModified
@@ -420,7 +421,7 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 
 	// Create record with defaults using shared helper
 	record := s.newRecord(addRecordRequestInput{Type: typ})
-	req.applyTo(&record)
+	req.applyTo(&record, zone.Domain)
 	s.state.nextRecordID++
 
 	zone.insertRecords(record)

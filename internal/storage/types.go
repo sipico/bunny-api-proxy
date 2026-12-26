@@ -28,5 +28,9 @@ type Permission struct {
 	ZoneID         int64
 	AllowedActions []string // e.g., ["list_records", "add_record", "delete_record"]
 	RecordTypes    []string // e.g., ["TXT", "A", "AAAA"]
-	CreatedAt      time.Time
+	// RecordNames limits the permission to records with these names, see
+	// auth.ValidateRecordNames. nil means no limit; an empty list, which is
+	// never stored by the proxy, allows no records.
+	RecordNames []string `json:",omitzero"`
+	CreatedAt   time.Time
 }

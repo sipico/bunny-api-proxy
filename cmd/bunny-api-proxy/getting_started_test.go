@@ -113,7 +113,7 @@ func readmeQuickstart(t *testing.T) string {
 
 // TestReadmeQuickstart runs the README walkthrough with bash -e: bootstrap,
 // find the zone, create the ACME token, add and delete a TXT record, and
-// see an A record refused.
+// see an A record and a TXT record with another name refused.
 func TestReadmeQuickstart(t *testing.T) {
 	requireTools(t, "bash", "curl", "jq")
 	proxyURL, mock := startDocsProxy(t)
@@ -160,8 +160,8 @@ func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
 		t.Fatalf("README quickstart failed: %v\n--- script ---\n%s\n--- output ---\n%s", err, script, out.String())
 	}
 	// On a line of its own: the random tokens in the output can contain "403".
-	if !strings.HasSuffix(out.String(), "\n403\n") {
-		t.Errorf("the walkthrough should end with the A record refused (403); output:\n%s", out.String())
+	if !strings.HasSuffix(out.String(), "\n403\n403\n") {
+		t.Errorf("the walkthrough should end with the A record and the other name refused (403); output:\n%s", out.String())
 	}
 	// The test record was removed again.
 	for _, z := range mock.GetState() {
@@ -172,7 +172,7 @@ func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
 }
 
 // hookEnv is a scoped token as the README creates it for ACME: add and
-// delete TXT records in example.com.
+// delete TXT records for challenges in example.com.
 func hookEnv(t *testing.T) (proxyURL, token string, mock *mockbunny.Server) {
 	t.Helper()
 	proxyURL, mock = startDocsProxy(t)
@@ -191,7 +191,7 @@ func acmeToken(t *testing.T, proxyURL, key string, mock *mockbunny.Server) strin
 		}
 	}
 	return postToken(t, proxyURL, admin, `{"name":"acme","is_admin":false,"zones":[`+strconv.FormatInt(zoneID, 10)+
-		`],"actions":["add_record","delete_record"],"record_types":["TXT"]}`)
+		`],"actions":["add_record","delete_record"],"record_types":["TXT"],"record_names":["_acme-challenge","_acme-challenge.*"]}`)
 }
 
 // postToken creates a token through the admin API and returns its value.

@@ -33,7 +33,8 @@ var (
 	scanResultPattern        = regexp.MustCompile(`^/dnszone/(\d+)/records/scan/?$`)
 )
 
-// ParseRequest extracts action, zone ID, and record type from HTTP request.
+// ParseRequest extracts action, zone ID, record type and record name from an
+// HTTP request.
 func ParseRequest(r *http.Request) (*Request, error) {
 	path := r.URL.Path
 
@@ -205,6 +206,7 @@ func ParseRequest(r *http.Request) (*Request, error) {
 			Action:          ActionAddRecord,
 			ZoneID:          zoneID,
 			RecordType:      MapRecordTypeToString(*record.Type),
+			RecordName:      record.Name,
 			AdminOnlyFields: adminOnlyRecordFields(record, sameAsNewRecord(record)),
 		}, nil
 	}
@@ -237,6 +239,7 @@ func ParseRequest(r *http.Request) (*Request, error) {
 				Action:          ActionUpdateRecord,
 				ZoneID:          zoneID,
 				NoRecordType:    record.Type == nil,
+				RecordName:      record.Name,
 				AdminOnlyFields: adminOnlyRecordFields(record, comparedByHandler),
 			}
 			if record.Type != nil {

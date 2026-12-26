@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+- **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [docs/API.md](docs/API.md#record-names).
+
+**A database that this version has opened cannot be used by an older release.** The proxy writes a backup before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations).
+
 ### Logging
 - **The log says which token did what.** All lines of a request now have `request_id`, `token_id` and `token_name`, also warnings and errors. Before, no line said which token changed a record. The setup with the bunny.net key has `master_key` instead of a token.
 - **Requests with a missing, invalid or expired key, and requests that a token may not do, are logged** at level `WARN` with a `reason`. In the DNS API they were not logged at all. [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerts-on-the-log) says how to alert on them.

@@ -30,7 +30,6 @@ _Tracked in GitHub Issues: Update DNS Record (#235), Import/Export (#238, #239).
 ### Pattern Matching
 
 - [ ] **Zone name patterns** - e.g., "all .nl domains", "zones containing 'prod'"
-- [ ] **Record name patterns** - Regex filters on record names (e.g., `^_acme-challenge\.`)
 - [ ] **Wildcard zone access** - `zone_id: *` for all zones. Not supported at any layer: the API and the storage refuse zone 0, and `auth` treats a permission for it as one for no zone. Must be explicit, with its own matrix cases, and must not give existing permissions more rights.
 - [ ] **No record-type limit** - a permission for all record types, also future ones. Today the API and the storage require at least one type, and `auth` allows nothing for a permission without types. Granting all 16 types explicitly works. Must be explicit too, never an empty list.
 
