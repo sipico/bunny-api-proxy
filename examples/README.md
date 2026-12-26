@@ -267,18 +267,27 @@ For cloud-native deployments with orchestration, self-healing, and scaling.
 
 ```bash
 kubectl create namespace bunny-api-proxy
+# Use it for all commands below
+kubectl config set-context --current --namespace=bunny-api-proxy
 # Then update namespace in all YAML files
 ```
 
 **2. Create Secret with credentials:**
 
-```bash
-# Asks for the key, so that it does not end up in your shell history
-read -rsp "bunny.net API key: " KEY && echo
-printf %s "$KEY" | kubectl create secret generic bunny-api-proxy-secret \
-  --from-file=bunny-api-key=/dev/stdin
+This is one command. It asks for the key, so that the key does not end up in your shell history, and stops if you enter nothing:
 
-# Verify
+```bash
+printf 'bunny.net API key: ' && \
+  read -rs KEY && echo && \
+  test -n "$KEY" && \
+  printf %s "$KEY" | kubectl create secret generic bunny-api-proxy-secret \
+    --from-file=bunny-api-key=/dev/stdin; \
+  unset KEY
+```
+
+Check that it exists:
+
+```bash
 kubectl get secret bunny-api-proxy-secret
 ```
 
@@ -381,9 +390,6 @@ kubectl set image deployment/bunny-api-proxy \
 # not run on a newer schema. Restore the pre-migration backup
 # (proxy.db.v<old>-backup-*) first, see docs/DEPLOYMENT.md.
 kubectl rollout undo deployment/bunny-api-proxy
-
-# Scale replicas (not recommended with SQLite)
-kubectl scale deployment bunny-api-proxy --replicas=3
 
 # Delete deployment
 kubectl delete deployment bunny-api-proxy
