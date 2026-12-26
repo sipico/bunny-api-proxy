@@ -268,21 +268,6 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 	return nil, parseError(resp.StatusCode, body)
 }
 
-// AddRecordRequest represents the request body for creating a new DNS record.
-type AddRecordRequest struct {
-	Type     int    `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
-	Name     string `json:"Name"`
-	Value    string `json:"Value"`
-	TTL      int32  `json:"Ttl"`
-	Priority int32  `json:"Priority"`
-	Weight   int32  `json:"Weight"`
-	Port     int32  `json:"Port"`
-	Flags    int    `json:"Flags"`
-	Tag      string `json:"Tag"`
-	Disabled bool   `json:"Disabled"`
-	Comment  string `json:"Comment"`
-}
-
 // AddRecord adds a new DNS record to a zone.
 func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequest) (*Record, error) {
 	url := fmt.Sprintf("%s/dnszone/%d/records", c.baseURL, zoneID)
@@ -331,7 +316,9 @@ func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequ
 	return nil, parseError(resp.StatusCode, respBody)
 }
 
-// UpdateRecord updates an existing DNS record in a zone.
+// UpdateRecord updates an existing DNS record in a zone. The spec has the
+// record's ID in the body too; only the one in the path is sent, and the real
+// API accepts that.
 func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *AddRecordRequest) (*Record, error) {
 	url := fmt.Sprintf("%s/dnszone/%d/records/%d", c.baseURL, zoneID, recordID)
 
@@ -888,14 +875,11 @@ func parseError(statusCode int, body []byte) error {
 	}
 }
 
-// TriggerDNSScan triggers a background DNS record scan for a domain.
-func (c *Client) TriggerDNSScan(ctx context.Context, domain string) (*DNSScanTriggerResponse, error) {
+// TriggerDNSScan starts a DNS record scan of a zone or a domain.
+func (c *Client) TriggerDNSScan(ctx context.Context, req *DNSScanRequest) (*DNSScanTriggerResponse, error) {
 	url := fmt.Sprintf("%s/dnszone/records/scan", c.baseURL)
 
-	reqBody := struct {
-		Domain string `json:"Domain"`
-	}{Domain: domain}
-	bodyBytes, err := json.Marshal(reqBody)
+	bodyBytes, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}

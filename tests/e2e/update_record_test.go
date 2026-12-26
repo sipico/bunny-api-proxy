@@ -400,92 +400,56 @@ func TestE2E_UpdateRecord_InvalidJSON(t *testing.T) {
 	require.Equal(t, 400, resp.StatusCode, "malformed JSON should return 400")
 }
 
-// TestE2E_UpdateRecord_EmptyBody verifies that the real bunny.net API accepts
-// updates with an empty JSON body (partial update — no fields changed).
+// updateFewFields sends an update with only a few fields to a record that has
+// a value in every field that is read back. bunny.net accepts such an update.
+// What it does with the fields that are left out is only logged: it is not
+// measured yet, so there is nothing to assert.
+func updateFewFields(t *testing.T, update string) {
+	t.Helper()
+	env := testenv.Setup(t)
+	zone := env.CreateTestZones(t, 1)[0]
+	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
+	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
+
+	addResp := proxyRequest(t, "POST", records, apiKey, []byte(`{"Type":3,"Name":"test","Value":"v1","Ttl":120,"Comment":"kept?"}`))
+	defer addResp.Body.Close()
+	require.Equal(t, 201, addResp.StatusCode)
+	var before map[string]any
+	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&before))
+
+	resp := proxyRequest(t, "POST", fmt.Sprintf("%s/%.0f", records, before["Id"]), apiKey, []byte(update))
+	defer resp.Body.Close()
+	require.Contains(t, []int{200, 204}, resp.StatusCode)
+
+	listResp := proxyRequest(t, "GET", records, apiKey, nil)
+	defer listResp.Body.Close()
+	var after []map[string]any
+	require.NoError(t, decodeRecordList(listResp.Body, &after))
+	require.Len(t, after, 1)
+	var sent map[string]any
+	require.NoError(t, json.Unmarshal([]byte(update), &sent))
+	for _, field := range []string{"Type", "Name", "Value", "Ttl", "Comment"} {
+		if _, ok := sent[field]; !ok {
+			t.Logf("update %s, %s left out: kept = %t (before %v, after %v)",
+				update, field, before[field] == after[0][field], before[field], after[0][field])
+		}
+	}
+}
+
+// TestE2E_UpdateRecord_EmptyBody verifies that a scoped token can send an
+// update without a Type: the type of the record itself is checked.
 func TestE2E_UpdateRecord_EmptyBody(t *testing.T) {
-	env := testenv.Setup(t)
-	zones := env.CreateTestZones(t, 1)
-	zone := zones[0]
-
-	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
-
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "v1"}
-	body, _ := json.Marshal(addBody)
-	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
-	defer addResp.Body.Close()
-	require.Equal(t, 201, addResp.StatusCode)
-
-	var created struct {
-		ID int64 `json:"Id"`
-	}
-	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
-
-	// Send empty body — bunny.net API accepts this (204) without validation error
-	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, []byte("{}"))
-	defer resp.Body.Close()
-
-	assert.Contains(t, []int{200, 204}, resp.StatusCode,
-		"bunny.net accepts empty update body without validation error")
+	updateFewFields(t, `{}`)
 }
 
-// TestE2E_UpdateRecord_MissingValue verifies that the bunny.net API accepts
-// updates without a Value field (partial update behavior).
+// TestE2E_UpdateRecord_MissingValue verifies that an update needs no Value.
 func TestE2E_UpdateRecord_MissingValue(t *testing.T) {
-	env := testenv.Setup(t)
-	zones := env.CreateTestZones(t, 1)
-	zone := zones[0]
-
-	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
-
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "v1"}
-	body, _ := json.Marshal(addBody)
-	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
-	defer addResp.Body.Close()
-	require.Equal(t, 201, addResp.StatusCode)
-
-	var created struct {
-		ID int64 `json:"Id"`
-	}
-	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
-
-	// Update with Name but no Value — bunny.net API accepts partial updates
-	updateBody := map[string]interface{}{"Type": 3, "Name": "test"}
-	body, _ = json.Marshal(updateBody)
-	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, body)
-	defer resp.Body.Close()
-
-	assert.Contains(t, []int{200, 204}, resp.StatusCode,
-		"bunny.net accepts update without Value (partial update)")
+	updateFewFields(t, `{"Type":3,"Name":"test"}`)
 }
 
-// TestE2E_UpdateRecord_MissingName verifies that the bunny.net API accepts
-// updates without a Name field (partial update behavior).
+// TestE2E_UpdateRecord_MissingName verifies that an update needs no Name.
 func TestE2E_UpdateRecord_MissingName(t *testing.T) {
-	env := testenv.Setup(t)
-	zones := env.CreateTestZones(t, 1)
-	zone := zones[0]
-
-	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
-
-	addBody := map[string]interface{}{"Type": 3, "Name": "test", "Value": "v1"}
-	body, _ := json.Marshal(addBody)
-	addResp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), apiKey, body)
-	defer addResp.Body.Close()
-	require.Equal(t, 201, addResp.StatusCode)
-
-	var created struct {
-		ID int64 `json:"Id"`
-	}
-	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
-
-	// Update with Value but no Name — bunny.net API accepts partial updates
-	updateBody := map[string]interface{}{"Type": 3, "Value": "v2"}
-	body, _ = json.Marshal(updateBody)
-	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone.ID, created.ID), apiKey, body)
-	defer resp.Body.Close()
-
-	assert.Contains(t, []int{200, 204}, resp.StatusCode,
-		"bunny.net accepts update without Name (partial update)")
+	updateFewFields(t, `{"Type":3,"Value":"v2"}`)
 }
 
 // TestE2E_UpdateRecord_Unauthorized verifies that requests without an API key are rejected.

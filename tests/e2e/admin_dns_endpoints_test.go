@@ -521,6 +521,24 @@ func TestE2E_TriggerScan_Success(t *testing.T) {
 	assert.NotContains(t, result, "Records")
 }
 
+// TestE2E_TriggerScan_ByZoneID verifies that a scan can be started with the ID
+// of a zone, but not with an ID and a domain.
+func TestE2E_TriggerScan_ByZoneID(t *testing.T) {
+	env := testenv.Setup(t)
+	zone := env.CreateTestZones(t, 1)[0]
+
+	resp := proxyRequest(t, "POST", "/dnszone/records/scan", env.AdminToken, fmt.Appendf(nil, `{"ZoneId":%d}`, zone.ID))
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var result map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	assert.NotEmpty(t, result["JobId"], "JobId")
+
+	both := proxyRequest(t, "POST", "/dnszone/records/scan", env.AdminToken, fmt.Appendf(nil, `{"ZoneId":%d,"Domain":%q}`, zone.ID, zone.Domain))
+	defer both.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, both.StatusCode)
+}
+
 // TestE2E_TriggerScan_UnknownDomain verifies triggering scan for a domain not in the account.
 // The real bunny.net API accepts any domain and returns 200, and so does the mock.
 func TestE2E_TriggerScan_UnknownDomain(t *testing.T) {

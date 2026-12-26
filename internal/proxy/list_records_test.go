@@ -26,7 +26,7 @@ func upstreamRecords() []bunny.Record {
 		if i%2 == 0 {
 			typ = 0 // A
 		}
-		recs = append(recs, bunny.Record{ID: int64(i), Type: typ, Name: fmt.Sprintf("r%d", i)})
+		recs = append(recs, bunny.Record{ID: int64(i), Type: typ, Name: new(fmt.Sprintf("r%d", i))})
 	}
 	return recs
 }
@@ -47,7 +47,7 @@ func (f *fakeUpstream) list(_ context.Context, zoneID int64, opts *bunny.ListRec
 		if opts.Type != nil && r.Type != *opts.Type {
 			continue
 		}
-		if opts.Search != "" && !strings.Contains(r.Name, opts.Search) {
+		if opts.Search != "" && !strings.Contains(*r.Name, opts.Search) {
 			continue
 		}
 		matching = append(matching, r)

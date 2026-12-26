@@ -3,12 +3,16 @@ package auth
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
+
+	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
 // URL patterns for DNS API endpoints (matching bunny.net API paths)
@@ -188,21 +192,20 @@ func ParseRequest(r *http.Request) (*Request, error) {
 		}
 		r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
-		// Extract record type
-		var payload struct {
-			Type int `json:"Type"`
-		}
-		if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		record, err := bunny.ParseRecordRequest(bodyBytes)
+		if err != nil {
 			return nil, fmt.Errorf("failed to parse request body: %w", err)
 		}
-
-		// Map type integer to string for permissions checking
-		recordType := MapRecordTypeToString(payload.Type)
-
+		if record.Type == nil {
+			// The spec does not say which type bunny.net would choose, so
+			// there is nothing to check.
+			return nil, errors.New(`missing "Type"`)
+		}
 		return &Request{
-			Action:     ActionAddRecord,
-			ZoneID:     zoneID,
-			RecordType: recordType,
+			Action:          ActionAddRecord,
+			ZoneID:          zoneID,
+			RecordType:      MapRecordTypeToString(*record.Type),
+			AdminOnlyFields: adminOnlyRecordFields(record),
 		}, nil
 	}
 
@@ -226,22 +229,20 @@ func ParseRequest(r *http.Request) (*Request, error) {
 			}
 			r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
-			// Extract record type
-			var payload struct {
-				Type int `json:"Type"`
-			}
-			if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+			record, err := bunny.ParseRecordRequest(bodyBytes)
+			if err != nil {
 				return nil, fmt.Errorf("failed to parse request body: %w", err)
 			}
-
-			// Map type integer to string for permissions checking
-			recordType := MapRecordTypeToString(payload.Type)
-
-			return &Request{
-				Action:     ActionUpdateRecord,
-				ZoneID:     zoneID,
-				RecordType: recordType,
-			}, nil
+			req := &Request{
+				Action:          ActionUpdateRecord,
+				ZoneID:          zoneID,
+				NoRecordType:    record.Type == nil,
+				AdminOnlyFields: adminOnlyRecordFields(record),
+			}
+			if record.Type != nil {
+				req.RecordType = MapRecordTypeToString(*record.Type)
+			}
+			return req, nil
 		}
 	}
 
@@ -262,6 +263,41 @@ func ParseRequest(r *http.Request) (*Request, error) {
 	}
 
 	return nil, fmt.Errorf("unrecognized endpoint: %s %s", r.Method, path)
+}
+
+// adminOnlyRecordFields returns the names of the fields in a request to add or
+// update a record that only an admin may set: they reach beyond the record,
+// to other resources of the bunny.net account, and a permission is only about
+// records.
+//
+//   - PullZoneId, ScriptId, EnviromentalVariables: a pull zone or an edge
+//     script of the account, and the settings the script gets
+//   - Accelerated: bunny.net makes a pull zone
+//   - AutoSslIssuance: certificates, which are for admins everywhere in the proxy
+//   - MonitorType: bunny.net starts to send requests to the address
+//
+// The list is of the fields that are allowed, so that a new field in the spec
+// is for admins until someone decides otherwise.
+func adminOnlyRecordFields(req *bunny.AddRecordRequest) []string {
+	var fields []string
+	v := reflect.ValueOf(*req)
+	for i := range v.NumField() {
+		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+		if !v.Field(i).IsNil() && !scopedRecordFields[name] {
+			fields = append(fields, name)
+		}
+	}
+	return fields
+}
+
+// scopedRecordFields are the fields that a scoped token may set. All of them
+// only say what the record contains and when bunny.net answers with it.
+var scopedRecordFields = map[string]bool{
+	"Type": true, "Name": true, "Value": true, "Ttl": true,
+	"Priority": true, "Weight": true, "Port": true, "Flags": true, "Tag": true,
+	"Disabled": true, "Comment": true,
+	"SmartRoutingType": true, "LatencyZone": true,
+	"GeolocationLatitude": true, "GeolocationLongitude": true,
 }
 
 // MapRecordTypeToString converts a bunny.net record type integer to its string name.

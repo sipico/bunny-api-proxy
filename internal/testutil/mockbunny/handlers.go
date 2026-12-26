@@ -233,19 +233,81 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// AddRecordRequest represents the request body for creating a new DNS record.
+// AddRecordRequest is the body for adding or updating a record
+// (AddDnsRecordModel and UpdateDnsRecordModel in bunny.net's spec). nil means
+// that the client left the field out or sent null.
 type AddRecordRequest struct {
-	Type     int    `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
-	Name     string `json:"Name"`
-	Value    string `json:"Value"`
-	TTL      int32  `json:"Ttl"`
-	Priority int32  `json:"Priority"`
-	Weight   int32  `json:"Weight"`
-	Port     int32  `json:"Port"`
-	Flags    int    `json:"Flags"`
-	Tag      string `json:"Tag"`
-	Disabled bool   `json:"Disabled"`
-	Comment  string `json:"Comment"`
+	Type                  *int              `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
+	TTL                   *int32            `json:"Ttl"`
+	Value                 *string           `json:"Value"`
+	Name                  *string           `json:"Name"`
+	Weight                *int32            `json:"Weight"`
+	Priority              *int32            `json:"Priority"`
+	Flags                 *int              `json:"Flags"`
+	Tag                   *string           `json:"Tag"`
+	Port                  *int32            `json:"Port"`
+	PullZoneID            *int64            `json:"PullZoneId"`
+	ScriptID              *int64            `json:"ScriptId"`
+	Accelerated           *bool             `json:"Accelerated"`
+	MonitorType           *int              `json:"MonitorType"`
+	GeolocationLatitude   *float64          `json:"GeolocationLatitude"`
+	GeolocationLongitude  *float64          `json:"GeolocationLongitude"`
+	LatencyZone           *string           `json:"LatencyZone"`
+	SmartRoutingType      *int              `json:"SmartRoutingType"`
+	Disabled              *bool             `json:"Disabled"`
+	EnviromentalVariables *[]RecordVariable `json:"EnviromentalVariables"`
+	Comment               *string           `json:"Comment"`
+	AutoSslIssuance       *bool             `json:"AutoSslIssuance"`
+}
+
+// applyTo sets the fields of a record that are in the request. Not here:
+//   - Type, which the real API does not change in an update
+//   - PullZoneId and ScriptId: a record in an answer has no such fields. What
+//     the real API does with them is not measured.
+//
+// Assumed, not measured: an update leaves the fields as they are that are not
+// in the request, and null is the same as not in the request. Measured (CI run
+// 51865336919) is only that the real API answers 204 to an update with few
+// fields or none (cmd/apiprobe has the steps to find out the rest).
+func (req *AddRecordRequest) applyTo(rec *Record) {
+	set(&rec.TTL, req.TTL)
+	set(&rec.Value, req.Value)
+	if req.Name != nil {
+		rec.Name = recordName(*req.Name)
+	}
+	set(&rec.Weight, req.Weight)
+	set(&rec.Priority, req.Priority)
+	set(&rec.Flags, req.Flags)
+	set(&rec.Tag, req.Tag)
+	set(&rec.Port, req.Port)
+	set(&rec.Accelerated, req.Accelerated)
+	set(&rec.MonitorType, req.MonitorType)
+	set(&rec.GeolocationLatitude, req.GeolocationLatitude)
+	set(&rec.GeolocationLongitude, req.GeolocationLongitude)
+	if req.LatencyZone != nil {
+		rec.LatencyZone = req.LatencyZone
+	}
+	set(&rec.SmartRoutingType, req.SmartRoutingType)
+	set(&rec.Disabled, req.Disabled)
+	set(&rec.EnviromentalVariables, req.EnviromentalVariables)
+	if req.Comment != nil {
+		rec.Comment = req.Comment
+	}
+	set(&rec.AutoSslIssuance, req.AutoSslIssuance)
+}
+
+// set copies value to field, unless it is nil.
+func set[T any](field, value *T) {
+	if value != nil {
+		*field = *value
+	}
+}
+
+// orZero returns the value, or the zero value for nil.
+func orZero[T any](value *T) T {
+	var v T
+	set(&v, value)
+	return v
 }
 
 // handleUpdateRecord handles POST /dnszone/{zoneId}/records/{id} to update an existing DNS record.
@@ -273,7 +335,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Note: the real bunny.net API does NOT validate required fields on update.
-	// It accepts partial updates (e.g., empty Name/Value) and returns 204.
+	// It accepts an empty Name or Value and returns 204.
 	// We match this lenient behavior in the mock.
 
 	s.state.mu.Lock()
@@ -289,17 +351,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	found := false
 	for i, record := range zone.Records {
 		if record.ID == recordID {
-			// Update record fields (Type is immutable on real bunny.net API — do not update it)
-			zone.Records[i].Name = recordName(req.Name)
-			zone.Records[i].Value = req.Value
-			zone.Records[i].TTL = req.TTL
-			zone.Records[i].Priority = req.Priority
-			zone.Records[i].Weight = req.Weight
-			zone.Records[i].Port = req.Port
-			zone.Records[i].Flags = req.Flags
-			zone.Records[i].Tag = req.Tag
-			zone.Records[i].Disabled = req.Disabled
-			zone.Records[i].Comment = req.Comment
+			req.applyTo(&zone.Records[i])
 
 			// Update zone's DateModified
 			zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
@@ -332,23 +384,25 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate required fields
-	if !acceptedRecordType(req.Type) {
+	// Validate required fields. Assumed: no Type is an unknown type, and a
+	// record for a pull zone or a script needs no Value.
+	typ := orZero(req.Type)
+	if req.Type == nil || !acceptedRecordType(typ) {
 		s.writeError(w, http.StatusBadRequest, "validation_error", "Type", "Unknown record type")
 		return
 	}
-	if req.Value == "" {
+	if orZero(req.Value) == "" && req.PullZoneID == nil && req.ScriptID == nil {
 		// Measured for TXT only. What bunny.net says for the other types is not
 		// known, so the text for them is made up.
 		message := "Value is required"
-		if req.Type == 3 {
+		if typ == 3 {
 			message = "A TXT value can be a maximum of 4000 characters."
 		}
 		s.writeError(w, http.StatusBadRequest, "validation_error", "Value", message)
 		return
 	}
 	// The real bunny.net API allows empty Name for MX (4) and CAA (9) records
-	if req.Name == "" && req.Type != 4 && req.Type != 9 {
+	if orZero(req.Name) == "" && typ != 4 && typ != 9 {
 		s.writeError(w, http.StatusBadRequest, "validation_error", "Name", "Name is required")
 		return
 	}
@@ -363,7 +417,8 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create record with defaults using shared helper
-	record := s.newRecord(addRecordRequestInput(req))
+	record := s.newRecord(addRecordRequestInput{Type: typ})
+	req.applyTo(&record)
 	s.state.nextRecordID++
 
 	zone.insertRecords(record)
@@ -643,6 +698,7 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 
 		// Create record with auto-incrementing ID using shared helper
 		record := s.newRecord(input)
+		record.LatencyZone = new("DE") // measured, for imported records only
 		s.state.nextRecordID++
 
 		zone.insertRecords(record)

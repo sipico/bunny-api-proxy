@@ -113,6 +113,31 @@ func TestBunnyTime_UnmarshalJSON_InStruct(t *testing.T) {
 	}
 }
 
+// What ParseRecordRequest reads is what AddRecord and UpdateRecord send.
+func TestParseRecordRequest(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`{"Type":3,"Ttl":0,"Tag":"","EnviromentalVariables":[]}`: `{"Type":3,"Ttl":0,"Tag":"","EnviromentalVariables":[]}`,
+		`{"type":0,"TYPE":3}`:                       `{"Type":3}`,
+		`{"Type":3,"Name":null,"Unknown":1,"Id":5}`: `{"Type":3}`,
+		`null`:                 `{}`,
+		`{"Type":3}{"Type":0}`: "",
+		`{"Type":"TXT"}`:       "",
+		``:                     "",
+	} {
+		req, err := ParseRecordRequest([]byte(body))
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: want an error", body)
+			}
+			continue
+		}
+		if sent, _ := json.Marshal(req); err != nil || string(sent) != want {
+			t.Errorf("%s: sends %s (%v), want %s", body, sent, err, want)
+		}
+	}
+}
+
 // TestIsKeyRefusal: only a 403 with bunny.net's own error key is about the
 // API key.
 func TestIsKeyRefusal(t *testing.T) {

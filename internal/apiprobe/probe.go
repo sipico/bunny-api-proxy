@@ -260,11 +260,49 @@ func (p *Prober) Run(ctx context.Context) {
 	p.do(ctx, "trigger record scan", http.MethodPost, "/dnszone/records/scan", nil, map[string]any{"ZoneId": zoneID}, "")
 	p.do(ctx, "get record scan result", http.MethodGet, zone+"/records/scan", nil, nil, "")
 
+	if txtID != 0 {
+		p.partialUpdates(ctx, zone, txtID)
+	}
+	// Which defaults bunny.net uses.
+	minimal := p.do(ctx, "add record with only Type, Name and Value", http.MethodPut, zone+"/records", nil,
+		map[string]any{"Type": 3, "Name": "minimal", "Value": "probe-minimal"}, "")
+	if id := idOf(minimal); id != 0 {
+		recordIDs = append(recordIDs, id)
+	}
+
 	for i, id := range recordIDs {
 		rec := fmt.Sprintf("%s/records/%d", zone, id)
 		p.do(ctx, "delete record", http.MethodDelete, rec, nil, nil, "")
 		if i == 0 {
 			p.do(ctx, "delete record again", http.MethodDelete, rec, nil, nil, "")
+		}
+	}
+}
+
+// partialUpdates shows what an update does to the fields that are not in the
+// request, or null in it: the list after each update has the record. Before
+// each of them, an update with many fields gives those fields values that are
+// not the default, so that a reset by one step does not hide the next.
+func (p *Prober) partialUpdates(ctx context.Context, zone string, txtID int64) {
+	for _, u := range []struct {
+		step string
+		body map[string]any
+	}{
+		{"only Type and Value", map[string]any{"Type": 3, "Value": "probe-partial"}},
+		{"only Value", map[string]any{"Value": "probe-no-type"}},
+		{"null values", map[string]any{"Type": 3, "Value": "probe-null", "Ttl": nil, "Comment": nil, "Disabled": nil, "AutoSslIssuance": nil}},
+		{"no fields", map[string]any{}},
+	} {
+		for _, update := range []struct {
+			step string
+			body map[string]any
+		}{
+			{"many fields before " + u.step, map[string]any{"Type": 3, "Name": "_acme-challenge", "Value": "probe-many", "Ttl": 120,
+				"Weight": 5, "Priority": 6, "Comment": "probe comment", "Disabled": true, "AutoSslIssuance": false}},
+			u,
+		} {
+			p.do(ctx, "update with "+update.step, http.MethodPost, fmt.Sprintf("%s/records/%d", zone, txtID), nil, update.body, "")
+			p.do(ctx, "list records after the update with "+update.step, http.MethodGet, zone+"/records", url.Values{"type": {"3"}}, nil, "")
 		}
 	}
 }
