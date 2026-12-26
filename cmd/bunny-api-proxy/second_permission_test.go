@@ -144,6 +144,11 @@ func TestSecondPermission_ExistingRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A second token with two permissions for each of many zones.
+	many, err := seed.CreateToken(t.Context(), "many", false, auth.HashToken("many"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := seed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +163,13 @@ func TestSecondPermission_ExistingRows(t *testing.T) {
 	}{{13, zone, `["AAAA"]`}, {12, zone, `["A"]`}, {11, once, `["TXT"]`}, {10, zone, `["TXT"]`}} {
 		if _, err := db.ExecContext(t.Context(), `INSERT INTO permissions (id, token_id, zone_id, allowed_actions, record_types)
 			VALUES (?, ?, ?, '["list_records","add_record"]', ?)`, row.id, token.ID, row.zone, row.types); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const manyZones = 20
+	for i := range 2 * manyZones {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO permissions (id, token_id, zone_id, allowed_actions, record_types)
+			VALUES (?, ?, ?, '["add_record"]', '["TXT"]')`, 100+i, many.ID, 5000-i%manyZones); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -178,9 +190,16 @@ func TestSecondPermission_ExistingRows(t *testing.T) {
 			warnings = append(warnings, line)
 		}
 	}
-	if len(warnings) != 1 {
-		t.Fatalf("want one warning, got %q", warnings)
+	if len(warnings) != 1+manyZones {
+		t.Fatalf("want %d warnings for the second token and one for the first, got %q", manyZones, warnings)
 	}
+	// Always in the same order: newest token first, then by the permission that counts.
+	for i, line := range warnings[:manyZones] {
+		if want := fmt.Sprintf(`"zone_id":%d,"permission_id":%d,`, 5000-i, 100+i); !strings.Contains(line, want) {
+			t.Errorf("warning %d: %s is not in the log line %s", i+1, want, line)
+		}
+	}
+	warnings = warnings[manyZones:]
 	for _, part := range []string{fmt.Sprintf(`"token_id":%d`, token.ID), fmt.Sprintf(`"zone_id":%d`, zone),
 		`"permission_id":10`, `"ignored_permission_ids":[12,13]`} {
 		if !strings.Contains(warnings[0], part) {

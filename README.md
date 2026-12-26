@@ -441,6 +441,7 @@ Common error codes:
 - `admin_required` - Endpoint requires an admin token
 - `admin_only_field` - The record has a field that only an admin token may set
 - `not_found` - Resource not found
+- `duplicate_permission` - The token already has a permission for this zone
 - `cannot_delete_last_admin` - Cannot delete the only admin token
 - `no_admin_token_exists` - Must create admin token first during bootstrap
 - `internal_error` - Server error
