@@ -134,7 +134,7 @@ This endpoint is useful for:
 
 #### GET /admin/api/tokens
 
-List all admin tokens (names and creation dates only - full tokens are never returned).
+List all tokens, admin and scoped. The answer never has the tokens themselves. `expires_at` is only there for a token that expires.
 
 **Authentication:** AccessKey required
 **Response:** 200 OK
@@ -151,11 +151,13 @@ curl -X GET http://localhost:8080/admin/api/tokens \
   {
     "id": 1,
     "name": "my-ci-token",
+    "is_admin": true,
     "created_at": "2025-01-20T10:30:00Z"
   },
   {
     "id": 2,
     "name": "my-webhook-token",
+    "is_admin": false,
     "created_at": "2025-01-21T14:15:00Z"
   }
 ]
