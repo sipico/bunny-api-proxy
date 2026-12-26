@@ -1011,12 +1011,15 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 
 // logRecordChange logs which token changed a record, without its value. An
 // admin can change a record without naming its type; the line then has none.
-func (h *Handler) logRecordChange(r *http.Request, msg string, zoneID, recordID int64, recordType string, attrs ...any) {
-	attrs = append(attrs, "zone_id", zoneID, "record_id", recordID)
+func (h *Handler) logRecordChange(r *http.Request, level slog.Level, msg string, zoneID, recordID int64, recordType string, attrs ...any) {
+	attrs = append(attrs, "zone_id", zoneID)
+	if recordID != 0 {
+		attrs = append(attrs, "record_id", recordID)
+	}
 	if recordType != "" {
 		attrs = append(attrs, "record_type", recordType)
 	}
-	h.log(r.Context()).Info(msg, attrs...)
+	h.log(r.Context()).Log(r.Context(), level, msg, attrs...)
 }
 
 // recordTypeName returns the name of a record type for the log, or its number
@@ -1052,14 +1055,19 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Call client to add record
-	record, err := h.client.AddRecord(r.Context(), zoneID, req)
+	ctx, sent := countSent(r.Context())
+	record, err := h.client.AddRecord(ctx, zoneID, req)
 	if err != nil {
-		handleBunnyError(w, r, err)
+		var recordType string
+		if req.Type != nil {
+			recordType = recordTypeName(*req.Type)
+		}
+		h.recordChangeFailed(w, r, err, sent, auth.ActionAddRecord, zoneID, 0, recordType, "name", text(req.Name))
 		return
 	}
 
 	// Log the request
-	h.logRecordChange(r, "add record", zoneID, record.ID, recordTypeName(record.Type), "name", text(req.Name))
+	h.logRecordChange(r, slog.LevelInfo, "add record", zoneID, record.ID, recordTypeName(record.Type), "name", text(req.Name))
 
 	// Return 201 Created with the record
 	writeJSON(w, r, http.StatusCreated, answerRecord(r, record))
@@ -1093,17 +1101,18 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 
 	// Call client to update record — validation is delegated to the backend
 	// (bunny.net API has nuanced validation rules per record type)
-	record, err := h.client.UpdateRecord(r.Context(), zoneID, recordID, req)
+	if req.Type != nil {
+		recordType = recordTypeName(*req.Type)
+	}
+	ctx, sent := countSent(r.Context())
+	record, err := h.client.UpdateRecord(ctx, zoneID, recordID, req)
 	if err != nil {
-		handleBunnyError(w, r, err)
+		h.recordChangeFailed(w, r, err, sent, auth.ActionUpdateRecord, zoneID, recordID, recordType, "name", text(req.Name))
 		return
 	}
 
 	// Log the request
-	if req.Type != nil {
-		recordType = recordTypeName(*req.Type)
-	}
-	h.logRecordChange(r, "update record", zoneID, recordID, recordType, "name", text(req.Name))
+	h.logRecordChange(r, slog.LevelInfo, "update record", zoneID, recordID, recordType, "name", text(req.Name))
 
 	// If record is nil (204 No Content from backend), return 204
 	if record == nil {
@@ -1134,13 +1143,14 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Call client to delete record
-	if err := h.client.DeleteRecord(r.Context(), zoneID, recordID); err != nil {
-		handleBunnyError(w, r, err)
+	ctx, sent := countSent(r.Context())
+	if err := h.client.DeleteRecord(ctx, zoneID, recordID); err != nil {
+		h.recordChangeFailed(w, r, err, sent, auth.ActionDeleteRecord, zoneID, recordID, recordType)
 		return
 	}
 
 	// Log the request
-	h.logRecordChange(r, "delete record", zoneID, recordID, recordType)
+	h.logRecordChange(r, slog.LevelInfo, "delete record", zoneID, recordID, recordType)
 
 	// Return 204 No Content
 	w.WriteHeader(http.StatusNoContent)
