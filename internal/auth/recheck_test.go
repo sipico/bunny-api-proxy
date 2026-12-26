@@ -1,11 +1,14 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
 type closeBody struct {
@@ -50,4 +53,24 @@ func TestChangeGuard_WithoutToken(t *testing.T) {
 		t.Fatalf("GET: error %v, sent %d; want it sent", err, sent)
 	}
 	_ = resp.Body.Close()
+}
+
+// brokenPermissions finds the token, but cannot read its permissions.
+type brokenPermissions struct{}
+
+func (brokenPermissions) GetTokenByHash(context.Context, string) (*storage.Token, error) {
+	return &storage.Token{ID: 1}, nil
+}
+
+func (brokenPermissions) GetPermissionsForToken(context.Context, int64) ([]*storage.Permission, error) {
+	return nil, errors.New("database error")
+}
+
+// TestStillAllowed_PermissionsNotReadable: that is a failure of the proxy, not
+// a token without permission.
+func TestStillAllowed_PermissionsNotReadable(t *testing.T) {
+	ctx := context.WithValue(t.Context(), recheckKey, &recheck{tokens: brokenPermissions{}, token: &storage.Token{ID: 1}})
+	if err := stillAllowed(ctx); !errors.Is(err, ErrRecheck) {
+		t.Errorf("%v, want ErrRecheck", err)
+	}
 }

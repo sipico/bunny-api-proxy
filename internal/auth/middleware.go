@@ -186,7 +186,7 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			return
 		}
 
-		next.ServeHTTP(w, r.WithContext(withUsedPermission(ctx, keyInfo, req.ZoneID)))
+		next.ServeHTTP(w, r.WithContext(withUsedPermission(ctx, keyInfo, req)))
 	})
 }
 

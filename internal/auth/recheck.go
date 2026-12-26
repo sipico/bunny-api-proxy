@@ -11,16 +11,18 @@ import (
 )
 
 // ErrRecheck means that a token could not be checked again before a change,
-// for example because the database does not answer. The change was not sent.
+// for example because the database does not answer.
 var ErrRecheck = errors.New("auth: cannot check the token again")
 
 // RefusedError means that a token may no longer make the change that its
-// request started with. The change was not sent. Status and Message are the
-// answer that a new request would get.
+// request started with. Status and Message are the answer that a new request
+// would get. Log and Attrs are for the log.
 type RefusedError struct {
 	Status  int
 	Reason  Reason
 	Message string
+	Log     string
+	Attrs   []any
 }
 
 // Error implements the error interface for RefusedError.
@@ -33,19 +35,20 @@ type recheck struct {
 
 	// The permission of a scoped token that allowed the request. A permission
 	// never changes, and its ID is never used again: it exists or it does not.
+	action               Action
 	zoneID, permissionID int64
 }
 
 // withUsedPermission stores which permission allowed the request of a scoped
 // token. Without it, stillAllowed refuses every change of such a token.
-func withUsedPermission(ctx context.Context, keyInfo *KeyInfo, zoneID int64) context.Context {
+func withUsedPermission(ctx context.Context, keyInfo *KeyInfo, req *Request) context.Context {
 	check, ok := ctx.Value(recheckKey).(*recheck)
-	perm := findZonePermission(keyInfo, zoneID)
+	perm := findZonePermission(keyInfo, req.ZoneID)
 	if !ok || perm == nil {
 		return ctx
 	}
 	used := *check
-	used.zoneID, used.permissionID = zoneID, perm.ID
+	used.action, used.zoneID, used.permissionID = req.Action, req.ZoneID, perm.ID
 	return context.WithValue(ctx, recheckKey, &used)
 }
 
@@ -60,13 +63,15 @@ func stillAllowed(ctx context.Context) error {
 	}
 	token, err := check.tokens.GetTokenByHash(ctx, check.token.KeyHash)
 	if errors.Is(err, storage.ErrNotFound) {
-		return &RefusedError{http.StatusUnauthorized, ReasonInvalid, "invalid API key"}
+		return &RefusedError{Status: http.StatusUnauthorized, Reason: ReasonInvalid, Message: "invalid API key",
+			Log: "token deleted while its request was running"}
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRecheck, err)
 	}
 	if token.IsExpired(time.Now()) {
-		return &RefusedError{http.StatusUnauthorized, ReasonExpired, "token expired"}
+		return &RefusedError{Status: http.StatusUnauthorized, Reason: ReasonExpired, Message: "token expired",
+			Log: "token expired while its request was running", Attrs: []any{"expired_at", token.ExpiresAt}}
 	}
 	if token.IsAdmin {
 		return nil
@@ -77,7 +82,8 @@ func stillAllowed(ctx context.Context) error {
 	}
 	perm := findZonePermission(&KeyInfo{Permissions: perms}, check.zoneID)
 	if perm == nil || perm.ID != check.permissionID {
-		return &RefusedError{http.StatusForbidden, ReasonDenied, "permission denied"}
+		return &RefusedError{Status: http.StatusForbidden, Reason: ReasonDenied, Message: "permission denied",
+			Log: "permission deleted while a request was using it", Attrs: []any{"action", string(check.action), "zone_id", check.zoneID}}
 	}
 	return nil
 }
@@ -88,8 +94,8 @@ func stillAllowed(ctx context.Context) error {
 // and the token can be deleted meanwhile (issue #563). All methods except GET
 // and HEAD count as a change, so a new endpoint is covered too.
 //
-// It belongs outside the retries: they repeat a change that has already been
-// sent.
+// It belongs inside the retries, so that a delete is not repeated either. An
+// earlier attempt may then have been carried out.
 type ChangeGuard struct {
 	Transport http.RoundTripper
 }

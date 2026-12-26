@@ -1288,7 +1288,7 @@ Every request that is refused because of its key or its permissions has one line
 | `reason` | Meaning | Also in the line |
 |----------|---------|------------------|
 | `missing` | No key | |
-| `invalid` | Unknown or deleted key, or the bunny.net key after the first setup | |
+| `invalid` | Unknown or deleted key, or the bunny.net key after the first setup | `token_id` and `token_name` if the token was deleted while its request was running |
 | `expired` | The token has expired | `token_id`, `token_name`, `expired_at` |
 | `permission_denied` | The token may not do this, or the bunny.net key was used for something other than the first setup | `token_id`, `token_name`; in the DNS API also `action`, `zone_id`, `record_type`, `name` and `fields` where they apply. For the bunny.net key only `master_key` |
 

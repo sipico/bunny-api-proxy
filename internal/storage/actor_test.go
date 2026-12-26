@@ -2,7 +2,9 @@ package storage
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestByAdmin: a change is only made if the admin token that asks for it still
@@ -55,6 +57,45 @@ func TestByAdmin(t *testing.T) {
 		t.Error(err)
 	}
 	if err := s.DeleteToken(by, scoped.ID); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestByAdmin_WaitsForLock: a change waits if another process is writing to the
+// database, also with the check of the token.
+func TestByAdmin_WaitsForLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	admin, err := s.CreateToken(t.Context(), "admin", true, "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := other.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(t.Context(), "UPDATE tokens SET name = 'renamed'"); err != nil {
+		t.Fatal(err)
+	}
+	committed := make(chan error, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		committed <- tx.Commit()
+	}()
+	if _, err := s.CreateToken(ByAdmin(t.Context(), admin.ID), "new", true, "h2"); err != nil {
+		t.Errorf("%v, want the change made after the other one", err)
+	}
+	if err := <-committed; err != nil {
 		t.Error(err)
 	}
 }

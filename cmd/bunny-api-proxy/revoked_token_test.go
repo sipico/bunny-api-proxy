@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -294,6 +295,11 @@ func TestRevoked_ScopedToken(t *testing.T) {
 						if change.reason != "" && !strings.Contains(log, `"reason":"`+change.reason+`"`) {
 							t.Errorf("the log has no reason %q:\n%s", change.reason, log)
 						}
+						for _, attr := range map[string][]string{"expired": {"expired_at"}, "permission_denied": {"action", "zone_id"}}[change.reason] {
+							if !strings.Contains(log, `"`+attr+`":`) {
+								t.Errorf("the log has no %s:\n%s", attr, log)
+							}
+						}
 						if strings.Contains(log, "change not confirmed") {
 							t.Errorf("the log says that the change may have been made:\n%s", log)
 						}
@@ -315,7 +321,7 @@ func TestRevoked_DatabaseFails(t *testing.T) {
 		req.Header.Set("AccessKey", p.admin)
 		w := httptest.NewRecorder()
 		p.mainRouter.ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Nothing was changed") || calls != 0 {
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "internal error") || calls != 0 {
 			t.Errorf("status %d %s, %d requests at bunny.net; want 500 and none", w.Code, w.Body, calls)
 		}
 	})
@@ -331,4 +337,53 @@ func TestRevoked_DeletesItself(t *testing.T) {
 	if status := e.deleteToken("second", second.ID); status != http.StatusNoContent {
 		t.Errorf("status %d, want 204", status)
 	}
+}
+
+// TestRevoked_RepeatedDelete: bunny.net answers a delete with 503, and the token
+// is deleted before the proxy tries again. It must not repeat the delete. The
+// first attempt may have worked, so the log says that the result is not known.
+func TestRevoked_RepeatedDelete(t *testing.T) {
+	logs := captureStdout(t)
+	synctest.Test(t, func(t *testing.T) {
+		deletes := 0
+		var p *timeoutProxy
+		p = newTimeoutProxy(t, "info", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `{"Id":1,"Records":[{"Id":10,"Type":3,"Name":"n","Value":"v"}]}`)
+				return
+			}
+			deletes++
+			if err := p.store.DeleteToken(t.Context(), 2); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		status, body, err := p.do(t, p.scoped, http.MethodDelete, "/dnszone/1/records/10", "")
+		if err != nil || status != http.StatusUnauthorized || deletes != 1 {
+			t.Errorf("status %d %s (%v), %d deletes at bunny.net; want 401 and 1", status, body, err, deletes)
+		}
+		if !strings.Contains(logs(), "change not confirmed") {
+			t.Error("the log does not say that the delete may have been made")
+		}
+	})
+}
+
+// TestRevoked_AdminAPILog: a refusal in the admin API is logged like any other.
+func TestRevoked_AdminAPILog(t *testing.T) {
+	logs := captureStdout(t)
+	synctest.Test(t, func(t *testing.T) {
+		p := newTimeoutProxy(t, "info", answerAfter(0, http.StatusOK, `{"Id":1}`))
+		stolen := p.createToken(t, p.admin, newAdminBody)
+		req := httptest.NewRequest(http.MethodPost, "/admin/api/tokens",
+			&hookBody{Reader: strings.NewReader(newAdminBody), hook: func() { deleteOthers(t, p) }})
+		req.Header.Set("AccessKey", stolen)
+		p.mainRouter.ServeHTTP(httptest.NewRecorder(), req)
+		for line := range strings.Lines(logs()) {
+			var entry map[string]any
+			if json.Unmarshal([]byte(line), &entry) == nil && entry["reason"] == "invalid" && entry["token_id"] == 3.0 {
+				return
+			}
+		}
+		t.Errorf("no line with reason invalid and token_id 3:\n%s", logs())
+	})
 }

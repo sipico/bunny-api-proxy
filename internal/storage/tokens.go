@@ -25,6 +25,10 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 // beginChange starts the transaction of a change, and checks in it the token of
 // ByAdmin, if there is one. So the token cannot be deleted between the check
 // and the change.
+//
+// The check is an UPDATE that changes nothing, not a SELECT: a transaction that
+// starts with a read fails at once if another process is writing, because
+// SQLite then ignores busy_timeout.
 func (s *SQLiteStorage) beginChange(ctx context.Context) (*sql.Tx, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -34,10 +38,12 @@ func (s *SQLiteStorage) beginChange(ctx context.Context) (*sql.Tx, error) {
 	if !ok {
 		return tx, nil
 	}
-	var exists bool
-	err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM tokens WHERE id = ? AND is_admin = TRUE)", actor).Scan(&exists)
-	if err == nil && !exists {
-		err = ErrActorGone
+	result, err := tx.ExecContext(ctx, "UPDATE tokens SET is_admin = is_admin WHERE id = ? AND is_admin = TRUE", actor)
+	if err == nil {
+		var found int64
+		if found, err = result.RowsAffected(); err == nil && found == 0 {
+			err = ErrActorGone
+		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, tx.Rollback())
