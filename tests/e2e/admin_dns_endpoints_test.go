@@ -144,7 +144,7 @@ func TestE2E_UpdateZone(t *testing.T) {
 	zone := zones[0]
 
 	// Update zone settings (SoaEmail + LoggingEnabled are safe fields validated in explore workflow)
-	body, _ := json.Marshal(map[string]interface{}{
+	body, _ := json.Marshal(map[string]any{
 		"SoaEmail":       "admin@test.example.com",
 		"LoggingEnabled": true,
 	})
@@ -183,7 +183,7 @@ func TestE2E_UpdateZone_PartialUpdate(t *testing.T) {
 	json.NewDecoder(resp1.Body).Decode(&original)
 
 	// Update only SoaEmail (safe field validated in explore workflow)
-	body, _ := json.Marshal(map[string]interface{}{
+	body, _ := json.Marshal(map[string]any{
 		"SoaEmail": "partial-update@test.example.com",
 	})
 	resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d", zone.ID), env.AdminToken, body)
@@ -204,7 +204,7 @@ func TestE2E_UpdateZone_PartialUpdate(t *testing.T) {
 func TestE2E_UpdateZone_NotFound(t *testing.T) {
 	env := testenv.Setup(t)
 
-	body, _ := json.Marshal(map[string]interface{}{
+	body, _ := json.Marshal(map[string]any{
 		"LoggingEnabled": true,
 	})
 	resp := proxyRequest(t, "POST", "/dnszone/999999999", env.AdminToken, body)
@@ -325,7 +325,7 @@ func TestE2E_ExportRecords_Success(t *testing.T) {
 	zone := zones[0]
 
 	// Add a record to export
-	addBody, _ := json.Marshal(map[string]interface{}{
+	addBody, _ := json.Marshal(map[string]any{
 		"Type":  0, // A
 		"Name":  "www",
 		"Value": "192.168.1.100",
@@ -398,7 +398,7 @@ func TestE2E_EnableDNSSEC_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var result map[string]interface{}
+	var result map[string]any
 	err := json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 	// Verify the response contains the expected DNSSEC fields (values may differ
@@ -578,7 +578,7 @@ func TestE2E_GetScanResult_Success(t *testing.T) {
 	backoff := 500 * time.Millisecond
 	maxBackoff := 5 * time.Second
 
-	for i := 0; i < maxAttempts; i++ {
+	for i := range maxAttempts {
 		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records/scan", zone.ID), env.AdminToken, nil)
 
 		var result struct {

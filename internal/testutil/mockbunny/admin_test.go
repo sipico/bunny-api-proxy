@@ -593,7 +593,7 @@ func TestAdminReset_ClearsScanState(t *testing.T) {
 	triggerResp1.Body.Close()
 
 	// Poll until the scan is finished
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/records/scan", s.URL(), zoneID1))
 		if err != nil {
 			t.Fatalf("failed to get scan result: %v", err)

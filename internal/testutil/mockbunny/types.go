@@ -121,8 +121,8 @@ type Record struct {
 	Accelerated           bool             `json:"Accelerated"`
 	AcceleratedPullZoneID int64            `json:"AcceleratedPullZoneId"`
 	LinkName              string           `json:"LinkName"`
-	IPGeoLocationInfo     interface{}      `json:"IPGeoLocationInfo"`
-	GeolocationInfo       interface{}      `json:"GeolocationInfo"`
+	IPGeoLocationInfo     any              `json:"IPGeoLocationInfo"`
+	GeolocationInfo       any              `json:"GeolocationInfo"`
 	MonitorStatus         int              `json:"MonitorStatus"` // 0 = Unknown, 1 = Online, 2 = Offline
 	MonitorType           int              `json:"MonitorType"`   // 0 = None, 1 = Ping, 2 = Http, 3 = Monitor
 	GeolocationLatitude   float64          `json:"GeolocationLatitude"`
@@ -154,7 +154,7 @@ type Zone struct {
 	Nameserver1              string        `json:"Nameserver1"`
 	Nameserver2              string        `json:"Nameserver2"`
 	SoaEmail                 string        `json:"SoaEmail"`
-	NameserversNextCheck     MockBunnyTime `json:"NameserversNextCheck,omitempty"`
+	NameserversNextCheck     MockBunnyTime `json:"NameserversNextCheck"`
 	LoggingEnabled           bool          `json:"LoggingEnabled"`
 	LoggingIPAnonymization   bool          `json:"LoggingIPAnonymizationEnabled"`
 	LogAnonymizationType     int           `json:"LogAnonymizationType"` // 0 = OneDigit, 1 = Drop
@@ -235,7 +235,7 @@ type ZoneShortTime struct {
 	Nameserver1              string             `json:"Nameserver1"`
 	Nameserver2              string             `json:"Nameserver2"`
 	SoaEmail                 string             `json:"SoaEmail"`
-	NameserversNextCheck     MockBunnyTimeShort `json:"NameserversNextCheck,omitempty"`
+	NameserversNextCheck     MockBunnyTimeShort `json:"NameserversNextCheck"`
 	LoggingEnabled           bool               `json:"LoggingEnabled"`
 	LoggingIPAnonymization   bool               `json:"LoggingIPAnonymizationEnabled"`
 	LogAnonymizationType     int                `json:"LogAnonymizationType"` // 0 = OneDigit, 1 = Drop

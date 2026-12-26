@@ -52,10 +52,7 @@ func (f *fakeUpstream) list(_ context.Context, zoneID int64, opts *bunny.ListRec
 		matching = append(matching, r)
 	}
 	const size = 3
-	from := (opts.Page - 1) * size
-	if from > len(matching) {
-		from = len(matching)
-	}
+	from := min((opts.Page-1)*size, len(matching))
 	to := min(from+size, len(matching))
 	return &bunny.ListRecordsResponse{CurrentPage: opts.Page, TotalItems: len(matching),
 		HasMoreItems: to < len(matching), Items: matching[from:to]}, nil

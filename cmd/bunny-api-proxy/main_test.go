@@ -503,7 +503,7 @@ func TestReadyHandlerDatabaseConnectivity(t *testing.T) {
 
 // TestHealthHandlerIsAlwaysOK tests that health handler always returns OK
 func TestHealthHandlerIsAlwaysOK(t *testing.T) {
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		req := httptest.NewRequest(http.MethodGet, "/health", nil)
 		w := httptest.NewRecorder()
 
@@ -525,7 +525,7 @@ func TestReadyHandlerMultipleCalls(t *testing.T) {
 
 	handler := readyHandler(store)
 
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		req := httptest.NewRequest(http.MethodGet, "/ready", nil)
 		w := httptest.NewRecorder()
 
@@ -831,7 +831,7 @@ func TestConfigLoadsWithDefaults(t *testing.T) {
 
 // TestHealthHandlerAlwaysSucceeds tests that health endpoint is always OK
 func TestHealthHandlerAlwaysReturnsOK(t *testing.T) {
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		req := httptest.NewRequest(http.MethodGet, "/health", nil)
 		w := httptest.NewRecorder()
 
@@ -853,7 +853,7 @@ func TestReadyHandlerMultipleRequestsConsistency(t *testing.T) {
 
 	handler := readyHandler(store)
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		req := httptest.NewRequest(http.MethodGet, "/ready", nil)
 		w := httptest.NewRecorder()
 

@@ -56,8 +56,8 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 
 	// 6 TXT records and 2 A records. The first one with PUT, bunny.net's
 	// method for adding a record; the rest with POST (kept for older clients).
-	for i := 0; i < 6; i++ {
-		body, _ := json.Marshal(map[string]interface{}{"Type": 3, "Name": fmt.Sprintf("_acme%d", i), "Value": fmt.Sprintf("v%d", i), "Ttl": 300})
+	for i := range 6 {
+		body, _ := json.Marshal(map[string]any{"Type": 3, "Name": fmt.Sprintf("_acme%d", i), "Value": fmt.Sprintf("v%d", i), "Ttl": 300})
 		method := "POST"
 		if i == 0 {
 			method = "PUT"
@@ -66,8 +66,8 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 		resp.Body.Close()
 		require.Equal(t, http.StatusCreated, resp.StatusCode)
 	}
-	for i := 0; i < 2; i++ {
-		body, _ := json.Marshal(map[string]interface{}{"Type": 0, "Name": fmt.Sprintf("www%d", i), "Value": "192.0.2.1", "Ttl": 300})
+	for i := range 2 {
+		body, _ := json.Marshal(map[string]any{"Type": 0, "Name": fmt.Sprintf("www%d", i), "Value": "192.0.2.1", "Ttl": 300})
 		resp := proxyRequest(t, "POST", fmt.Sprintf("/dnszone/%d/records", zone.ID), adminKey, body)
 		resp.Body.Close()
 		require.Equal(t, http.StatusCreated, resp.StatusCode)

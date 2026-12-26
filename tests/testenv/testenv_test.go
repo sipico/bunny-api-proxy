@@ -121,8 +121,8 @@ func TestCreateTestZones(t *testing.T) {
 		}
 
 		// Verify it starts with the index
-		expectedPrefix := strings.Split(expectedDomain, "-")[0]
-		actualPrefix := strings.Split(zone.Domain, "-")[0]
+		expectedPrefix, _, _ := strings.Cut(expectedDomain, "-")
+		actualPrefix, _, _ := strings.Cut(zone.Domain, "-")
 		if actualPrefix != expectedPrefix {
 			t.Errorf("Zone %d: expected prefix %s, got %s", i, expectedPrefix, actualPrefix)
 		}
@@ -741,7 +741,7 @@ func NewMockProxyServer(t *testing.T) *MockProxyServer {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]interface{}{"Items": zones, "HasMoreItems": more})
+		json.NewEncoder(w).Encode(map[string]any{"Items": zones, "HasMoreItems": more})
 	})
 
 	// POST /dnszone - Create zone
@@ -852,7 +852,7 @@ func TestCreateTestZones_E2EMode(t *testing.T) {
 
 	// Setup token
 	masterKey := "test-master-key"
-	tokenBody := map[string]interface{}{
+	tokenBody := map[string]any{
 		"name":     "test-token",
 		"is_admin": true,
 	}
@@ -1669,7 +1669,7 @@ func TestE2E_CompleteFlow_WithCleanup(t *testing.T) {
 	env.ensureAdminToken(t)
 
 	// Create zones via proxy
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		domain := fmt.Sprintf("%d-e2eflow-bap.xyz", i+1)
 		zone := env.createZoneViaProxy(t, domain)
 		env.Zones = append(env.Zones, zone)
@@ -2036,7 +2036,7 @@ func TestCleanupStaleZones_Performance(t *testing.T) {
 	}
 
 	// Add many zones
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		if i%2 == 0 {
 			mockServer.AddZone(fmt.Sprintf("%d-stale-bap.xyz", i))
 		} else {
@@ -2316,7 +2316,7 @@ func TestProxyHelpers_CreateAndListMultiple(t *testing.T) {
 	const numZones = 10
 	createdZones := make([]*bunny.Zone, numZones)
 
-	for i := 0; i < numZones; i++ {
+	for i := range numZones {
 		domain := fmt.Sprintf("zone%d.example.com", i)
 		zone := env.createZoneViaProxy(t, domain)
 		if zone == nil {

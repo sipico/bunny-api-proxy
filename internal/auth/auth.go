@@ -200,13 +200,7 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 	}
 
 	// Check if action is in allowed actions
-	actionAllowed := false
-	for _, a := range zonePerm.AllowedActions {
-		if a == string(req.Action) {
-			actionAllowed = true
-			break
-		}
-	}
+	actionAllowed := slices.Contains(zonePerm.AllowedActions, string(req.Action))
 
 	if !actionAllowed {
 		return ErrForbidden
@@ -215,11 +209,8 @@ func CheckPermission(keyInfo *KeyInfo, req *Request) error {
 	// add_record and update_record: also check record type
 	if req.Action == ActionAddRecord || req.Action == ActionUpdateRecord {
 		typeAllowed := req.NoRecordType && len(zonePerm.RecordTypes) > 0
-		for _, t := range zonePerm.RecordTypes {
-			if t == req.RecordType {
-				typeAllowed = true
-				break
-			}
+		if slices.Contains(zonePerm.RecordTypes, req.RecordType) {
+			typeAllowed = true
 		}
 		if !typeAllowed {
 			return ErrForbidden

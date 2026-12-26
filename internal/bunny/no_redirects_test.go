@@ -80,8 +80,7 @@ func TestClient_CompressedAnswerSize(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := NewClient("key", WithBaseURL(srv.URL)).ExportRecords(context.Background(), 1)
-	var tooLarge *TooLargeError
-	if !errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*TooLargeError](err); !ok {
 		t.Errorf("error %v, want a *TooLargeError", err)
 	}
 }

@@ -86,7 +86,7 @@ func TestRequestID_UniquePerRequest(t *testing.T) {
 	}))
 
 	// Make multiple requests
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		req := httptest.NewRequest("GET", "/test", nil)
 		rec := httptest.NewRecorder()
 		middleware.ServeHTTP(rec, req)
@@ -152,7 +152,7 @@ func TestRequestID_RejectsOversizedID(t *testing.T) {
 	t.Parallel()
 	// Test that oversized X-Request-ID (>128 chars) is rejected and UUID generated
 	oversizedID := string(make([]byte, 1000))
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		oversizedID += "a"
 	}
 

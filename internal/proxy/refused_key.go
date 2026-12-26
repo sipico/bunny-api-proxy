@@ -79,11 +79,10 @@ func handleRefusedKey(w http.ResponseWriter, r *http.Request, err error) {
 	_, pattern, _ := strings.Cut(route, " ")
 	attrs := []any{"method", r.Method, "route", pattern}
 	zone := "all zones"
-	var refused *zonesRefusedError
 	if id, idErr := strconv.ParseInt(chi.URLParam(r, "zoneID"), 10, 64); idErr == nil {
 		attrs = append(attrs, "zone_id", id)
 		zone = fmt.Sprintf("zone %d", id)
-	} else if errors.As(err, &refused) {
+	} else if refused, ok := errors.AsType[*zonesRefusedError](err); ok {
 		attrs = append(attrs, "zone_ids", refused.zoneIDs)
 	}
 	keyNamed := bunny.IsKeyRefusal(err)

@@ -18,9 +18,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,9 +150,7 @@ type recordSample struct {
 func recordSamples() []recordSample {
 	rec := func(typ int, name, value string, extra map[string]any) recordSample {
 		b := map[string]any{"Type": typ, "Name": name, "Value": value, "Ttl": 300}
-		for k, v := range extra {
-			b[k] = v
-		}
+		maps.Copy(b, extra)
 		return recordSample{typ: typ, name: name, body: b}
 	}
 	return []recordSample{
@@ -374,7 +373,7 @@ func sortedIDs(m map[int64]bool) []int64 {
 	for id := range m {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	return ids
 }
 

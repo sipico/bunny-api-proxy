@@ -162,7 +162,7 @@ func (e *TestEnv) CreateTestZones(t testing.TB, count int) []*bunny.Zone {
 	// E2E mode: Ensure we have admin token and create via proxy
 	if e.ProxyURL != "" {
 		e.ensureAdminToken(t)
-		for i := 0; i < count; i++ {
+		for i := range count {
 			domain := e.getZoneDomain(i)
 			zone := e.createZoneViaProxy(t, domain)
 			e.Zones = append(e.Zones, zone)
@@ -172,7 +172,7 @@ func (e *TestEnv) CreateTestZones(t testing.TB, count int) []*bunny.Zone {
 	}
 
 	// Unit test mode: Create directly via client
-	for i := 0; i < count; i++ {
+	for i := range count {
 		domain := e.getZoneDomain(i)
 		zone, err := e.Client.CreateZone(e.ctx, domain)
 		if err != nil {
@@ -352,7 +352,7 @@ func (e *TestEnv) CleanupStaleZones(t testing.TB) {
 
 	const maxRetries = 3
 
-	for attempt := 0; attempt < maxRetries; attempt++ {
+	for attempt := range maxRetries {
 		// List all zones
 		resp, err := e.Client.ListZones(e.ctx, nil)
 		if err != nil {
@@ -585,7 +585,7 @@ func (e *TestEnv) bootstrapAdminTokenFromMasterKey(t testing.TB) {
 		masterAPIKey = "test-api-key-for-mockbunny" // Default for mock mode
 	}
 
-	tokenBody := map[string]interface{}{
+	tokenBody := map[string]any{
 		"name":     fmt.Sprintf("testenv-admin-%s", e.CommitHash),
 		"is_admin": true,
 	}
@@ -703,7 +703,7 @@ func withoutCheckZones(zones []bunny.Zone) []bunny.Zone {
 func (e *TestEnv) createZoneViaProxy(t testing.TB, domain string) *bunny.Zone {
 	t.Helper()
 
-	reqBody := map[string]interface{}{
+	reqBody := map[string]any{
 		"Domain": domain,
 	}
 	body, err := json.Marshal(reqBody)
@@ -777,7 +777,7 @@ func (e *TestEnv) deleteZoneViaProxy(t testing.TB, id int64) error {
 
 // MakeRequestWithMasterKey makes an HTTP request to the proxy using the master key.
 // This is used by bootstrap flow tests to verify master key authentication behavior.
-func (e *TestEnv) MakeRequestWithMasterKey(t testing.TB, method, path string, body interface{}) *http.Response {
+func (e *TestEnv) MakeRequestWithMasterKey(t testing.TB, method, path string, body any) *http.Response {
 	t.Helper()
 
 	masterAPIKey := os.Getenv("BUNNY_MASTER_API_KEY")

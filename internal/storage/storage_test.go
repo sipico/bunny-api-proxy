@@ -260,7 +260,7 @@ func TestConcurrentAccess(t *testing.T) {
 	errors := make(chan error, numGoroutines*3)
 
 	// Create tokens concurrently
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
@@ -275,21 +275,19 @@ func TestConcurrentAccess(t *testing.T) {
 	wg.Wait()
 
 	// List tokens concurrently
-	for i := 0; i < numGoroutines; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range numGoroutines {
+		wg.Go(func() {
 			_, err := s.ListTokens(ctx)
 			if err != nil {
 				errors <- fmt.Errorf("failed to list tokens: %w", err)
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
 
 	// Retrieve tokens concurrently
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
@@ -483,7 +481,7 @@ func TestLargeDataSet(t *testing.T) {
 	numPermissionsPerToken := 10
 
 	// Create many tokens and permissions
-	for i := 0; i < numTokens; i++ {
+	for i := range numTokens {
 		keyHash := fmt.Sprintf("large_dataset_key_%d", i)
 		tokenStruct, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), i%10 == 0, keyHash)
 		if err != nil {
@@ -491,7 +489,7 @@ func TestLargeDataSet(t *testing.T) {
 		}
 		tokenID := tokenStruct.ID
 
-		for j := 0; j < numPermissionsPerToken; j++ {
+		for j := range numPermissionsPerToken {
 			perm := &Permission{
 				ZoneID:         int64(i*1000 + j + 1), // Ensure ZoneID > 0
 				AllowedActions: []string{"action1", "action2"},
@@ -541,11 +539,11 @@ func TestConcurrentWriteContention(t *testing.T) {
 	errors := make(chan error, numGoroutines*10)
 
 	// Create tokens concurrently with write contention
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			for j := 0; j < 10; j++ {
+			for j := range 10 {
 				keyHash := fmt.Sprintf("contention_hash_%d_%d", index, j)
 				_, err := s.CreateToken(ctx, fmt.Sprintf("Token %d-%d", index, j), false, keyHash)
 				if err != nil {
@@ -583,7 +581,7 @@ func TestConcurrentPermissionModifications(t *testing.T) {
 	// Create some tokens
 	numTokens := 5
 	var tokenIDs []int64
-	for i := 0; i < numTokens; i++ {
+	for i := range numTokens {
 		keyHash := fmt.Sprintf("perm_mod_hash_%d", i)
 		tokenStruct, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), false, keyHash)
 		if err != nil {
@@ -600,7 +598,7 @@ func TestConcurrentPermissionModifications(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, tID int64) {
 			defer wg.Done()
-			for j := 0; j < 10; j++ {
+			for j := range 10 {
 				perm := &Permission{
 					ZoneID:         int64(idx*100 + j + 1), // Ensure ZoneID > 0
 					AllowedActions: []string{"action1"},
@@ -640,7 +638,7 @@ func TestConcurrentReadWriteContention(t *testing.T) {
 	ctx := context.Background()
 
 	// Pre-populate with data
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		keyHash := fmt.Sprintf("preop_hash_%d", i)
 		_, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), false, keyHash)
 		if err != nil {
@@ -654,11 +652,11 @@ func TestConcurrentReadWriteContention(t *testing.T) {
 	errors := make(chan error, numWriters+numReaders)
 
 	// Writers
-	for i := 0; i < numWriters; i++ {
+	for i := range numWriters {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			for j := 0; j < 5; j++ {
+			for j := range 5 {
 				keyHash := fmt.Sprintf("write_contention_hash_%d_%d", index, j)
 				_, err := s.CreateToken(ctx, fmt.Sprintf("Writer Token %d-%d", index, j), false, keyHash)
 				if err != nil {
@@ -669,11 +667,11 @@ func TestConcurrentReadWriteContention(t *testing.T) {
 	}
 
 	// Readers
-	for i := 0; i < numReaders; i++ {
+	for i := range numReaders {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			for j := 0; j < 10; j++ {
+			for range 10 {
 				_, err := s.ListTokens(ctx)
 				if err != nil {
 					errors <- fmt.Errorf("reader %d failed: %w", index, err)
@@ -704,7 +702,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 
 	// Pre-populate with data
 	var tokenIDs []int64
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		keyHash := fmt.Sprintf("delete_list_hash_%d", i)
 		tokenStruct, err := s.CreateToken(ctx, fmt.Sprintf("Token %d", i), false, keyHash)
 		if err != nil {
@@ -728,10 +726,8 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 	}
 
 	// List tokens concurrently while deleting
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 10 {
+		wg.Go(func() {
 			tokens, err := s.ListTokens(ctx)
 			if err != nil {
 				errors <- fmt.Errorf("failed to list tokens: %w", err)
@@ -741,7 +737,7 @@ func TestConcurrentDeleteAndList(t *testing.T) {
 			if len(tokens) < 15 || len(tokens) > 30 {
 				errors <- fmt.Errorf("unexpected token count: %d", len(tokens))
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -770,11 +766,11 @@ func TestHighWriteLoadWithMixedOperations(t *testing.T) {
 	opsPerGoroutine := 100
 	errors := make(chan error, numGoroutines*opsPerGoroutine)
 
-	for g := 0; g < numGoroutines; g++ {
+	for g := range numGoroutines {
 		wg.Add(1)
 		go func(goroutineID int) {
 			defer wg.Done()
-			for i := 0; i < opsPerGoroutine; i++ {
+			for i := range opsPerGoroutine {
 				opType := (goroutineID + i) % 3
 
 				switch opType {

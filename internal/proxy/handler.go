@@ -209,8 +209,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			fmt.Sprintf("bunny.net returned an unexpected answer (HTTP %d). %s", unexpected.StatusCode, mayHaveBeenApplied))
 	default:
 		// Check if it's a structured APIError with a specific status code
-		var apiErr *bunny.APIError
-		if errors.As(err, &apiErr) {
+		if apiErr, ok := errors.AsType[*bunny.APIError](err); ok {
 			if apiErr.StatusCode < 400 { // 5xx and higher are handled above
 				// Not an error status. Passed on, it would look like a
 				// success, or panic in WriteHeader (below 100).
@@ -263,8 +262,7 @@ func isUpstreamServerError(err error) bool {
 
 // upstreamStatus returns bunny.net's status code for a 5xx error, or 0.
 func upstreamStatus(err error) int {
-	var serverErr *bunny.ServerError
-	if errors.As(err, &serverErr) {
+	if serverErr, ok := errors.AsType[*bunny.ServerError](err); ok {
 		return serverErr.StatusCode
 	}
 	var apiErr *bunny.APIError
@@ -305,10 +303,8 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		recType := auth.MapRecordTypeToString(rec.Type)
-		for _, t := range permitted {
-			if t == recType {
-				return true
-			}
+		if slices.Contains(permitted, recType) {
+			return true
 		}
 		h.logger.Warn("record type not permitted for this token",
 			"zone_id", zoneID, "record_id", recordID, "record_type", recType)

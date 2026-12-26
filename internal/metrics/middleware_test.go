@@ -398,7 +398,7 @@ func TestMetricsMiddlewareLargePayload(t *testing.T) {
 	testHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		// Write a large payload in multiple chunks
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			w.Write([]byte("data chunk "))
 		}
 	})
