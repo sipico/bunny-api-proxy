@@ -159,7 +159,8 @@ func runQuickstart(t *testing.T, script, key string, mock *mockbunny.Server) {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("README quickstart failed: %v\n--- script ---\n%s\n--- output ---\n%s", err, script, out.String())
 	}
-	if !strings.Contains(out.String(), "403") {
+	// On a line of its own: the random tokens in the output can contain "403".
+	if !strings.HasSuffix(out.String(), "\n403\n") {
 		t.Errorf("the walkthrough should end with the A record refused (403); output:\n%s", out.String())
 	}
 	// The test record was removed again.
@@ -215,6 +216,11 @@ func postToken(t *testing.T, proxyURL, key, body string) string {
 // token: certbot logs it.
 func runHook(t *testing.T, proxyURL, token, mode string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	// Go cannot see that bash reads the hook. This makes the hook an input of
+	// the test, so that a change to it alone does not give a cached result.
+	if _, err := os.Stat(hookFile); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("bash", hookFile, mode)
 	cmd.Env = append(os.Environ(),
 		"BUNNY_PROXY_URL="+proxyURL, "BUNNY_PROXY_TOKEN="+token, "BUNNY_PROXY_PROPAGATION_SECONDS=0")

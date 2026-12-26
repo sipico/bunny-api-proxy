@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -75,18 +77,15 @@ func TestRecordFunctionsDoNotPanic(t *testing.T) {
 	RecordAuthFailure("test_reason")
 }
 
-// TestHandlerReturnsHTTPHandler verifies that Handler() returns a valid HTTP handler
-func TestHandlerReturnsHTTPHandler(t *testing.T) {
+// TestHandler verifies that Handler answers in the Prometheus text format.
+func TestHandler(t *testing.T) {
 	t.Parallel()
 
-	h := Handler()
-	if h == nil {
-		t.Fatal("Handler() returned nil")
+	w := httptest.NewRecorder()
+	Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "# TYPE ") {
+		t.Errorf("answer %d %s, want 200 with metrics", w.Code, w.Body.String())
 	}
-
-	// Verify it's an HTTP handler by checking it has ServeHTTP method
-	// We can't directly test this without importing net/http, but the type check
-	// at compile time is sufficient
 }
 
 // TestGetMetricsTextWithInitializedRegistry checks GetMetricsText output format

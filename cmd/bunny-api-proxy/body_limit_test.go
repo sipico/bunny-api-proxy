@@ -34,18 +34,18 @@ func TestBodyLimit(t *testing.T) {
 	}
 
 	tested := 0
+	// One proxy for all requests that are too large, because they change nothing.
+	e := newMatrixEnv(t)
+	before := data(e)
 	for _, c := range matrixCases() {
-		if _, _, body := c.req(newMatrixEnv(t)); body == "" {
+		if _, _, body := c.req(e); body == "" {
 			continue
 		}
 		tested++
-		for _, role := range []string{roleAdmin, roleScoped, roleNoKey} {
-			t.Run(fmt.Sprintf("%s/%s/%s", c.route, c.name, role), func(t *testing.T) {
-				checkCase(t, newMatrixEnv(t), padded(c, bodyLimit), role)
-
-				e := newMatrixEnv(t)
-				before := data(e)
-				tooLarge := padded(c, bodyLimit+1)
+		tooLarge := padded(c, bodyLimit+1)
+		roles := []string{roleNoKey, roleScoped, roleAdmin}
+		for _, role := range roles {
+			t.Run(fmt.Sprintf("%s/%s/%s/too large", c.route, c.name, role), func(t *testing.T) {
 				// The proxy needs the body to know which record type a scoped
 				// token asks for.
 				readsBody := role == roleAdmin || role == roleScoped && strings.Contains(c.route, "/records") &&
@@ -57,9 +57,16 @@ func TestBodyLimit(t *testing.T) {
 					status, answer := e.do(role, method, path, body)
 					checkTooLarge(t, status, answer, strings.HasPrefix(path, "/admin/"))
 				}
-				if after := data(e); after != before {
-					t.Errorf("the request changed something:\n%s\n%s", before, after)
-				}
+			})
+		}
+		if after := data(e); after != before {
+			t.Fatalf("%s/%s: a request that is too large changed something:\n%s\n%s", c.route, c.name, before, after)
+		}
+
+		fresh := newMatrixEnv(t)
+		for _, role := range roles {
+			t.Run(fmt.Sprintf("%s/%s/%s/at the limit", c.route, c.name, role), func(t *testing.T) {
+				checkCase(t, fresh, padded(c, bodyLimit), role)
 			})
 		}
 	}

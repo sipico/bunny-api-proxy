@@ -122,6 +122,22 @@ func writeBodyError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusBadRequest, "invalid request body")
 }
 
+// parseID returns the ID of a zone or record (what) in the path. If it cannot
+// be read, it answers 400 and returns false.
+func parseID(w http.ResponseWriter, r *http.Request, what string) (int64, bool) {
+	param := chi.URLParam(r, what+"ID")
+	if param == "" {
+		writeError(w, http.StatusBadRequest, "missing "+what+" ID")
+		return 0, false
+	}
+	id, err := strconv.ParseInt(param, 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid "+what+" ID")
+		return 0, false
+	}
+	return id, true
+}
+
 // handleBunnyError maps bunny.net client errors to appropriate HTTP responses.
 // It logs errors to help with debugging upstream issues.
 func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
@@ -579,15 +595,8 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetZone retrieves a single DNS zone by ID.
 func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -612,15 +621,8 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 // HandleDeleteZone deletes a DNS zone by ID.
 // DELETE /dnszone/{zoneID}
 func (h *Handler) HandleDeleteZone(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -641,15 +643,8 @@ func (h *Handler) HandleDeleteZone(w http.ResponseWriter, r *http.Request) {
 // POST /dnszone/{zoneID}
 // Admin only — zone settings are sensitive operations.
 func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -701,15 +696,8 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 // POST /dnszone/{zoneID}/import
 // Admin only — bulk import operation.
 func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -735,15 +723,8 @@ func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
 // GET /dnszone/{zoneID}/export
 // Admin only — exports all records as raw text.
 func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -760,7 +741,7 @@ func (h *Handler) HandleExportRecords(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", header)
 	}
 	w.WriteHeader(http.StatusOK)
-	//nolint:errcheck
+	//nolint:errcheck,gosec // bunny.net's zone file is sent as plain text, not HTML
 	w.Write(result.ZoneFile)
 }
 
@@ -782,15 +763,8 @@ func attachmentHeader(received string) string {
 // POST /dnszone/{zoneID}/dnssec
 // Admin only — sensitive zone-level configuration.
 func (h *Handler) HandleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -809,15 +783,8 @@ func (h *Handler) HandleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 // DELETE /dnszone/{zoneID}/dnssec
 // Admin only — sensitive zone-level configuration.
 func (h *Handler) HandleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -836,15 +803,8 @@ func (h *Handler) HandleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 // POST /dnszone/{zoneID}/certificate/issue
 // Admin only — certificate issuance is security-sensitive.
 func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -870,15 +830,8 @@ func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request)
 // GET /dnszone/{zoneID}/statistics
 // Admin only — statistics are outside the record-level permission model.
 func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -928,15 +881,8 @@ func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
 // GET /dnszone/{zoneID}/records/scan
 // Admin only — operational/maintenance action.
 func (h *Handler) HandleGetScanResult(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -971,6 +917,7 @@ const (
 // them, and pages the result itself: TotalItems and HasMoreItems describe
 // only what the token may see.
 func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
+	// Not parseID: here an empty ID has always been "invalid", not "missing".
 	zoneID, err := strconv.ParseInt(chi.URLParam(r, "zoneID"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid zone ID")
@@ -1033,15 +980,8 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 
 // HandleAddRecord creates a new DNS record in the specified zone.
 func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
-		return
-	}
-
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
@@ -1067,27 +1007,13 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 
 // HandleUpdateRecord updates an existing DNS record in the specified zone.
 func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
-		return
-	}
-
-	recordIDStr := chi.URLParam(r, "recordID")
-	if recordIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing record ID")
-		return
-	}
-
-	recordID, err := strconv.ParseInt(recordIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid record ID")
+	recordID, ok := parseID(w, r, "record")
+	if !ok {
 		return
 	}
 
@@ -1126,27 +1052,13 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 
 // HandleDeleteRecord removes a DNS record from the specified zone.
 func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
-	zoneIDStr := chi.URLParam(r, "zoneID")
-	if zoneIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing zone ID")
+	zoneID, ok := parseID(w, r, "zone")
+	if !ok {
 		return
 	}
 
-	zoneID, err := strconv.ParseInt(zoneIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid zone ID")
-		return
-	}
-
-	recordIDStr := chi.URLParam(r, "recordID")
-	if recordIDStr == "" {
-		writeError(w, http.StatusBadRequest, "missing record ID")
-		return
-	}
-
-	recordID, err := strconv.ParseInt(recordIDStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid record ID")
+	recordID, ok := parseID(w, r, "record")
+	if !ok {
 		return
 	}
 
@@ -1156,8 +1068,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Call client to delete record
-	err = h.client.DeleteRecord(r.Context(), zoneID, recordID)
-	if err != nil {
+	if err := h.client.DeleteRecord(r.Context(), zoneID, recordID); err != nil {
 		handleBunnyError(w, r, err)
 		return
 	}

@@ -265,10 +265,10 @@ type AddRecordRequest struct {
 //   - PullZoneId and ScriptId: a record in an answer has no such fields. What
 //     the real API does with them is not measured.
 //
-// Assumed, not measured: an update leaves the fields as they are that are not
-// in the request, and null is the same as not in the request. Measured (CI run
-// 51865336919) is only that the real API answers 204 to an update with few
-// fields or none (cmd/apiprobe has the steps to find out the rest).
+// An update without a Comment erases it, and one without Name, Value or Ttl
+// keeps them (measured for a TXT record, CI run 51874372360). Assumed, not
+// measured: the other fields are kept too, and null is the same as not in the
+// request. cmd/apiprobe has steps to find out.
 func (req *AddRecordRequest) applyTo(rec *Record) {
 	set(&rec.TTL, req.TTL)
 	set(&rec.Value, req.Value)
@@ -290,9 +290,7 @@ func (req *AddRecordRequest) applyTo(rec *Record) {
 	set(&rec.SmartRoutingType, req.SmartRoutingType)
 	set(&rec.Disabled, req.Disabled)
 	set(&rec.EnviromentalVariables, req.EnviromentalVariables)
-	if req.Comment != nil {
-		rec.Comment = req.Comment
-	}
+	rec.Comment = req.Comment
 	set(&rec.AutoSslIssuance, req.AutoSslIssuance)
 }
 

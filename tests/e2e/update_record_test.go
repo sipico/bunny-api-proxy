@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -400,10 +401,10 @@ func TestE2E_UpdateRecord_InvalidJSON(t *testing.T) {
 	require.Equal(t, 400, resp.StatusCode, "malformed JSON should return 400")
 }
 
-// updateFewFields sends an update with only a few fields to a record that has
-// a value in every field that is read back. bunny.net accepts such an update.
-// What it does with the fields that are left out is only logged: it is not
-// measured yet, so there is nothing to assert.
+// updateFewFields sends an update with only a few fields to a TXT record. The
+// fields that are left out keep their value, except the Comment, which
+// bunny.net erases. Measured at the real API (CI run 51874372360, issue #524);
+// Type was only left out together with all other fields.
 func updateFewFields(t *testing.T, update string) {
 	t.Helper()
 	env := testenv.Setup(t)
@@ -411,27 +412,106 @@ func updateFewFields(t *testing.T, update string) {
 	apiKey := createScopedKey(t, env.AdminToken, zone.ID)
 	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
 
-	addResp := proxyRequest(t, "POST", records, apiKey, []byte(`{"Type":3,"Name":"test","Value":"v1","Ttl":120,"Comment":"kept?"}`))
+	addResp := proxyRequest(t, "POST", records, apiKey, []byte(`{"Type":3,"Name":"test","Value":"v1","Ttl":120,"Comment":"note"}`))
 	defer addResp.Body.Close()
 	require.Equal(t, 201, addResp.StatusCode)
-	var before map[string]any
-	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&before))
+	var created struct {
+		ID      int64  `json:"Id"`
+		Comment string `json:"Comment"`
+	}
+	require.NoError(t, json.NewDecoder(addResp.Body).Decode(&created))
+	require.Equal(t, "note", created.Comment)
 
-	resp := proxyRequest(t, "POST", fmt.Sprintf("%s/%.0f", records, before["Id"]), apiKey, []byte(update))
+	resp := proxyRequest(t, "POST", fmt.Sprintf("%s/%d", records, created.ID), apiKey, []byte(update))
 	defer resp.Body.Close()
 	require.Contains(t, []int{200, 204}, resp.StatusCode)
 
-	listResp := proxyRequest(t, "GET", records, apiKey, nil)
-	defer listResp.Body.Close()
-	var after []map[string]any
-	require.NoError(t, decodeRecordList(listResp.Body, &after))
-	require.Len(t, after, 1)
-	var sent map[string]any
-	require.NoError(t, json.Unmarshal([]byte(update), &sent))
-	for _, field := range []string{"Type", "Name", "Value", "Ttl", "Comment"} {
-		if _, ok := sent[field]; !ok {
-			t.Logf("update %s, %s left out: kept = %t (before %v, after %v)",
-				update, field, before[field] == after[0][field], before[field], after[0][field])
+	want := map[string]any{"Type": 3.0, "Name": "test", "Value": "v1", "Ttl": 120.0, "Comment": nil}
+	require.NoError(t, json.Unmarshal([]byte(update), &want)) // sets the fields that were sent
+	after := recordFieldsByID(t, records, apiKey)[float64(created.ID)]
+	require.NotNil(t, after, "the record is gone")
+	for field, value := range want {
+		assert.Equal(t, value, after[field], "%s after the update %s", field, update)
+	}
+}
+
+// recordFieldsByID returns the records of a zone with all fields, by their ID.
+func recordFieldsByID(t *testing.T, records, key string) map[any]map[string]any {
+	t.Helper()
+	resp := proxyRequest(t, "GET", records, key, nil)
+	defer resp.Body.Close()
+	var list []map[string]any
+	require.NoError(t, decodeRecordList(resp.Body, &list))
+	byID := make(map[any]map[string]any, len(list))
+	for _, rec := range list {
+		byID[rec["Id"]] = rec
+	}
+	return byID
+}
+
+// TestE2E_UpdateRecord_OtherFieldsLeftOut only logs what an update does to
+// the other fields when they are left out. That is not measured yet, and
+// neither is whether bunny.net accepts all of these records, so a refusal is
+// logged too.
+func TestE2E_UpdateRecord_OtherFieldsLeftOut(t *testing.T) {
+	env := testenv.Setup(t)
+	records := fmt.Sprintf("/dnszone/%d/records", env.CreateTestZones(t, 1)[0].ID)
+
+	send := func(method, path string, fields map[string]any) (int, map[string]any) {
+		body, err := json.Marshal(fields)
+		require.NoError(t, err)
+		resp := proxyRequest(t, method, path, env.AdminToken, body)
+		defer resp.Body.Close()
+		var answer map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&answer) // an update has no body
+		if resp.StatusCode >= 300 {
+			t.Logf("%s %s: refused with %d %v", method, body, resp.StatusCode, answer)
+		}
+		return resp.StatusCode, answer
+	}
+
+	type sample struct {
+		typ         int
+		name, value string
+		fields      map[string]any // in the add, but not in the update
+		id          any
+	}
+	few := func(s sample) map[string]any {
+		return map[string]any{"Type": s.typ, "Name": s.name, "Value": s.value, "Ttl": 300}
+	}
+	var added, updated []sample
+	for _, s := range []sample{
+		{typ: 3, name: "disabled", value: "v1", fields: map[string]any{"Disabled": true}},
+		{typ: 8, name: "_sip._tcp", value: "sip.example.com", fields: map[string]any{"Priority": 10, "Weight": 5, "Port": 5060}},
+		{typ: 9, name: "caa", value: "letsencrypt.org", fields: map[string]any{"Flags": 128, "Tag": "issue"}},
+		{typ: 0, name: "latency", value: "192.0.2.10", fields: map[string]any{"SmartRoutingType": 1, "LatencyZone": "DE"}},
+		{typ: 0, name: "geolocation", value: "192.0.2.11", fields: map[string]any{"SmartRoutingType": 2, "GeolocationLatitude": 52.5, "GeolocationLongitude": 13.25}},
+	} {
+		all := few(s)
+		maps.Copy(all, s.fields)
+		if status, answer := send("PUT", records, all); status == 201 {
+			s.id = answer["Id"]
+			added = append(added, s)
+		}
+	}
+
+	// Read, not taken from the answers to the adds: those could repeat a
+	// value that bunny.net did not store.
+	before := recordFieldsByID(t, records, env.AdminToken)
+	for _, s := range added {
+		if status, _ := send("POST", fmt.Sprintf("%s/%.0f", records, s.id), few(s)); status < 300 {
+			updated = append(updated, s)
+		}
+	}
+	after := recordFieldsByID(t, records, env.AdminToken)
+	for _, s := range updated {
+		if before[s.id] == nil || after[s.id] == nil {
+			t.Logf("%s: the record is gone (in the list before the update: %t, after: %t)", s.name, before[s.id] != nil, after[s.id] != nil)
+			continue
+		}
+		for field, sent := range s.fields {
+			was, is := before[s.id][field], after[s.id][field]
+			t.Logf("%s, %s left out: kept = %t (sent %v, before %v, after %v)", s.name, field, was == is, sent, was, is)
 		}
 	}
 }

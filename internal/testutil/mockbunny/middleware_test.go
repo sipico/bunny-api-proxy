@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -231,7 +232,7 @@ func TestLoggingMiddleware_DurationLogging(t *testing.T) {
 	req := httptest.NewRequest("GET", "/dnszone", nil)
 	w := httptest.NewRecorder()
 
-	handler.ServeHTTP(w, req)
+	synctest.Test(t, func(*testing.T) { handler.ServeHTTP(w, req) })
 
 	// Parse logs - skip request log
 	decoder := json.NewDecoder(&buf)
@@ -245,15 +246,8 @@ func TestLoggingMiddleware_DurationLogging(t *testing.T) {
 		t.Fatalf("Failed to decode response log: %v", err)
 	}
 
-	// Verify duration is logged and reasonable
-	durationMs, ok := responseLog["duration_ms"]
-	if !ok {
-		t.Fatal("Expected duration_ms in response log")
-	}
-
-	duration := durationMs.(float64)
-	if duration < 40 {
-		t.Errorf("Expected duration >= 40ms, got %.2fms", duration)
+	if responseLog["duration_ms"] != 50. {
+		t.Errorf("duration_ms = %v, want 50", responseLog["duration_ms"])
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -102,7 +103,7 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 	}
 
 	// Should contain last 4 chars
-	if !strings.Contains(logOutput, "2345") {
+	if !strings.Contains(logOutput, "****2345") {
 		t.Error("Should show last 4 chars of token")
 	}
 
@@ -195,13 +196,12 @@ func TestHTTPLogging_RecordsDuration(t *testing.T) {
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
 
-	middleware.ServeHTTP(rec, req)
+	synctest.Test(t, func(*testing.T) { middleware.ServeHTTP(rec, req) })
 
 	logOutput := buf.String()
 
-	// Should contain duration_ms field
-	if !strings.Contains(logOutput, "duration_ms") {
-		t.Error("Log should contain duration_ms")
+	if !strings.Contains(logOutput, `"duration_ms":10}`) {
+		t.Errorf("Log should contain a duration_ms of 10: %s", logOutput)
 	}
 }
 
@@ -227,7 +227,7 @@ func TestHTTPLogging_CapturesStatusCode(t *testing.T) {
 	logOutput := buf.String()
 
 	// Should contain status code
-	if !strings.Contains(logOutput, "201") && !strings.Contains(logOutput, `"status_code":201`) {
+	if !strings.Contains(logOutput, `"status_code":201`) {
 		t.Error("Log should contain status code 201")
 	}
 }

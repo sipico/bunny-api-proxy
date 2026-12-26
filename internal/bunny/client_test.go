@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
@@ -2338,59 +2340,27 @@ func TestGetDNSScanResult(t *testing.T) {
 	}
 }
 
-// TestHTTPClientTimeout verifies that the HTTP client has a timeout configured
-// and that it prevents indefinite blocking when the upstream server is slow.
+// TestHTTPClientTimeout verifies that the timeout of the HTTP client ends a
+// request when the upstream server is slow.
 func TestHTTPClientTimeout(t *testing.T) {
 	t.Parallel()
-
-	t.Run("client times out on slow upstream", func(t *testing.T) {
-		t.Parallel()
-
-		// Create a test server that delays response beyond the client timeout
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Use a select with context to allow the handler to exit when the client times out
-			select {
-			case <-r.Context().Done():
-				// Client cancelled/timed out, exit immediately
-				return
-			case <-time.After(60 * time.Second):
-				// This would only be reached if client didn't timeout
-				w.WriteHeader(http.StatusOK)
-			}
+	synctest.Test(t, func(t *testing.T) {
+		ts := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(time.Minute)
 		}))
-		defer ts.Close()
+		httpClient := ts.Client()
+		httpClient.Timeout = 10 * time.Second
+		client := NewClient("test-key", WithBaseURL("http://bunny.example"), WithHTTPClient(httpClient))
 
-		// Create a client with a 1-second timeout (short for testing)
-		httpClient := &http.Client{
-			Transport: http.DefaultTransport,
-			Timeout:   1 * time.Second,
-		}
-
-		client := NewClient("test-key", WithBaseURL(ts.URL), WithHTTPClient(httpClient))
-
-		// Attempt to list zones
 		start := time.Now()
-		_, err := client.ListZones(context.Background(), nil)
-		duration := time.Since(start)
-
-		// Verify that an error occurred
-		if err == nil {
-			t.Fatal("expected timeout error, got nil")
+		_, err := client.ListZones(t.Context(), nil)
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Errorf("error %v, want a timeout", err)
 		}
-
-		// Verify the error message indicates a timeout
-		errMsg := err.Error()
-		if !strings.Contains(errMsg, "timeout") && !strings.Contains(errMsg, "deadline") {
-			t.Errorf("expected timeout error, got: %v", err)
+		if after := time.Since(start); after != httpClient.Timeout {
+			t.Errorf("gave up after %v, want %v", after, httpClient.Timeout)
 		}
-
-		// Verify the request completed in roughly the timeout period (not 60 seconds)
-		// Allow some margin for test execution overhead
-		if duration > 5*time.Second {
-			t.Errorf("expected timeout around 1s, took %v", duration)
-		}
-
-		t.Logf("Request correctly timed out after %v with error: %v", duration, err)
 	})
 }
 
