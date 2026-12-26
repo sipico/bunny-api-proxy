@@ -12,6 +12,7 @@ import (
 func (h *Handler) RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth.IsAdminFromContext(r.Context()) {
+			auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonDenied, "permission denied")
 			WriteErrorWithHint(w, http.StatusForbidden, ErrCodeAdminRequired,
 				"This endpoint requires an admin token",
 				"Use an admin token (is_admin: true) to access admin-only endpoints")

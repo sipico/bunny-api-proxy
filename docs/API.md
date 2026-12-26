@@ -308,7 +308,7 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist, so a new token is not logged. The values of headers and query parameters are masked completely if their name contains `authorization`, `cookie`, `key`, `password`, `secret` or `token`. The proxy's own bunny.net key is masked everywhere if it has at least 16 characters, as the keys of bunny.net do. DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script; if bunny.net repeats them inside an error text, they are not masked.
 
 - **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
 - **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are not cut off.
@@ -720,11 +720,11 @@ The URL and headers of a request are together limited to about 32 KB. The answer
 
 When the proxy receives an error from the bunny.net API:
 - **401 Unauthorized** (from bunny) → Returns `502 Bad Gateway` (the proxy's own bunny.net key is invalid, expired or deleted)
-- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key and message. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
+- **403 Forbidden** (from bunny) → Returns `502 Bad Gateway` with `the proxy's bunny.net key is not allowed to do this`: the proxy's own bunny.net key lacks a permission or a zone, or may not be used from the proxy's IP address. The proxy's log has the route, the zone, the permissions of which the key needs one, and bunny.net's error key. An admin token also gets the permissions and the zone in the answer; a scoped token does not. If bunny.net's `403` does not say that the key is the cause (it can come from a gateway), the answer to an admin token says so. A `403` always comes from the proxy itself and is about the client's token.
 - **404 Not Found** (from bunny) → Returns `404 Not Found`
 - **429 Too Many Requests** (from bunny) → Returns `429 Too Many Requests` with `bunny.net limits the number of requests. Wait before you try again.` The request was not carried out (a delete that the proxy repeated after a 5xx may have been, the first time). The answer has a `Retry-After` header if bunny.net sent a valid one of at most one day: a number of seconds or an HTTP date.
 - **Other 4xx** (from bunny, e.g. validation errors) → Returns the same status with bunny.net's message. Without a message: `400`, `409`, `413`, `415` and `422` stay, with `bunny.net refused the request (HTTP 400).` and so on; the others become `502 Bad Gateway`
-- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only logged. A status below 400 that the endpoint should not have also becomes `502`.
+- **5xx** (from bunny), or bunny.net unreachable or the connection breaking → Returns `502 Bad Gateway`. bunny.net's own error text is only in the log at level `debug`. A status below 400 that the endpoint should not have also becomes `502`.
 - **3xx** (from bunny) → Returns `502 Bad Gateway`. bunny.net's API does not redirect, and the proxy never follows a redirect, because its bunny.net key would go along. If you see this, check `BUNNY_API_URL`.
 - **A single answer larger than 32 MiB** (from bunny) → Returns `502 Bad Gateway`, never a part of the answer. That is about 70,000 records. The limit is for each answer from bunny.net, not for the whole request to the proxy, which can need several (such as all pages of a record list). If a list of zones is too large, ask for fewer zones at a time with `perPage`.
 - **A success status, but an answer that is not readable** (from bunny, for example no JSON) → Returns `502 Bad Gateway`. A change was probably applied.
@@ -751,7 +751,7 @@ The proxy retries reads and deletes itself when bunny.net answers with 5xx: up t
 4. **Limit actions** - Use only required actions (e.g., just `add_record` and `delete_record` for ACME)
 5. **Limit record types** - Restrict to needed types (e.g., just `TXT` for ACME DNS-01)
 6. **Rotate regularly** - Delete and recreate keys periodically
-7. **Monitor usage** - Log all key usage through the proxy logs
+7. **Monitor usage** - The log says which token did what, see [Audit Logging](#audit-logging)
 
 ---
 
@@ -822,11 +822,14 @@ Currently, there are no built-in rate limits. A `429` comes from bunny.net, see 
 
 ## Audit Logging
 
-All API requests are logged with structured JSON logging. Check server logs for:
-- Authentication attempts (successful and failed)
-- API key creation/deletion
-- Admin token operations
-- Record modifications
+Every request is logged as JSON, with the ID and name of its token (`token_id`, `token_name`). The log also has:
+- Requests with a missing, invalid or expired key
+- Requests that a token's permissions do not allow
+- Changes of zones, records, tokens and permissions
+
+Each answer has an `X-Request-ID` header. All log lines of that request have the same ID as `request_id`, so give it to the administrator when you report a problem. You can also send your own in the same header: at most 128 letters, digits, `-`, `_` and `.`. Do not put a secret in it.
+
+See [DEPLOYMENT.md](DEPLOYMENT.md#logging-best-practices) for the lines, examples and alerts.
 
 ---
 

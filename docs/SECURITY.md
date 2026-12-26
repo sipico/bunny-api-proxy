@@ -92,11 +92,11 @@ Example permission model:
 - **Creation**: Via Admin API (admin generates new token, receives once)
 - **Storage**: SHA-256 hash in database (plaintext never stored)
 - **Expiry**: Scoped tokens can get an optional `expires_at`; after it they are rejected with `401 Token expired`. Admin tokens do not expire (an expired last admin token would lock everyone out); revoke them by deleting them via the API
-- **Audit trail**: Token name stored for logging
+- **Audit trail**: The log has the ID and name of the token for every request it makes (see [Audit Trail](#83-audit-trail))
 
 **Security notes**:
 - Token hashes cannot be reversed (SHA-256 is one-way)
-- Invalid tokens logged with remote IP for intrusion detection
+- Requests with a missing, invalid or expired token are logged with the remote address
 - Each API endpoint checks token before processing
 
 ### 2.3 Proxy API (Scoped Keys)
@@ -138,7 +138,7 @@ Some record types reach beyond the record itself: for a `Redirect` record, bunny
 
 **Security notes**:
 - No reversible key transformation allows key recovery
-- Invalid keys logged with remote IP
+- Requests with a missing, invalid or expired key are logged with the remote address
 
 ---
 
@@ -249,7 +249,8 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 3. **Log Level**
    - **Default**: `info` (recommended for production)
    - **Options**: `debug`, `info`, `warn`, `error`
-   - **Never use `debug` in production**: Logs detailed request data
+   - **Never use `debug` in production**: Logs the headers and bodies of requests, with the values of records
+   - `warn` and `error` leave out who changed what
    - **Runtime change**: Via `/admin/api/loglevel` endpoint
 
 ### 4.2 Key Management
@@ -286,7 +287,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 
 4. **Key Revocation**
    - Delete via Admin API immediately if leaked
-   - Check logs for usage from leaked key
+   - Check what the token did: select the log lines with its `token_name`
    - Regenerate in consuming application
 
 #### Admin Token Management
@@ -302,7 +303,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 3. **Regular Audit**
    - Review active tokens monthly via Admin API
    - Delete unused tokens
-   - Check logs for suspicious token usage
+   - Check the log for denied requests (`reason` is `permission_denied`) and unexpected changes
 
 ### 4.3 Operational Security
 
@@ -347,7 +348,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - **Selected zones:** you can limit the key to the zones of your scoped tokens. That is the safest choice: these tokens and the certbot hook work as with a key for all zones. But bunny.net does not let such a key list or create zones or check the availability of a domain, so admin tokens get `502` for that (requests for its zones by ID work), and the proxy logs a warning at startup. A zone of a scoped token that the key does not cover is missing from that token's list, with a warning in the log. **A zone that you make later is not covered** by such a key: create a new key that includes it.
    - **Expiry:** bunny.net keys cannot be edited. If you set an expiry date, plan the replacement before it; after it every request to bunny.net fails.
    - **IP allow-list:** this is optional. The address to allow is the one the proxy uses for outgoing connections, not the address of your ACME client.
-   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key` and `error_message`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
+   - The proxy cannot read the permissions of its key. At startup it lists zones once and logs the result (`bunny.net key works`, or an error or warning). If the key may not list zones, the proxy reads the zones of your tokens by ID (at most 20) and logs `bunny.net key is limited`, with `zones_ok`, `zones_refused` (tokens for these zones do not work with this key) and `zones_not_found` (bunny.net has no such zones). It also has bunny.net's `error_key`: a refusal of the key itself has the error key `scopedApiKey.forbidden`; anything else can come from a gateway. It only reads: whether changes work was not checked.
    - When you create a token or add a permission, the answer has a warning for a zone that the key cannot reach or that does not exist.
    - A permission that is missing for another endpoint shows up as `502 Bad Gateway` when it is used. The log line `bunny.net refused the proxy's API key` has the zone and the permissions of which the key needs one (`needs_any_of`). An admin token gets the same information in the answer. A scoped token does not: it only learns that the proxy's key is the problem.
 
@@ -380,25 +381,27 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
    - Never pipe to insecure channels
 
 2. **Log Analysis**
-   - **Alert on**: Failed auth attempts, permission denials, errors
-   - **Monitor**: Auth attempt rates, token usage patterns
+   - **Alert on**: Failed authentication, denied requests, errors: see [Alerts on the log](DEPLOYMENT.md#alerts-on-the-log)
    - **Investigate**: Unusual access patterns or high error rates
 
 3. **What Gets Logged**
-   - ✅ Auth successes (with token/key names)
-   - ✅ Auth failures (with remote IP)
-   - ✅ Permission denials (with action/zone/key name)
-   - ✅ Server errors
-   - ❌ API keys themselves
-   - ❌ Passwords
-   - ❌ Sensitive request data
+   - ✅ Every request: method, path, status, remote address, and the ID and name of its token
+   - ✅ Failed authentication, with the reason: missing, invalid or expired
+   - ✅ Denied requests, with the token and, in the DNS API, the action, zone and record type
+   - ✅ Every change of a record, token or permission, with the token that made it. If bunny.net did not confirm the change of a record, a line `change not confirmed` says who tried what
+   - ✅ Every other change of a zone, including imports, that bunny.net confirmed, with the token that made it. For one that was not confirmed, there is only the line about the request: token, method, path and status
+   - ✅ Errors of the proxy and of bunny.net
+   - ❌ Tokens and keys, not even in part (but do not put one into the path of a URL: paths are logged)
+   - ❌ Values of records, headers, queries, bodies and bunny.net's error texts (only at level `debug`, and only of requests with a valid token)
+
+   The remote address is the one of the connection. Behind a reverse proxy, that is always the reverse proxy: look up the client in its log.
 
 4. **Log Levels**
    ```
-   ERROR  → Failures, security violations
-   WARN   → Denied requests, suspicious activity, config issues
-   INFO   → Successful requests (default; good for audit trail)
-   DEBUG  → Detailed request/response data (dev only; expensive)
+   ERROR  → Failures of the proxy or of bunny.net
+   WARN   → Failed authentication, denied requests, configuration problems
+   INFO   → Every request, and who changed what (default; needed as audit trail)
+   DEBUG  → Headers and bodies of requests with a valid token (troubleshooting only)
    ```
 
 ### 4.4 Container Security
@@ -506,7 +509,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Threat**: API keys accidentally logged or committed to version control
 
 **Mitigation**:
-- Keys never logged by proxy (only key names in audit logs)
+- The proxy does not log the keys and tokens that it gets as keys, not even in part (only the ID and name of a token). A key that a client pastes into the path of a URL is logged with the path
 - Only shown once to user during creation
 - Cannot be recovered from database (SHA-256 hashed)
 - If exposed, revoke immediately via the Admin API (`DELETE /admin/api/tokens/{id}`)
@@ -546,7 +549,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 **Mitigation**:
 - Middleware enforces AccessKey requirement
 - All requests validated before reaching handlers
-- Invalid keys logged with remote IP for detection
+- Requests with a missing, invalid or expired key are logged with the remote address
 
 ### 5.2 Out-of-Scope Threats (User's Responsibility)
 
@@ -669,23 +672,25 @@ The Bunny API Proxy is licensed under AGPL v3, which has security implications:
 The proxy does **not store** personally identifiable information (PII):
 
 - ✅ No user data (emails, names, IP addresses, etc.)
-- ✅ No DNS record content (only record metadata like type and ID)
-- ✅ Only API keys, zone IDs, and action logs
+- ✅ No DNS records in the database, only hashes of tokens, their names and their permissions
+- ✅ No values of records in the log, unless its level is `debug`
 
 **Privacy implications**:
 - No GDPR/CCPA restrictions on data storage (no PII stored)
-- Logs may contain IP addresses; implement log retention policies
+- Logs contain IP addresses and the names of zones and records; implement log retention policies
 - Logs should be treated as sensitive (may leak usage patterns)
 
 ### 8.3 Audit Trail
 
 The proxy provides audit capability via structured logs:
 
-**What's logged**:
-- Auth attempts (success/failure, key/token name, remote IP)
-- API requests (action, zone, scoped key name)
-- Admin actions (key/permission changes)
-- Errors (detailed for debugging)
+**What's logged** at level `info`, see [What Gets Logged](#monitoring--logging) and the [format of the lines](DEPLOYMENT.md#logging-best-practices):
+- Every request, with the ID and name of its token and the remote address
+- Failed authentication and denied requests, with the reason
+- Changes of zones and records, with the token, the zone and record ID and the record type
+- Changes of tokens and permissions, with the token that made them
+
+All lines of one request have the same `request_id`, which is also in the `X-Request-ID` header of the answer.
 
 **Audit strategy**:
 1. Send logs to centralized system with tamper protection

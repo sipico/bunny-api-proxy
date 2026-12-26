@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,12 +17,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sipico/bunny-api-proxy/internal/admin"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
 	"github.com/sipico/bunny-api-proxy/internal/config"
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/metrics"
 	appmiddleware "github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/proxy"
@@ -78,8 +77,12 @@ func main() {
 		os.Exit(runBackup(os.Args[2:], os.Getenv, os.Stdout, os.Stderr)) // coverage-ignore: dispatch only; runBackup is tested
 	}
 
+	// The same format for errors before the configuration has been read
+	slog.SetDefault(slog.New(logging.NewHandler(os.Stdout, slog.LevelInfo, ""))) // coverage-ignore: main is not called in tests
+
 	if err := run(net.Listen); err != nil { // coverage-ignore: run() errors only occur in production failures
-		log.Fatalf("Server failed: %v", err) // coverage-ignore: run() errors only occur in production failures
+		slog.Error("Server failed", "error", err) // coverage-ignore: run() errors only occur in production failures
+		os.Exit(1)                                // coverage-ignore: run() errors only occur in production failures
 	}
 }
 
@@ -166,14 +169,14 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		return nil, fmt.Errorf("invalid log level %q: %w", cfg.LogLevel, err)
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	logger := slog.New(logging.NewHandler(os.Stdout, logLevel, cfg.BunnyAPIKey))
 	slog.SetDefault(logger)
 
 	info, _ := debug.ReadBuildInfo() // nil if there is none
 	logger.Info("Server starting",
 		"version", buildVersion(version, info),
-		"logLevel", cfg.LogLevel,
-		"listenAddr", cfg.ListenAddr,
+		"log_level", cfg.LogLevel,
+		"listen_addr", cfg.ListenAddr,
 	)
 
 	// Initialize Prometheus metrics
@@ -249,7 +252,8 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 
 	// 8. Assemble main router
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(appmiddleware.RequestID) // first: all log lines and answers have it
+	r.Use(appmiddleware.AccessLog(logger))
 	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)

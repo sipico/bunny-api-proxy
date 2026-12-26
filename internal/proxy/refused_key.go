@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
 
 // Permissions a scoped bunny.net API key can have for DNS zones.
@@ -91,7 +92,7 @@ func handleRefusedKey(w http.ResponseWriter, r *http.Request, err error) {
 		msg = "bunny.net refused the proxy's API key"
 		attrs = append(attrs, "needs_any_of", strings.Join(needs, ", "))
 	}
-	slog.Default().Error(msg, append(attrs, "error_key", apiErr.ErrorKey, "error_message", apiErr.Message)...)
+	logging.FromContext(r.Context(), slog.Default()).Error(msg, append(attrs, "error_key", apiErr.ErrorKey)...)
 
 	if !auth.IsAdminFromContext(r.Context()) {
 		writeError(w, http.StatusBadGateway,

@@ -97,7 +97,7 @@ func TestUpstreamRedirect(t *testing.T) {
 							t.Errorf("%s: requests %q, want only the first", method, requests)
 						}
 						mu.Unlock()
-						log := logs()[before:]
+						log := withoutCaller(logs()[before:])
 						if want := fmt.Sprintf(`"msg":"bunny.net answered with a redirect, which the proxy does not follow","status":%d`, tc.status); !strings.Contains(log, want) {
 							t.Errorf("%s: log %s, want %s", method, log, want)
 						}
@@ -135,7 +135,7 @@ func TestUpstreamRefusedWithoutMessage(t *testing.T) {
 					route := strings.Replace(path, "1", "{zoneID}", 1)
 					want = fmt.Sprintf(`"level":"WARN","msg":"bunny.net refused the request without a message","method":%q,"route":%q,"status":%d,"error_key":%q}`,
 						method, route, status, wantKey)
-					if log := logs()[before:]; !strings.Contains(log, want) {
+					if log := withoutCaller(logs()[before:]); !strings.Contains(log, want) {
 						t.Errorf("%s, body %q: log %s, want %s", method, body, log, want)
 					}
 				}
@@ -170,7 +170,7 @@ func TestUpstreamUnexpectedStatus(t *testing.T) {
 					!strings.Contains(body, "may have been applied") || strings.Contains(body, "text of bunny.net") {
 					t.Errorf("%s: answer %d %s (error %v), want 502 with %q and the hint", method, status, body, err, want)
 				}
-				if log, want := logs()[before:], fmt.Sprintf(`"msg":"unexpected status from bunny.net","status":%d`, tc.status); !strings.Contains(log, want) {
+				if log, want := withoutCaller(logs()[before:]), fmt.Sprintf(`"msg":"unexpected status from bunny.net","status":%d`, tc.status); !strings.Contains(log, want) {
 					t.Errorf("%s: log %s, want %s", method, log, want)
 				}
 			}
@@ -237,7 +237,7 @@ func TestUpstreamUnreadableAnswer(t *testing.T) {
 					if n := calls.Load(); n != 1 {
 						t.Errorf("%s: %d calls to bunny.net, want 1", name, n)
 					}
-					log := logs()[before:]
+					log := withoutCaller(logs()[before:])
 					want = fmt.Sprintf(`"level":"ERROR","msg":"the answer from bunny.net is not readable","method":%q,"route":%q,"status":%d,"error":`, tc.method, tc.route, tc.status)
 					if !strings.Contains(log, want) || strings.Contains(log, "text of bunny.net") {
 						t.Errorf("%s: log %s, want %s without the body", name, log, want)
@@ -277,7 +277,7 @@ func TestUpstreamSwitchingProtocols(t *testing.T) {
 				if after := time.Since(start); after != 0 {
 					t.Errorf("answered after %v, want at once", after)
 				}
-				if want := `"msg":"unexpected status from bunny.net","status":101`; !strings.Contains(logs(), want) {
+				if want := `"msg":"unexpected status from bunny.net","status":101`; !strings.Contains(withoutCaller(logs()), want) {
 					t.Errorf("log %s, want %s", logs(), want)
 				}
 			})
@@ -382,7 +382,7 @@ func TestUpstreamAnswerSize(t *testing.T) {
 					if n := <-written; n > limit+margin {
 						t.Errorf("bunny.net could write %d bytes, want the proxy to stop reading at %d", n, limit)
 					}
-					log := logs()
+					log := withoutCaller(logs())
 					if want := fmt.Sprintf(`"msg":"answer from bunny.net is too large","status":%d,"limit_bytes":33554432`, tc.status); !strings.Contains(log, want) {
 						t.Errorf("log %.2000s, want %s", log, want)
 					}

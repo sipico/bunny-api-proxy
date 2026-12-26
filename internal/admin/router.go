@@ -15,8 +15,8 @@ func (h *Handler) NewRouter() chi.Router {
 		"allowed_actions", "record_types", "level", "is_admin",
 	}
 
-	// Middleware (order matters). Panics are handled by the main router.
-	r.Use(internalMiddleware.RequestID)                // Request ID first
+	// Middleware (order matters). The main router handles panics and has set
+	// the request ID.
 	r.Use(internalMiddleware.MaxBodySize(1 << 20))     // 1MB limit, before anything reads the body
 	r.Use(internalMiddleware.RequestLogging(h.logger)) // Method, path and size only
 

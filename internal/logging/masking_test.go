@@ -13,25 +13,29 @@ func TestMaskHeader(t *testing.T) {
 		value    string
 		expected string
 	}{
+		// Any other name with token or key
+		{"auth token", "X-Auth-Token", "abc", "[REDACTED]"},
+		{"bunny key", "X-Bunny-Key", "abc", "[REDACTED]"},
+
 		// Password/secret headers (full redaction)
 		{"password header", "Password", "secret123", "[REDACTED]"},
 		{"authorization with password", "X-Password", "mypass", "[REDACTED]"},
 		{"secret header", "X-Secret", "topsecret", "[REDACTED]"},
 		{"private key", "Private-Key", "key123", "[REDACTED]"},
 
-		// Token/API key headers (last 4 chars)
-		{"authorization bearer", "Authorization", "Bearer token-value-1234", "****1234"},
-		{"accesskey header", "AccessKey", "api-key-12345678", "****5678"},
-		{"x-api-key header", "X-Api-Key", "mykey123", "****y123"},
+		// Token/API key headers (no part of the value)
+		{"authorization bearer", "Authorization", "Bearer token-value-1234", "[REDACTED]"},
+		{"accesskey header", "AccessKey", "api-key-12345678", "[REDACTED]"},
+		{"x-api-key header", "X-Api-Key", "mykey123", "[REDACTED]"},
 		{"proxy authorization", "Proxy-Authorization", "Basic abcdef1234", "[REDACTED]"},
 		{"cookie", "Cookie", "session=abc", "[REDACTED]"},
 		{"set-cookie", "Set-Cookie", "session=abc; Secure", "[REDACTED]"},
-		{"short token", "AccessKey", "abc", "****"},
+		{"short token", "AccessKey", "abc", "[REDACTED]"},
 
 		// Case insensitive
-		{"mixed case auth", "AUTHORIZATION", "secret-abcd", "****abcd"},
-		{"lowercase auth", "authorization", "mysecret9999", "****9999"},
-		{"lowercase accesskey", "accesskey", "token1234567890", "****7890"},
+		{"mixed case auth", "AUTHORIZATION", "secret-abcd", "[REDACTED]"},
+		{"lowercase auth", "authorization", "mysecret9999", "[REDACTED]"},
+		{"lowercase accesskey", "accesskey", "token1234567890", "[REDACTED]"},
 		{"mixed case password", "password", "pass123", "[REDACTED]"},
 
 		// Non-sensitive headers (unchanged)
@@ -41,14 +45,14 @@ func TestMaskHeader(t *testing.T) {
 		{"accept", "Accept", "application/json", "application/json"},
 
 		// x-access-key tests
-		{"x-access-key header", "X-Access-Key", "mykey123456", "****3456"},
-		{"lowercase x-access-key", "x-access-key", "key1234567890", "****7890"},
+		{"x-access-key header", "X-Access-Key", "mykey123456", "[REDACTED]"},
+		{"lowercase x-access-key", "x-access-key", "key1234567890", "[REDACTED]"},
 
 		// Edge cases
-		{"empty value", "Authorization", "", "****"},
-		{"four char value", "Authorization", "1234", "****1234"},
-		{"five char value", "Authorization", "12345", "****2345"},
-		{"single char value", "Authorization", "a", "****"},
+		{"empty value", "Authorization", "", "[REDACTED]"},
+		{"four char value", "Authorization", "1234", "[REDACTED]"},
+		{"five char value", "Authorization", "12345", "[REDACTED]"},
+		{"single char value", "Authorization", "a", "[REDACTED]"},
 
 		// Case sensitivity in keywords
 		{"PASSWORD case variations", "PASSWORD", "secret", "[REDACTED]"},
@@ -307,15 +311,8 @@ func TestMaskHeaderTokenVariants(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("token_variant_"+tt.headerName, func(t *testing.T) {
 			result := MaskHeader(tt.headerName, tt.value)
-			if len(tt.value) < 4 {
-				if result != "****" {
-					t.Errorf("MaskHeader(%q, %q) = %q, want \"****\"", tt.headerName, tt.value, result)
-				}
-			} else {
-				expected := "****" + tt.value[len(tt.value)-4:]
-				if result != expected {
-					t.Errorf("MaskHeader(%q, %q) = %q, want %q", tt.headerName, tt.value, result, expected)
-				}
+			if result != "[REDACTED]" {
+				t.Errorf("MaskHeader(%q, %q) = %q, want [REDACTED]", tt.headerName, tt.value, result)
 			}
 		})
 	}
@@ -408,6 +405,21 @@ func TestMaskEnvironmentVariables(t *testing.T) {
 	for _, body := range []string{"", "text", `{"Value":"hidden"}`, `{"EnviromentalVariables":[]}`, `{"EnviromentalVariables":null,"Value":"[x]"}`} {
 		if got := string(MaskEnvironmentVariables([]byte(body))); got != body {
 			t.Errorf("%s changed to %s", body, got)
+		}
+	}
+}
+
+func TestMaskQuery(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[string]string{
+		"":                             "",
+		"page=1&search=a%20b&flag":     "page=1&search=a%20b&flag",
+		"AccessKey=abc&page=1":         "AccessKey=[REDACTED]&page=1",
+		"api%5Ftok%65n=abc":            "api%5Ftok%65n=[REDACTED]",
+		"bad%zz=abc&password=a=b&x=y=": "bad%zz=[REDACTED]&password=[REDACTED]&x=y=",
+	} {
+		if got := MaskQuery(query); got != want {
+			t.Errorf("MaskQuery(%q) = %q, want %q", query, got, want)
 		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"context"
 	"net/http"
 	"uuid"
+
+	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
 
 type contextKey string
@@ -21,6 +23,7 @@ const requestIDKey contextKey = "request-id"
 // The request ID is:
 // - Stored in the request context (retrievable via GetRequestID)
 // - Added to response headers as X-Request-ID
+// - Added to every log line of the request (see logging.FromContext)
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Check for existing X-Request-ID header
@@ -33,7 +36,7 @@ func RequestID(next http.Handler) http.Handler {
 
 		// Store in request context
 		ctx := context.WithValue(r.Context(), requestIDKey, id)
-		r = r.WithContext(ctx)
+		r = r.WithContext(logging.With(ctx, "request_id", id))
 
 		// Add to response headers
 		w.Header().Set("X-Request-ID", id)

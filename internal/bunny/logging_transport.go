@@ -2,6 +2,8 @@ package bunny
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sipico/bunny-api-proxy/internal/logging"
-	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // LoggingTransport wraps an http.RoundTripper and logs all HTTP interactions.
@@ -26,10 +27,8 @@ type LoggingTransport struct {
 func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 
-	// Extract request ID from context
-	requestID := middleware.GetRequestID(req.Context())
-
-	isDebug := t.Logger.Enabled(req.Context(), slog.LevelDebug)
+	logger := logging.FromContext(req.Context(), t.Logger)
+	isDebug := logger.Enabled(req.Context(), slog.LevelDebug)
 
 	// Only buffer request body if DEBUG logging is enabled
 	var reqBodyBytes []byte
@@ -47,18 +46,13 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if isDebug {
 		reqHeaders := make(map[string]string)
 		for k, v := range req.Header {
-			if strings.EqualFold(k, "AccessKey") || strings.EqualFold(k, "Authorization") {
-				reqHeaders[k] = redactSensitiveData(strings.Join(v, ", "))
-			} else {
-				reqHeaders[k] = strings.Join(v, ", ")
-			}
+			reqHeaders[k] = logging.MaskHeader(k, strings.Join(v, ", "))
 		}
 
-		t.Logger.Debug("Bunny API request",
-			"request_id", requestID,
+		logger.Debug("Bunny API request",
 			"prefix", t.Prefix,
 			"method", req.Method,
-			"url", req.URL.String(),
+			"url", req.URL.Redacted(),
 			"headers", reqHeaders,
 			"body", string(logging.MaskEnvironmentVariables(reqBodyBytes)),
 		)
@@ -69,9 +63,13 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	duration := time.Since(start)
 
 	if err != nil {
-		// Log error
-		t.Logger.Error("Bunny API call failed",
-			"request_id", requestID,
+		level, msg := slog.LevelError, "Bunny API call failed"
+		if errors.Is(err, context.Canceled) {
+			// The client left, or the answer is not needed anymore: not a
+			// failure of bunny.net.
+			level, msg = slog.LevelInfo, "Bunny API call cancelled"
+		}
+		logger.Log(req.Context(), level, msg,
 			"prefix", t.Prefix,
 			"method", req.Method,
 			"path", req.URL.Path,
@@ -112,8 +110,7 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 
 	// INFO: Log operational summary
-	t.Logger.Info("Bunny API call",
-		"request_id", requestID,
+	logger.Info("Bunny API call",
 		"prefix", t.Prefix,
 		"method", req.Method,
 		"path", req.URL.Path,
@@ -124,11 +121,12 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	// DEBUG: Log full response details
 	if isDebug {
 		respHeaders := resp.Header.Clone()
-		if respHeaders.Get("Set-Cookie") != "" {
-			respHeaders.Set("Set-Cookie", "[REDACTED]")
+		for name, values := range respHeaders {
+			if masked := logging.MaskHeader(name, values[0]); masked != values[0] {
+				respHeaders[name] = []string{masked}
+			}
 		}
-		t.Logger.Debug("Bunny API response",
-			"request_id", requestID,
+		logger.Debug("Bunny API response",
 			"prefix", t.Prefix,
 			"status_code", resp.StatusCode,
 			"status", resp.Status,
@@ -151,15 +149,6 @@ func (t *LoggingTransport) transport() http.RoundTripper {
 		return t.Transport
 	}
 	return http.DefaultTransport
-}
-
-// redactSensitiveData redacts API keys showing only first 4 and last 4 chars.
-// Keys with fewer than 12 characters are completely redacted with "****".
-func redactSensitiveData(key string) string {
-	if len(key) < 12 {
-		return "****"
-	}
-	return key[:4] + "..." + key[len(key)-4:]
 }
 
 // RetryTransport wraps an http.RoundTripper and retries GET, HEAD, OPTIONS and
@@ -186,15 +175,16 @@ type RetryTransport struct {
 func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	const maxAttempts = 4
 	ctx := req.Context()
+	logger := logging.FromContext(ctx, t.Logger)
 	backoff := 1 * time.Second
 
 	for attempt := 1; ; attempt++ {
 		resp, err := t.Transport.RoundTrip(req)
 		if err != nil {
-			if attempt > 1 {
-				t.Logger.Error("HTTP request failed after retries",
+			if attempt > 1 && !errors.Is(err, context.Canceled) {
+				logger.Error("HTTP request failed after retries",
 					"method", req.Method,
-					"url", req.URL.String(),
+					"url", urlForLog(req),
 					"attempts", attempt,
 					"error", err,
 				)
@@ -208,9 +198,9 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		deadline, hasDeadline := ctx.Deadline()
 		if attempt == maxAttempts || (hasDeadline && time.Until(deadline) <= backoff) {
 			// The caller reads and closes the body of this last response.
-			t.Logger.Error("HTTP request failed, no more retries",
+			logger.Error("HTTP request failed, no more retries",
 				"method", req.Method,
-				"url", req.URL.String(),
+				"url", urlForLog(req),
 				"attempts", attempt,
 				"status", resp.StatusCode,
 			)
@@ -221,11 +211,11 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		//nolint:errcheck
 		resp.Body.Close()
 
-		t.Logger.Warn("HTTP request failed, retrying",
+		logger.Warn("HTTP request failed, retrying",
 			"method", req.Method,
-			"url", req.URL.String(),
+			"url", urlForLog(req),
 			"attempt", attempt,
-			"reason", fmt.Sprintf("server error: %d %s", resp.StatusCode, resp.Status),
+			"status", resp.StatusCode,
 			"backoff_ms", backoff.Milliseconds(),
 		)
 
@@ -233,9 +223,9 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			t.Logger.Warn("HTTP request cancelled during retry backoff",
+			logger.Warn("HTTP request cancelled during retry backoff",
 				"method", req.Method,
-				"url", req.URL.String(),
+				"url", urlForLog(req),
 			)
 			return nil, ctx.Err()
 		}

@@ -94,12 +94,21 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
-		return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: err}
+		return nil, &url.Error{Op: req.Method, URL: urlForLog(req), Err: err}
 	}
 	if len(body) > MaxResponseSize {
 		return nil, &TooLargeError{StatusCode: resp.StatusCode}
 	}
 	return body, nil
+}
+
+// urlForLog returns the URL of req without the query, for the log and for
+// errors that end up there: a search text can be the value of a record. A
+// password in BUNNY_API_URL is masked.
+func urlForLog(req *http.Request) string {
+	u := *req.URL
+	u.RawQuery = ""
+	return u.Redacted()
 }
 
 // decodeAnswer reads the JSON body of an answer into the value v points to. It
@@ -175,6 +184,9 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 	}
 	req, err := http.NewRequestWithContext(ctx, r.method, endpoint, body)
 	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			urlErr.URL = r.path // without BUNNY_API_URL, which can have a password
+		}
 		return nil, failed("create request", err)
 	}
 	req.Header.Set("AccessKey", c.apiKey)
@@ -184,6 +196,9 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			urlErr.URL = urlForLog(req)
+		}
 		return nil, failed(r.action, err)
 	}
 	defer func() {

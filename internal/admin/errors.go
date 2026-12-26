@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -74,4 +75,25 @@ func WriteErrorWithHint(w http.ResponseWriter, status int, code, message, hint s
 		// Response already started, nothing we can do
 		_ = encErr
 	}
+}
+
+// internalError logs a failure, with attrs, and answers 500 with message.
+func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err error, logMsg, message string, attrs ...any) {
+	if middleware.ClientGone(w, r, h.logger, err) {
+		return
+	}
+	h.log(r.Context()).Error(logMsg, append([]any{"error", err}, attrs...)...)
+	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, message)
+}
+
+// changeContext returns the context for a change in the database. It does not
+// end when the client disconnects: a change that is cancelled may have been
+// made or not, and the log could not say which. If the request has already
+// ended, changeContext answers it and returns false: nothing is changed.
+func (h *Handler) changeContext(w http.ResponseWriter, r *http.Request) (ctx context.Context, ok bool) {
+	if err := r.Context().Err(); err != nil {
+		h.internalError(w, r, err, "no time left for the change", "The request took too long. Nothing was changed.")
+		return nil, false
+	}
+	return context.WithoutCancel(r.Context()), true
 }
