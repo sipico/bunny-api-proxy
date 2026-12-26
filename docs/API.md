@@ -461,7 +461,7 @@ List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/
 
 Invalid values get `400`.
 
-**Scoped tokens** only see the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those records, so the number of hidden records cannot be inferred. Asking for a `type` the token may not see returns an empty list.
+**Scoped tokens** only see the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list.
 
 **Example Request:**
 ```bash
