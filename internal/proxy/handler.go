@@ -287,8 +287,11 @@ func isUpstreamUnreachable(err error) bool {
 // up in the zone. A record of another type gets the same 404 as one that is
 // not in the zone, and as bunny.net's own 404 in handleBunnyError, so that the
 // token cannot find out which IDs exist; only the log has the reason. Admins
-// need no lookup. On refusal it writes the response and returns false.
-func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64) bool {
+// need no lookup. For an update, update is the request: its admin-only fields
+// must have the values of that same record, and are removed from it, see
+// auth.RemoveAdminOnlyFields. On refusal it writes the response and returns
+// false.
+func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request, zoneID, recordID int64, update *bunny.AddRecordRequest) bool {
 	permitted, unrestricted := auth.GetPermittedRecordTypes(auth.GetKeyInfo(r.Context()), zoneID)
 	if unrestricted {
 		return true
@@ -304,6 +307,14 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 		}
 		recType := auth.MapRecordTypeToString(rec.Type)
 		if slices.Contains(permitted, recType) {
+			if update == nil {
+				return true
+			}
+			if changed := auth.ChangedAdminOnlyFields(update, &rec); len(changed) > 0 {
+				auth.WriteAdminOnlyFields(w, changed)
+				return false
+			}
+			auth.RemoveAdminOnlyFields(update)
 			return true
 		}
 		h.logger.Warn("record type not permitted for this token",
@@ -987,6 +998,11 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The middleware checked that these fields change nothing.
+	if auth.GetKeyInfo(r.Context()) != nil {
+		auth.RemoveAdminOnlyFields(req)
+	}
+
 	// Call client to add record
 	record, err := h.client.AddRecord(r.Context(), zoneID, req)
 	if err != nil {
@@ -1020,8 +1036,9 @@ func (h *Handler) HandleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The middleware checked the record type in the body, if there is one; the
-	// record being changed must be of a permitted type too.
-	if !h.authorizeExistingRecord(w, r, zoneID, recordID) {
+	// record being changed must be of a permitted type too, and keep the
+	// values that only an admin may set.
+	if !h.authorizeExistingRecord(w, r, zoneID, recordID, req) {
 		return
 	}
 
@@ -1059,7 +1076,7 @@ func (h *Handler) HandleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A delete request names no record type: check the existing record's.
-	if !h.authorizeExistingRecord(w, r, zoneID, recordID) {
+	if !h.authorizeExistingRecord(w, r, zoneID, recordID, nil) {
 		return
 	}
 

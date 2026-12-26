@@ -172,13 +172,19 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 
 		// Refused, not dropped: a client must not believe that it set them.
 		if len(req.AdminOnlyFields) > 0 {
-			writeJSONErrorWithCode(w, http.StatusBadRequest, "admin_only_field",
-				"Only an admin token may set these fields: "+strings.Join(req.AdminOnlyFields, ", ")+". Leave them out.")
+			WriteAdminOnlyFields(w, req.AdminOnlyFields)
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// WriteAdminOnlyFields answers a scoped token that sent fields that only an
+// admin may set. It names them, but not the value that the record has.
+func WriteAdminOnlyFields(w http.ResponseWriter, fields []string) {
+	writeJSONErrorWithCode(w, http.StatusBadRequest, "admin_only_field",
+		"Only an admin token may set these fields: "+strings.Join(fields, ", ")+". Leave them out.")
 }
 
 // GetKeyInfo returns the scope of the request: the permissions of its scoped

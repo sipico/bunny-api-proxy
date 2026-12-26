@@ -446,7 +446,7 @@ Common error codes:
 - `request_too_large` - The request body is larger than 1 MiB (1,048,576 bytes)
 - `invalid_credentials` - Missing or invalid API key
 - `admin_required` - Endpoint requires an admin token
-- `admin_only_field` - The record has a field that only an admin token may set
+- `admin_only_field` - The request would set or change a field of the record that only an admin token may set
 - `not_found` - Resource not found
 - `duplicate_permission` - The token already has a permission for this zone
 - `cannot_delete_last_admin` - Cannot delete the only admin token
