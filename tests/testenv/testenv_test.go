@@ -3097,6 +3097,30 @@ func TestCleanupStaleZones_WithEventualConsistency(t *testing.T) {
 	}
 }
 
+// TestCleanupStaleZones_RealMode: at the real API, a zone may belong to a CI
+// run that is still busy, so nothing is deleted.
+func TestCleanupStaleZones_RealMode(t *testing.T) {
+	mock := mockbunny.New()
+	defer mock.Close()
+	mock.AddZone("1-r100a1-bap.xyz")
+	mock.AddZone("1-oldhash-bap.xyz")
+	env := &TestEnv{
+		Mode:   ModeReal,
+		Client: bunny.NewClient("test-key", bunny.WithBaseURL(mock.URL())),
+		ctx:    context.Background(),
+	}
+
+	env.CleanupStaleZones(t)
+
+	resp, err := env.Client.ListZones(env.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Items) != 2 {
+		t.Errorf("%d zones left, want 2", len(resp.Items))
+	}
+}
+
 // TestCleanupStaleZones_FastCompletionMockMode tests that mock mode doesn't wait/retry.
 // Mock zones are deleted immediately, so no retry delay should occur.
 func TestCleanupStaleZones_FastCompletionMockMode(t *testing.T) {
@@ -3271,7 +3295,7 @@ func TestSetup_E2E_DeletesZonesOfOtherRuns(t *testing.T) {
 	leftovers := []string{"1-r100a1-bap.xyz", "2-r100a1-bap.xyz", "r100a1-create-bap.xyz", "1-r200a1-bap.xyz", "12-r300a10-bap.xyz"}
 	checkZone := "a-20261226-bapkeys.xyz" // deleted by the check that made it
 	proxy := useProxy(t, "r200a2", append(slices.Clone(leftovers), checkZone)...)
-	proxy.pageSize = 2
+	proxy.pageSize = 1 // more pages than attempts, so every page must be read
 
 	env := Setup(t)
 

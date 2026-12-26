@@ -343,13 +343,14 @@ func (e *TestEnv) verifyCleanupComplete(t *testing.T) {
 // Failures are logged but do not cause test failure.
 // Only for unit tests: it uses Client. See deleteZonesOfOtherRuns for E2E tests.
 //
-// For real API mode, adds resilience for eventual consistency:
-// - Waits briefly after initial cleanup
-// - Retries up to 3 times if stale zones remain after deletion
-// - Waits 3 seconds between retries
+// It does nothing at the real API: a test on a developer's machine does not
+// have the lock of ci.yml, and could delete the zones of a busy CI run.
 func (e *TestEnv) CleanupStaleZones(t *testing.T) {
+	if e.Mode == ModeReal {
+		return
+	}
+
 	const maxRetries = 3
-	const retryDelay = 3 * time.Second
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		// List all zones
@@ -383,12 +384,6 @@ func (e *TestEnv) CleanupStaleZones(t *testing.T) {
 			} else {
 				t.Logf("Cleaned up stale zone: %s (ID: %d)", zone.Domain, zone.ID)
 			}
-		}
-
-		// If in real mode, wait for eventual consistency before retrying
-		if e.Mode == ModeReal && attempt < maxRetries-1 {
-			t.Logf("Waiting %v for eventual consistency before retry...", retryDelay)
-			time.Sleep(retryDelay)
 		}
 	}
 
