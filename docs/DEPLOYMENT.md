@@ -33,6 +33,7 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 9. [Backup and Recovery](#backup-and-recovery)
 10. [Upgrading](#upgrading)
 11. [Monitoring and Health Checks](#monitoring-and-health-checks)
+12. [Troubleshooting](#troubleshooting)
 
 ## Prerequisites
 
@@ -40,6 +41,8 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 
 - Docker 20.10+ or Docker Compose 2.0+
 - No additional dependencies (everything is included in the distroless-based image)
+- The image is for `linux/amd64` and `linux/arm64`, such as a Raspberry Pi with a 64-bit OS. 32-bit ARM does not work
+- The tag `latest` follows the `main` branch. For a fixed version, use the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases), without a "v": `ghcr.io/sipico/bunny-api-proxy:2026.12.1`
 
 ### Go (Source Build)
 
@@ -137,6 +140,8 @@ For easier multi-container deployments and configuration management, use Docker 
 
 ### Basic Example
 
+This needs no other files. If you clone the repository, its [`docker-compose.yml`](../docker-compose.yml) also limits what the container can do (read-only file system, no Linux capabilities, less memory and CPU, smaller logs). It keeps the database in `./data`: run `cp .env.example .env`, set `BUNNY_API_KEY` in `.env`, and run `mkdir -p data` before you start it.
+
 Create a file named `docker-compose.yml`:
 
 ```yaml
@@ -197,11 +202,9 @@ docker compose down
 
 # Restart the service
 docker compose restart bunny-api-proxy
-
-# Update to latest version
-docker compose pull
-docker compose up -d
 ```
+
+For a new version, see [Docker Compose Upgrade](#docker-compose-upgrade).
 
 ### Production Docker Compose with Reverse Proxy
 
@@ -222,11 +225,20 @@ ACME_EMAIL=admin@example.com
 ADMIN_ALLOWED_IPS=192.0.2.10/32
 ```
 
-`ADMIN_ALLOWED_IPS` is the address or network from which you manage tokens; separate more than one with commas. Then start it:
+`ADMIN_ALLOWED_IPS` is the address or network from which you manage tokens; separate more than one with commas.
+
+`PROXY_HOSTNAME` must point to this server (an A record in DNS), and your firewall must let ports 80 and 443 through. Let's Encrypt checks your domain on port 80. If port 80 is not reachable from the internet, use the DNS challenge; the comments in the file show how. Then start it:
 
 ```bash
 docker compose --env-file .env -f examples/docker-compose.traefik.yml up -d
+
+# Check it
+docker compose --env-file .env -f examples/docker-compose.traefik.yml ps
+docker compose --env-file .env -f examples/docker-compose.traefik.yml logs traefik
+curl https://api-proxy.example.com/health
 ```
+
+Check also that `/admin` gives `403` from another network. Traefik renews the certificate itself and keeps it in `examples/traefik/certs/acme.json`. Let's Encrypt sends no emails before a certificate expires, so watch that yourself.
 
 For nginx, see [Pattern 3](#pattern-3-nginx-reverse-proxy).
 
@@ -442,131 +454,87 @@ See [SECURITY.md](SECURITY.md#ddos-attacks--rate-limiting) for additional securi
 
 ### Pattern 1: Kubernetes Deployment
 
-For Kubernetes environments, use a Deployment with persistent storage:
+The files are in [`examples/kubernetes/`](../examples/kubernetes/): `pvc.yaml` (storage), `deployment.yaml` with all settings, `service.yaml` and `ingress.yaml.example` (access from outside with HTTPS). The proxy always runs as one pod, because only one may use the SQLite database: keep `replicas: 1` and the strategy `Recreate`.
 
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: bunny-api-proxy-secret
-type: Opaque
-stringData:
-  BUNNY_API_KEY: "your-bunny-net-api-key"  # Replace with actual key
+If you use the manifest from an older version of this guide, keep it: its volume claim is called `bunny-api-proxy-data`, so with the files here the proxy would start with a new, empty database.
 
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: bunny-api-proxy-config
-data:
-  LOG_LEVEL: "info"
-  LISTEN_ADDR: ":8080"
-  DATABASE_PATH: "/data/proxy.db"
+You need `kubectl` with access to your cluster, a cluster that can provide persistent volumes, and `helm` to install Traefik and cert-manager.
 
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: bunny-api-proxy-data
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 10Gi
+**1. Get the files:**
 
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: bunny-api-proxy
-spec:
-  replicas: 1  # SQLite doesn't support concurrent writes
-  strategy:
-    type: Recreate  # never two pods on the same database
-  selector:
-    matchLabels:
-      app: bunny-api-proxy
-  template:
-    metadata:
-      labels:
-        app: bunny-api-proxy
-    spec:
-      terminationGracePeriodSeconds: 50
-      securityContext:
-        fsGroup: 65532  # the image's user must be able to write to the volume
-      containers:
-      - name: bunny-api-proxy
-        image: ghcr.io/sipico/bunny-api-proxy:latest
-        imagePullPolicy: IfNotPresent
-
-        ports:
-        - containerPort: 8080
-          name: http
-
-        envFrom:
-        - secretRef:
-            name: bunny-api-proxy-secret
-        - configMapRef:
-            name: bunny-api-proxy-config
-
-        volumeMounts:
-        - name: data
-          mountPath: /data
-
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: http
-          initialDelaySeconds: 5
-          periodSeconds: 10
-          timeoutSeconds: 3
-          failureThreshold: 3
-
-        readinessProbe:
-          httpGet:
-            path: /ready
-            port: http
-          initialDelaySeconds: 10
-          periodSeconds: 5
-          timeoutSeconds: 3
-          failureThreshold: 3
-
-        resources:
-          requests:
-            memory: "64Mi"
-            cpu: "100m"
-          limits:
-            memory: "256Mi"
-            cpu: "500m"
-
-      volumes:
-      - name: data
-        persistentVolumeClaim:
-          claimName: bunny-api-proxy-data
-
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: bunny-api-proxy
-spec:
-  selector:
-    app: bunny-api-proxy
-  ports:
-  - port: 80
-    targetPort: http
-    protocol: TCP
-  type: ClusterIP
+```bash
+git clone https://github.com/sipico/bunny-api-proxy.git
+cd bunny-api-proxy
 ```
 
-**Note**: SQLite supports only one writer at a time, so use `replicas: 1` for Kubernetes deployments. For high availability, consider migrating to PostgreSQL in the future.
+**2. Create a namespace (optional).** Without this step, everything goes into the namespace `default`.
+
+```bash
+kubectl create namespace bunny-api-proxy
+# Use it for all commands below
+kubectl config set-context --current --namespace=bunny-api-proxy
+# Then change "namespace: default" in all files in examples/kubernetes
+```
+
+**3. Create the Secret with your bunny.net key.** This is one command. It asks for the key, so that the key does not end up in your shell history, and stops if you enter nothing:
+
+```bash
+printf 'bunny.net API key: ' && \
+  read -rs KEY && echo && \
+  test -n "$KEY" && \
+  printf %s "$KEY" | kubectl create secret generic bunny-api-proxy-secret \
+    --from-file=bunny-api-key=/dev/stdin; \
+  unset KEY
+```
+
+[`secret.yaml.example`](../examples/kubernetes/secret.yaml.example) shows other ways, such as an external secret manager.
+
+**4. Start the proxy:**
+
+```bash
+kubectl apply -f examples/kubernetes/pvc.yaml
+kubectl apply -f examples/kubernetes/deployment.yaml
+kubectl apply -f examples/kubernetes/service.yaml
+
+# Wait until it runs
+kubectl rollout status deployment/bunny-api-proxy
+kubectl logs -l app=bunny-api-proxy
+
+# Try it from your own machine
+kubectl port-forward service/bunny-api-proxy 8080:8080
+curl http://localhost:8080/health   # in a second terminal
+```
+
+**5. Set up HTTPS (with Traefik and cert-manager):**
+
+```bash
+# Install Traefik. externalTrafficPolicy=Local keeps the address of the client,
+# which the allow list for /admin needs.
+helm install traefik oci://ghcr.io/traefik/helm/traefik \
+  --namespace traefik --create-namespace \
+  --set service.spec.externalTrafficPolicy=Local
+
+# Install cert-manager
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --namespace cert-manager --create-namespace --set crds.enabled=true
+
+# Change every line with CHANGE THIS: domain, email and your own address
+cp examples/kubernetes/ingress.yaml.example examples/kubernetes/ingress.yaml
+nano examples/kubernetes/ingress.yaml
+kubectl apply -f examples/kubernetes/ingress.yaml
+
+# Check the routes and the certificate
+kubectl describe ingressroute bunny-api-proxy
+kubectl get certificate bunny-api-proxy-tls
+```
+
+Ingress NGINX, which this guide used before, is [retired](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/) and gets no security fixes. Replace it if you still use it.
 
 ### Pattern 2: systemd Service (Bare Metal)
 
 For running on Linux servers without containers, including a Raspberry Pi with a 64-bit OS.
 
-**Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
+**1. Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
 ```bash
 VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 case "$(uname -m)" in
@@ -584,49 +552,71 @@ curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH" &&
 
 `SHA256SUMS` only shows that the download is complete. To check where a release after 2026.11.1 came from, see [Verify where a download came from](#verify-where-a-download-came-from).
 
-**Or build from source:**
+**Or build from source** (with the Go version in `go.mod`):
 ```bash
 git clone https://github.com/sipico/bunny-api-proxy.git
 cd bunny-api-proxy
-go build -o /usr/local/bin/bunny-api-proxy ./cmd/bunny-api-proxy
+go build -o bunny-api-proxy ./cmd/bunny-api-proxy
+sudo install -m 755 bunny-api-proxy /usr/local/bin/bunny-api-proxy
 ```
 
-**Create systemd service file** (`/etc/systemd/system/bunny-api-proxy.service`):
+**2. Create the user, the data directory and the settings file:**
+```bash
+sudo useradd --system --home /var/lib/bunny-api-proxy \
+  --shell /usr/sbin/nologin bunny-proxy
+
+sudo mkdir -p /var/lib/bunny-api-proxy /etc/bunny-api-proxy
+sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy
+sudo chmod 700 /var/lib/bunny-api-proxy
+sudo chown root:bunny-proxy /etc/bunny-api-proxy
+sudo chmod 750 /etc/bunny-api-proxy
+
+sudo touch /etc/bunny-api-proxy/.env
+sudo chown root:bunny-proxy /etc/bunny-api-proxy/.env
+sudo chmod 640 /etc/bunny-api-proxy/.env
+sudo nano /etc/bunny-api-proxy/.env
+```
+
+Put this in the file. `LISTEN_ADDR` is for a reverse proxy with TLS on this machine ([Pattern 3](#pattern-3-nginx-reverse-proxy)): no other machine can reach the proxy itself.
+```bash
+BUNNY_API_KEY=your-bunny-net-api-key
+LISTEN_ADDR=127.0.0.1:8080
+DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db
+LOG_LEVEL=info
+```
+
+**3. Create the service file** `/etc/systemd/system/bunny-api-proxy.service`. The one in [`examples/systemd/`](../examples/systemd/bunny-api-proxy.service) has the same settings, with an explanation of each.
 
 ```ini
 [Unit]
-Description=Bunny API Proxy
-After=network.target
+Description=Bunny API Proxy - API proxy for bunny.net with scoped API keys
 Documentation=https://github.com/sipico/bunny-api-proxy
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=bunny
-Group=bunny
+User=bunny-proxy
+Group=bunny-proxy
 WorkingDirectory=/var/lib/bunny-api-proxy
-
-# Environment variables
-# The file contains BUNNY_API_KEY
-EnvironmentFile=/etc/bunny-api-proxy/env
-Environment="LOG_LEVEL=info"
-# Only for this machine: put a reverse proxy with TLS in front (Pattern 3)
-Environment="LISTEN_ADDR=127.0.0.1:8080"
-Environment="DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db"
-
-# Security hardening
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/lib/bunny-api-proxy
-
-# Process management
+EnvironmentFile=/etc/bunny-api-proxy/.env
 ExecStart=/usr/local/bin/bunny-api-proxy
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=5s
 TimeoutStopSec=50s
-
-# Logging
+NoNewPrivileges=true
+CapabilityBoundingSet=~CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_ADMIN
+CapabilityBoundingSet=~CAP_SYS_MODULE CAP_AUDIT_WRITE CAP_MAC_ADMIN
+PrivateTmp=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectProc=invisible
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bunny-api-proxy
+ProtectHome=true
+PrivateDevices=true
+LimitNOFILE=65536
+LimitNPROC=512
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=bunny-api-proxy
@@ -635,31 +625,22 @@ SyslogIdentifier=bunny-api-proxy
 WantedBy=multi-user.target
 ```
 
-**Setup and run:**
+**4. Start the service:**
 ```bash
-# Create user and data directory
-sudo useradd -r -s /bin/false bunny
-sudo mkdir -p /var/lib/bunny-api-proxy
-sudo chown -R bunny:bunny /var/lib/bunny-api-proxy
-sudo chmod 700 /var/lib/bunny-api-proxy
-
-# Create environment file with API key (secure permissions)
-sudo mkdir -p /etc/bunny-api-proxy
-echo 'BUNNY_API_KEY=your-bunny-net-api-key' | sudo tee /etc/bunny-api-proxy/env
-sudo chmod 600 /etc/bunny-api-proxy/env
-sudo chown root:bunny /etc/bunny-api-proxy/env
-
-# Enable and start the service
 sudo systemctl daemon-reload
-sudo systemctl enable bunny-api-proxy
-sudo systemctl start bunny-api-proxy
+sudo systemctl enable --now bunny-api-proxy
 
-# Check status
+# Check it
 sudo systemctl status bunny-api-proxy
+curl http://localhost:8080/health
 
 # View logs
 sudo journalctl -u bunny-api-proxy -f
 ```
+
+After a change of the settings file: `sudo systemctl restart bunny-api-proxy`.
+
+If you installed it with an older version of this guide, your user is `bunny` and your settings file `/etc/bunny-api-proxy/env`. That is fine: keep them, and use your names in the commands of this guide.
 
 ### Pattern 3: nginx Reverse Proxy
 
@@ -782,82 +763,136 @@ The SQLite database contains:
 
 The database runs in SQLite's WAL mode: recent writes can sit in `proxy.db-wal` until SQLite folds them into `proxy.db`. **Copying `proxy.db` (with `cp`, `tar`, ...) while the proxy runs can therefore miss recent changes or produce an inconsistent file.** Use the built-in `backup` command instead. It writes a consistent copy (SQLite `VACUUM INTO`), is safe while the proxy keeps running, and never overwrites an existing file. The image is distroless, so there is no `sqlite3` in it; the command is part of the proxy binary.
 
-**Option 1: Docker (recommended)**
+**Docker (also with Docker Compose):**
 ```bash
 # Write the backup inside the data volume, then copy it out
-docker exec bunny-api-proxy /app/bunny-api-proxy backup /data/proxy-backup.db
-docker cp bunny-api-proxy:/data/proxy-backup.db ./proxy-backup-$(date +%Y%m%d-%H%M%S).db
+BACKUP=proxy-$(date +%Y%m%d-%H%M%S).db
+docker exec bunny-api-proxy /app/bunny-api-proxy backup "/data/$BACKUP"
+docker cp "bunny-api-proxy:/data/$BACKUP" .
 ```
 
-The distroless image has no shell or `rm`, so the file stays in the volume (the next backup needs another name, because the command never overwrites). Cleaner: write to a separate mounted backup directory:
+The distroless image has no shell or `rm`, so the file also stays in the volume. Cleaner: write to a separate mounted backup directory, here every night with cron:
 
 ```bash
-# With a second volume mounted at /backup (writable by uid 65532)
-docker exec bunny-api-proxy /app/bunny-api-proxy backup /backup/proxy-$(date +%Y%m%d-%H%M%S).db
+# crontab -e. /srv/bunny-proxy-backups is mounted at /backup in the container
+# and belongs to UID 65532
+0 2 * * * docker exec bunny-api-proxy /app/bunny-api-proxy backup /backup/proxy-$(date +\%Y\%m\%d).db && find /srv/bunny-proxy-backups -name "proxy-*.db" -mtime +30 -delete
 ```
 
-**Option 2: Binary (outside Docker)**
+**systemd:** as the user of the service, to a directory where that user may write:
 ```bash
-DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db bunny-api-proxy backup /backups/proxy-$(date +%Y%m%d-%H%M%S).db
+sudo -u bunny-proxy DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db \
+  /usr/local/bin/bunny-api-proxy backup /backups/proxy-$(date +%Y%m%d-%H%M%S).db
 ```
 
-**Option 3: Stop, then copy**
-
-If the proxy is stopped cleanly, SQLite has folded the WAL into `proxy.db`, and a plain copy is consistent:
+**Stopped proxy:** if the proxy is stopped cleanly, SQLite has folded the WAL into `proxy.db`, and a plain copy is consistent:
 ```bash
 docker stop bunny-api-proxy
-docker run --rm -v bunny-proxy-data:/data -v $(pwd):/backup alpine \
-  tar czf /backup/proxy-backup-$(date +%Y%m%d-%H%M%S).tar.gz -C /data proxy.db
+docker run --rm -v bunny-proxy-data:/data -v "$(pwd)":/backup alpine \
+  cp /data/proxy.db /backup/proxy-$(date +%Y%m%d-%H%M%S).db
 docker start bunny-api-proxy
 ```
 
-**Option 4: Automated daily backup (cron)**
-```bash
-# crontab -e (requires a /backup volume mounted into the container, see Option 1)
-0 2 * * * docker exec bunny-api-proxy /app/bunny-api-proxy backup /backup/proxy-$(date +\%Y\%m\%d).db && find /srv/bunny-proxy-backups -name "proxy-*.db" -mtime +30 -delete
+**Kubernetes:** `kubectl cp` needs `tar` in the container, which the image does not have. So copy the backup with a second pod. Save this as `backup-copy.yaml`:
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bunny-api-proxy-backup-copy
+spec:
+  affinity:
+    podAffinity:  # on the node of the proxy, which has the volume
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchLabels:
+            app: bunny-api-proxy
+        topologyKey: kubernetes.io/hostname
+  containers:
+  - name: copy
+    image: alpine
+    command: ["sleep", "3600"]
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: bunny-api-proxy-pvc
 ```
+
+```bash
+BACKUP=proxy-$(date +%Y%m%d-%H%M%S).db
+kubectl exec deployment/bunny-api-proxy -- /app/bunny-api-proxy backup "/data/$BACKUP"
+kubectl apply -f backup-copy.yaml
+kubectl wait --for=condition=Ready --timeout=2m pod/bunny-api-proxy-backup-copy
+kubectl cp "bunny-api-proxy-backup-copy:/data/$BACKUP" "./$BACKUP"
+kubectl delete pod bunny-api-proxy-backup-copy --now
+```
+
+Or make a volume snapshot, if your cluster supports it. It holds `proxy.db` and `proxy.db-wal` from the same moment, and SQLite replays the WAL on start:
+```bash
+kubectl apply -f - <<EOF
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: bunny-api-proxy-snapshot-$(date +%Y%m%d)
+spec:
+  source:
+    persistentVolumeClaimName: bunny-api-proxy-pvc
+EOF
+```
+
+Copy your backups to another machine too, for example with `rsync`.
 
 The proxy also writes an automatic backup before every schema migration (see [Database Migrations](#database-migrations)).
 
 ### Recovery Procedure
 
-**If database is corrupted or lost:**
+Stop the proxy first. Remove `proxy.db-wal` and `proxy.db-shm` next to the database too, or SQLite applies them to the restored file. The restored file must belong to the user that runs the proxy.
 
-1. **Stop the container**
-   ```bash
-   docker compose down
-   # or: docker stop bunny-api-proxy
-   ```
+**Docker (also with Docker Compose),** with the backup in the current directory. Your volume can have another name, for example with Docker Compose; see `docker volume ls`.
+```bash
+docker stop bunny-api-proxy
+docker run --rm -v bunny-proxy-data:/data -v "$(pwd)":/backup alpine sh -c \
+  'rm -f /data/proxy.db-wal /data/proxy.db-shm && cp /backup/proxy-YYYYMMDD-HHMMSS.db /data/proxy.db && chown 65532:65532 /data/proxy.db'
+docker start bunny-api-proxy
+```
 
-2. **Restore the database**
-   ```bash
-   # Option 1: From Docker volume backup
-   docker run --rm \
-     -v bunny-proxy-data:/data \
-     -v $(pwd):/backup \
-     alpine tar xzf /backup/proxy-backup-YYYYMMDD-HHMMSS.tar.gz -C /data
+An earlier version of this guide made a `.tar.gz` file. Unpack it first: `tar xzf proxy-backup-YYYYMMDD-HHMMSS.tar.gz`. It contains `proxy.db`.
 
-   # Option 2: From a backup file (made with the backup command)
-   # Remove the old WAL files too, or SQLite applies them to the restored file
-   rm -f /var/lib/bunny-api-proxy/proxy.db-wal /var/lib/bunny-api-proxy/proxy.db-shm
-   cp /backups/proxy-YYYYMMDD.db /var/lib/bunny-api-proxy/proxy.db
-   ```
+**systemd:**
+```bash
+sudo systemctl stop bunny-api-proxy
+sudo rm -f /var/lib/bunny-api-proxy/proxy.db-wal /var/lib/bunny-api-proxy/proxy.db-shm
+sudo cp /backups/proxy-YYYYMMDD-HHMMSS.db /var/lib/bunny-api-proxy/proxy.db
+sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy/proxy.db
+sudo systemctl start bunny-api-proxy
+```
 
-3. **Verify restoration**
-   ```bash
-   ls -la /data/proxy.db  # or your data path
-   ```
+**Kubernetes, from a volume snapshot:** make a new claim from it, and let the proxy use that one:
+```bash
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bunny-api-proxy-pvc-restored
+spec:
+  dataSource:
+    name: bunny-api-proxy-snapshot-YYYYMMDD
+    kind: VolumeSnapshot
+    apiGroup: snapshot.storage.k8s.io
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
 
-4. **Start the container**
-   ```bash
-   docker compose up -d
-   # or: docker start bunny-api-proxy
-   ```
+kubectl patch deployment bunny-api-proxy -p \
+  '{"spec":{"template":{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"bunny-api-proxy-pvc-restored"}}]}}}}'
+```
 
-5. **Test access**
-   ```bash
-   curl http://localhost:8080/ready
-   ```
+**Then** check that it works: `curl http://localhost:8080/ready`
 
 ### If Admin Token is Lost
 
@@ -925,13 +960,7 @@ docker stop bunny-api-proxy
 # Remove the old container
 docker rm bunny-api-proxy
 
-# Start with the new image (same command as initial deployment)
-docker run -d \
-  --name bunny-api-proxy \
-  -e BUNNY_API_KEY="your-bunny-net-api-key" \
-  -p 127.0.0.1:8080:8080 \
-  -v bunny-proxy-data:/data \
-  ghcr.io/sipico/bunny-api-proxy:latest
+# Start with the new image: the same "docker run" command as the first time
 
 # Verify
 docker logs bunny-api-proxy
@@ -951,6 +980,16 @@ docker compose up -d
 docker compose logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
+
+### Kubernetes Upgrade
+
+```bash
+kubectl set image deployment/bunny-api-proxy \
+  bunny-api-proxy=ghcr.io/sipico/bunny-api-proxy:<version>
+kubectl rollout status deployment/bunny-api-proxy
+```
+
+Go back with `kubectl rollout undo deployment/bunny-api-proxy`, but only if the upgrade did not migrate the database: older releases must not run on a newer schema. See [Rolling back an upgrade](#database-migrations).
 
 ### Upgrade Checklist
 
@@ -1200,10 +1239,23 @@ docker logs bunny-api-proxy | jq -c 'select(.reason)'
 
 ### Container Won't Start
 
-**Check logs:**
+**Check state and logs:**
 ```bash
+# Docker, also with Docker Compose
+docker ps -a
 docker logs bunny-api-proxy
+
+# systemd
+sudo systemctl status bunny-api-proxy
+sudo journalctl -u bunny-api-proxy -n 100
+
+# Kubernetes
+kubectl describe pod -l app=bunny-api-proxy
+kubectl logs deployment/bunny-api-proxy
+kubectl logs deployment/bunny-api-proxy --previous   # of the container before a restart
 ```
+
+The image has no shell. To run the health check inside the container: `docker exec bunny-api-proxy /app/bunny-api-proxy health`, or `kubectl exec deployment/bunny-api-proxy -- /app/bunny-api-proxy health`.
 
 **Common issues:**
 
@@ -1212,7 +1264,7 @@ docker logs bunny-api-proxy
 | `BUNNY_API_KEY environment variable is required` | Add `-e BUNNY_API_KEY=...` to docker run with your bunny.net API key |
 | `bunny.net key is invalid, expired or deleted` (the proxy runs, but every request to bunny.net fails) | [Replace the key](SECURITY.md#bunnynet-master-api-key-management) |
 | `bunny.net key is limited: it cannot list all zones` | Fine if you limited the key to the zones of your tokens and the same line has empty `zones_refused` and `zones_not_found`, and no `zones_not_checked` or `error`. Otherwise check the key's permissions, zones and IP allow-list at bunny.net; see [which key to use](SECURITY.md#bunnynet-master-api-key-management) |
-| `address already in use` | Change port or stop existing container |
+| `address already in use` | Change port or stop the program that uses it: `sudo ss -tlnp \| grep 8080` |
 | `permission denied` or `unable to open database file` | The container runs as UID 65532, which must own the data directory; see [Volume Permissions](SECURITY.md#44-container-security) |
 
 ### Database Errors
@@ -1222,7 +1274,9 @@ docker logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
 
-**If database is corrupted:**
+**If database is locked:** only one proxy may use it. Stop the others.
+
+**If database is corrupted:** [restore a backup](#recovery-procedure). If you have none:
 1. Back up `/data/proxy.db`
 2. Delete the file (database will be recreated)
 3. Restart the container
@@ -1242,12 +1296,21 @@ curl http://localhost:8080/health
 - View reverse proxy logs
 - Ensure correct hostname in requests
 
+**Certificate problems on Kubernetes:**
+```bash
+kubectl describe certificate bunny-api-proxy-tls
+kubectl logs -n cert-manager -l app=cert-manager
+
+# Renew it now (cmctl: https://cert-manager.io/docs/reference/cmctl/)
+cmctl renew bunny-api-proxy-tls
+```
+
 ---
 
 ## Related Documentation
 
 - [SECURITY.md](SECURITY.md) — Threat model, authentication, data protection
-- [DEPLOYMENT.md](DEPLOYMENT.md) — Deployment patterns, configuration, monitoring
+- [examples/](../examples/README.md) — The example files
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — Design decisions and technical architecture
 
 **Key principle**: This proxy runs **behind a reverse proxy**. Rate limiting, TLS, and DDoS protection are infrastructure concerns handled by the reverse proxy, not by this application.
@@ -1267,8 +1330,3 @@ For issues or questions:
 2. Review logs: `docker logs bunny-api-proxy` or `docker compose logs -f`
 3. Test endpoints: `curl http://localhost:8080/health`
 4. Open a new issue with reproduction steps
-
----
-
-**Last Updated**: 2026-01-25
-**Version**: 0.1.0

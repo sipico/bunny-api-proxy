@@ -1,53 +1,9 @@
 # Systemd service file for Bunny API Proxy
 # Runs the proxy natively on Linux (without Docker)
 #
-# Installation Steps:
-#
-# 1. Create service user (non-root account):
-#    sudo useradd --system --home /var/lib/bunny-api-proxy --shell /usr/sbin/nologin bunny-proxy
-#
-# 2. Create data directory:
-#    sudo mkdir -p /var/lib/bunny-api-proxy
-#    sudo chown bunny-proxy:bunny-proxy /var/lib/bunny-api-proxy
-#    sudo chmod 700 /var/lib/bunny-api-proxy
-#
-# 3. Create environment file from example:
-#    sudo mkdir -p /etc/bunny-api-proxy
-#    sudo cp .env.example /etc/bunny-api-proxy/.env
-#    sudo chown root:bunny-proxy /etc/bunny-api-proxy/.env
-#    sudo chmod 640 /etc/bunny-api-proxy/.env
-#    (Edit /etc/bunny-api-proxy/.env: set BUNNY_API_KEY,
-#    DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db and LISTEN_ADDR=127.0.0.1:8080,
-#    so that only a reverse proxy with TLS on this machine can reach it)
-#
-# 4. Download the binary and check it (amd64; use arm64 for a Raspberry Pi):
-#    VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
-#    BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-#    # Installs only if the checksum is right (OK)
-#    curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-amd64" &&
-#      curl -fLO "$BASE/SHA256SUMS" &&
-#      sha256sum --check --ignore-missing SHA256SUMS &&
-#      sudo install -m 755 "bunny-api-proxy-$VERSION-linux-amd64" /usr/local/bin/bunny-api-proxy
-#
-# 5. Copy this service file:
-#    sudo cp bunny-api-proxy.service /etc/systemd/system/
-#
-# 6. Enable and start the service:
-#    sudo systemctl daemon-reload
-#    sudo systemctl enable bunny-api-proxy
-#    sudo systemctl start bunny-api-proxy
-#
-# 7. Verify it's running:
-#    sudo systemctl status bunny-api-proxy
-#    curl http://localhost:8080/health
-#
-# Management commands:
-#    sudo systemctl start bunny-api-proxy          # Start the service
-#    sudo systemctl stop bunny-api-proxy           # Stop the service
-#    sudo systemctl restart bunny-api-proxy        # Restart (reload config)
-#    sudo systemctl status bunny-api-proxy         # Check status
-#    sudo journalctl -u bunny-api-proxy -f         # View logs (follow)
-#    sudo journalctl -u bunny-api-proxy --since 1h # View last hour logs
+# Installation, backup and upgrades: docs/DEPLOYMENT.md, "Pattern 2: systemd
+# Service". It creates the user, the data directory and the settings file
+# (/etc/bunny-api-proxy/.env) that this file needs.
 
 [Unit]
 Description=Bunny API Proxy - API proxy for bunny.net with scoped API keys
