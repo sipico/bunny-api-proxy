@@ -85,9 +85,8 @@ var zoneFileField = regexp.MustCompile(`"[^"]*"|[^\s"]+`)
 //
 // Measured (CI run 51858283828): the zone's own name becomes an empty name, and
 // a TXT value loses its quotes. Not measured, so assumed here:
-//   - a name below the zone loses the zone's name, see recordName; any other
-//     name stays as it is, also one that ends with a dot and is outside the
-//     zone (without the dot)
+//   - a name is stored as in a new record, see recordName; one that ends with
+//     a dot and is outside the zone loses only the dot
 //   - the quoted parts of a TXT value are joined without a space, as in DNS
 //   - priority, weight, port, flags and tag go to their own fields, and host
 //     names lose the dot at the end: the reverse of the export
@@ -105,9 +104,13 @@ func parseZoneFileLine(domain, line string) (addRecordRequestInput, bool) {
 		return addRecordRequestInput{}, false
 	}
 
+	name, ok := recordName(fields[0], domain)
+	if !ok {
+		return addRecordRequestInput{}, false
+	}
 	rec := addRecordRequestInput{
 		Type: recordTypeStringToInt(strings.ToUpper(fields[3])),
-		Name: recordName(fields[0], domain),
+		Name: name,
 		TTL:  ttl,
 	}
 	return rec, rec.Type >= 0 && parseData(&rec, fields[4:])

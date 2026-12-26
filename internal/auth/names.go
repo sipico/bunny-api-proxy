@@ -15,9 +15,12 @@ import (
 //	@                  the zone itself, for which bunny.net's Name is empty
 //	*, *.dev           exactly the wildcard record with that name
 //
-// bunny.net does not document what it does with an unusual spelling of a name.
-// So that a name cannot become another one there, a token with a limit can only
-// use names that need no change, see recordNameProblem and nameContainsZone.
+// bunny.net stores many spellings of a name as another name. For a new record
+// it removes spaces, a dot at the end and the domain of the zone, and changes
+// upper to lower case (measured, see TestE2E_RecordNames_Stored). It documents
+// none of this. So that a name cannot become another one there, a token with a
+// limit can only use names that need no change, except for upper case; see
+// recordNameProblem and nameContainsZone.
 
 // ValidateRecordNames returns the first entry that cannot be used to limit a
 // permission, and why. problem is empty if all are valid.
@@ -109,8 +112,12 @@ func LimitsRecordNames(keyInfo *KeyInfo, zoneID int64) bool {
 
 // NewNameAllowed reports whether the key may give a record this name (nil and
 // "" are the zone itself), in a zone with this domain. With a limit, a name
-// with the domain in it is refused: bunny.net could remove the domain, so that
+// with the domain in it is refused: bunny.net removes the domain, so that
 // "_acme-challenge.example.com" becomes "_acme-challenge".
+//
+// An update has the same check, although bunny.net does not change the name of
+// a record in an update (measured, in the same test). It does not document that
+// either, and answers as if it did change the name.
 func NewNameAllowed(keyInfo *KeyInfo, zoneID int64, name *string, domain string) bool {
 	if !LimitsRecordNames(keyInfo, zoneID) {
 		return true

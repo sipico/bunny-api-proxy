@@ -420,8 +420,8 @@ Names are relative to the zone, as in bunny.net's `Name`:
 - Without `record_names`, or with `null`, all names are allowed. An empty list gets `400`.
 - The type **and** the name must be allowed. A token has one permission per zone, so "`TXT` for `_acme-challenge` and `A` for `home`" needs two tokens.
 - Upper and lower case are the same. Only letters (a-z), digits, `-`, `_` and dots are possible. Write other letters in punycode (`xn--...`).
-- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. A new record, or a new name in an update, that is not allowed gets `403`. So a token cannot rename a record out of its names, or take over another one.
-- **Send names relative to the zone.** bunny.net does not document what it does with other spellings, so a token with a limit gets `403` for a name with the zone in it (`_acme-challenge.example.com`), with a dot at the end or with spaces.
+- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
+- **Send names relative to the zone.** bunny.net stores some spellings as another name: it removes the zone (`www.example.com` becomes `www`), a dot at the end and all spaces. So a token with a limit gets `403` for them.
 - Adding a record costs one more request to bunny.net, to read the zone.
 
 ### Implemented Endpoints
@@ -598,7 +598,7 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 
 **Required Fields:**
 - `Type` - DNS record type (A, AAAA, CNAME, TXT, MX, NS, SRV, CAA, etc.)
-- `Name` - Subdomain name (e.g., "www" or "_acme-challenge")
+- `Name` - Subdomain name (e.g., "www" or "_acme-challenge"), relative to the zone; `@` is the zone itself. bunny.net stores it in lower case, without spaces, without a dot at the end and without the name of the zone (measured). The answer has the stored name
 - `Value` - Record value (IP address, domain, text, etc.)
 
 **Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
@@ -649,9 +649,11 @@ See [Official Documentation](bunny-api-official-docs/dnszone-add-record.md) for 
 Update an existing DNS record, like bunny.net's endpoint of the same path.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type of a record. With a limit to [names](#record-names), the name in the body, if there is one, and the name of the existing record must be allowed too
+**Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type or the name of a record. With a limit to [names](#record-names), the name in the body, if there is one, and the name of the existing record must be allowed too
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Type`, `Name` and `Value`, so a disabled record stays disabled. This was measured (`Type` only with the body `{}`), but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Value`, so a disabled record stays disabled. This was measured, but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
+
+**An update cannot change the name of a record.** bunny.net answers `204` for another `Name` in the body, also for an invalid one, but the record keeps its name and gets the other new values. This was measured, but bunny.net does not document it. The proxy sends the name on as it is. To rename a record, add a new one and delete the old one.
 
 **Example Request (rotate an ACME challenge value):**
 ```bash

@@ -191,9 +191,9 @@ func TestAuthzRecordNames_Changes(t *testing.T) {
 				// Refused first, so that the zone is still the one from before.
 				if !allowed {
 					if own != "" {
-						do("rename its own record", http.MethodPost, own, txtBody(name), false, http.StatusForbidden)
-						do("rename its own record, only the name", http.MethodPost, own, fmt.Sprintf(`{"Name":%q}`, name), false, http.StatusForbidden)
-						do("rename to an allowed name", http.MethodPost, record, txtBody(p.names[0]), false, http.StatusNotFound)
+						do("update its own record with another name", http.MethodPost, own, txtBody(name), false, http.StatusForbidden)
+						do("update its own record with only another name", http.MethodPost, own, fmt.Sprintf(`{"Name":%q}`, name), false, http.StatusForbidden)
+						do("update with an allowed name", http.MethodPost, record, txtBody(p.names[0]), false, http.StatusNotFound)
 					}
 				}
 				for _, method := range []string{http.MethodPut, http.MethodPost} {

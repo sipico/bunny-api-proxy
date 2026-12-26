@@ -70,8 +70,8 @@ func TestRecordFields_AddAndUpdate(t *testing.T) {
 		t.Errorf("add: got %d %s\nwant 201 %s", status, body, want)
 	}
 
-	// Type is not in the list: an update does not change it.
-	const all = `"Ttl":60,"Value":"w","Name":"b","Weight":1,"Priority":2,"Port":3,"Flags":4,"Tag":"t","Accelerated":true,"MonitorType":1,` +
+	// Type and Name are not in the list: an update does not change them.
+	const all = `"Ttl":60,"Value":"w","Weight":1,"Priority":2,"Port":3,"Flags":4,"Tag":"t","Accelerated":true,"MonitorType":1,` +
 		`"GeolocationLatitude":1.5,"GeolocationLongitude":2.5,"EnviromentalVariables":[{"Name":"K","Value":"V"}],"LatencyZone":"DE",` +
 		`"SmartRoutingType":1,"Disabled":true,"Comment":"c","AutoSslIssuance":false`
 	fields := func() map[string]any {
@@ -95,12 +95,12 @@ func TestRecordFields_AddAndUpdate(t *testing.T) {
 				t.Errorf("after the update %s: %s = %v, want %v", changed, name, got[name], v)
 			}
 		}
-		if got["Type"] != 3.0 {
-			t.Errorf("Type = %v, want 3", got["Type"])
+		if got["Type"] != 3.0 || got["Name"] != "a" {
+			t.Errorf("Type %v, Name %v, want 3 and a", got["Type"], got["Name"])
 		}
 	}
 	for _, update := range []struct{ body, changed string }{
-		{`{"Type":0,` + all + `}`, ""},
+		{`{"Type":0,"Name":"b",` + all + `}`, ""},
 		{`{}`, `,"Comment":null`},
 		{`{"Comment":"d"}`, `,"Comment":"d"`},
 		{`{"Type":3,"Value":"x"}`, `,"Value":"x","Comment":null`},

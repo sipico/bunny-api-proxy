@@ -173,10 +173,11 @@ type Request struct {
 	NoRecordType bool
 
 	// RecordName is the name in an add_record or update_record, relative to
-	// the zone; "" is the zone itself. nil means that there is none: an update
-	// then keeps the name, and a new record is for the zone itself. The
-	// handler also checks the name of the existing record, and the new one
-	// against the domain of the zone, see NewNameAllowed.
+	// the zone; "" is the zone itself. nil means that there is none: a new
+	// record is then for the zone itself. An update never changes the name at
+	// bunny.net, but the name in it is checked all the same. The handler also
+	// checks the name of the existing record, and this one against the domain
+	// of the zone, see NewNameAllowed.
 	RecordName *string
 
 	// AdminOnlyFields are the fields in the body of an add_record or

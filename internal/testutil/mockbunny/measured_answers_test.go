@@ -457,28 +457,42 @@ func TestMeasured_RecordOrder(t *testing.T) {
 	}
 }
 
-// Assumed, not measured: an update that changes the name moves the record too,
-// an empty name (the zone itself) comes first, and equal names keep the order
-// of creation.
+// TestMeasured_UpdateKeepsName: an update cannot change the name of a record.
+// It is answered with 204 also for an invalid name, and changes the rest (CI
+// run 51922731871).
+func TestMeasured_UpdateKeepsName(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	records := []Record{{Type: 3, Name: "a", Value: "a"}, {Type: 3, Name: "b", Value: "b"}}
+	zone := s.AddZoneWithRecords("example.com", records)
+	for _, name := range []string{"z", "@", "", "a..b", "a.example.com"} {
+		body := fmt.Sprintf(`{"Name":%q,"Value":%q}`, name, "for "+name)
+		if status, _, answer := call(t, s, "POST", fmt.Sprintf("/dnszone/%d/records/%d", zone, records[0].ID), body); status != http.StatusNoContent {
+			t.Errorf("%s: got %d %q", body, status, answer)
+		}
+		if got := s.GetZone(zone).Records[0]; got.ID != records[0].ID || got.Name != "a" || got.Value != "for "+name {
+			t.Errorf("after %s: %+v, want the old name and the new value", body, got)
+		}
+	}
+}
+
+func TestMeasured_InvalidName(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	path := fmt.Sprintf("/dnszone/%d/records", s.AddZone("example.com"))
+	if status, _, body := call(t, s, "PUT", path, `{"Type":3,"Name":"a..b","Value":"v"}`); status != http.StatusBadRequest || !strings.Contains(body, "The domain name is not valid") {
+		t.Errorf("got %d %q, want 400", status, body)
+	}
+}
+
+// Assumed, not measured: an empty name (the zone itself) comes first, and equal
+// names keep the order of creation.
 func TestRecordOrder_NotMeasured(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
-	records := []Record{{Name: "c", Value: "192.0.2.1"}, {Name: "a", Value: "192.0.2.2"}, {Name: "b", Value: "192.0.2.3"}}
-	zone := s.AddZoneWithRecords("example.com", records)
-	rename := func(id int64, name string) {
-		t.Helper()
-		path := fmt.Sprintf("/dnszone/%d/records/%d", zone, id)
-		if status, _, body := call(t, s, "POST", path, fmt.Sprintf(`{"Name":%q}`, name)); status != http.StatusNoContent {
-			t.Fatalf("rename to %s: got %d %q", name, status, body)
-		}
-	}
-	checkRecordOrder(t, s, zone, "a", "b", "c")
-	rename(records[1].ID, "d") // a, the first one, becomes the last one
-	checkRecordOrder(t, s, zone, "b", "c", "d")
-	rename(records[1].ID, "@")
-	checkRecordOrder(t, s, zone, "", "b", "c")
-
 	seeded := s.AddZoneWithRecords("seeded.example", []Record{
 		{Name: "a", Value: "192.0.2.2"}, {Name: "a", Value: "192.0.2.1"}, {Name: "@", Value: "192.0.2.3"}, {Name: "", Value: "192.0.2.0"},
 	})

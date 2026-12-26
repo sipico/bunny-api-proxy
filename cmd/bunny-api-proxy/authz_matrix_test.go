@@ -421,11 +421,11 @@ func matrixCases() []matrixCase {
 			addCase(method, "name with the zone in it", allowedZone, txtBody(fullName), http.StatusCreated).named(http.StatusForbidden))
 	}
 	cases = append(cases,
-		recordCase(http.MethodPost, "rename to another name", challenge, txtBody(otherName), http.StatusNoContent).named(http.StatusForbidden),
-		recordCase(http.MethodPost, "rename to a name with the zone in it", challenge, txtBody(fullName), http.StatusNoContent).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "update with another name", challenge, txtBody(otherName), http.StatusNoContent).named(http.StatusForbidden),
+		recordCase(http.MethodPost, "update with a name with the zone in it", challenge, txtBody(fullName), http.StatusNoContent).named(http.StatusForbidden),
 		recordCase(http.MethodPost, "record with another name", hidden, txtBody(otherName), http.StatusNoContent).named(http.StatusForbidden),
 		recordCase(http.MethodPost, "record with another name, no name in the body", hidden, `{"Value":"matrix"}`, http.StatusNoContent).named(http.StatusNotFound),
-		recordCase(http.MethodPost, "record with another name, renamed to an allowed one", hidden, txtBody("_acme-challenge"), http.StatusNoContent).named(http.StatusNotFound),
+		recordCase(http.MethodPost, "record with another name, update with an allowed one", hidden, txtBody("_acme-challenge"), http.StatusNoContent).named(http.StatusNotFound),
 		recordCase(http.MethodDelete, "record with another name", hidden, "", http.StatusNoContent).named(http.StatusNotFound))
 
 	// Records: fields that only an admin may set. TestRecordFields_ScopedToken

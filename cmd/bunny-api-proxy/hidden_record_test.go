@@ -136,9 +136,9 @@ func TestHiddenRecord_ByName(t *testing.T) {
 			{"update", http.MethodPost, `{"Type":3,"Name":"n","Value":"x"}`, "404 ", 1},
 			{"update without a name", http.MethodPost, `{"Value":"x"}`, "404 ", 1},
 			{"update with admin-only fields", http.MethodPost, `{"MonitorType":0,"Accelerated":true}`, "404 ", 1},
-			{"rename to the name of the hidden record", http.MethodPost, `{"Type":3,"Name":"secret-name"}`, "403 ", 0},
-			{"rename to a missing name", http.MethodPost, `{"Type":3,"Name":"missing"}`, "403 ", 0},
-			{"rename to a name with the zone in it", http.MethodPost, `{"Type":3,"Name":"n.a.example"}`, "403 ", 1},
+			{"update with the name of the hidden record", http.MethodPost, `{"Type":3,"Name":"secret-name"}`, "403 ", 0},
+			{"update with a missing name", http.MethodPost, `{"Type":3,"Name":"missing"}`, "403 ", 0},
+			{"update with a name with the zone in it", http.MethodPost, `{"Type":3,"Name":"n.a.example"}`, "403 ", 1},
 		} {
 			calls()
 			missing := scopedAnswer(t, p, tc.method, missingRecord, tc.body)

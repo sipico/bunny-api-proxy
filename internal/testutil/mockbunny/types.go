@@ -222,23 +222,23 @@ func (z *Zone) sortRecords() {
 	})
 }
 
-// recordName returns a record name as the real API stores it, relative to the
-// zone. Measured: "@", the zone itself, becomes an empty name.
-//
-// ASSUMED, not measured: spaces around the name, a dot at the end and the name
-// of the zone are removed, and upper and lower case stay as they are. That is
-// the worst case for a token that may only use certain names, because the name
-// in the request is then not the name of the record. TestE2E_RecordNames_Stored
-// logs what the real API does.
-func recordName(name, domain string) string {
-	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
-	if name == "@" || strings.EqualFold(name, domain) {
-		return ""
+// recordName returns the name under which the real API stores a new record,
+// relative to the zone, or false if it refuses the name. Measured in CI run
+// 51922731871: "@" and the name of the zone become an empty name; upper case
+// becomes lower case; spaces are removed, also inside; a dot at the end and
+// the name of the zone at the end are removed; a name with an empty part is
+// refused ("a..b"); punycode, letters such as u umlaut, and "*" in the middle
+// stay as they are. Assumed: a dot at the start is refused too.
+func recordName(name, domain string) (stored string, ok bool) {
+	name = strings.ToLower(strings.ReplaceAll(name, " ", ""))
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
+		return "", false
 	}
-	if cut := len(name) - len(domain) - 1; cut > 0 && strings.EqualFold(name[cut:], "."+domain) {
-		return name[:cut]
+	name = strings.TrimSuffix(name, ".")
+	if name == "@" || name == strings.ToLower(domain) {
+		return "", true
 	}
-	return name
+	return strings.TrimSuffix(name, "."+strings.ToLower(domain)), true
 }
 
 // ZoneShortTime returns a copy of the zone with timestamps formatted using MockBunnyTimeShort

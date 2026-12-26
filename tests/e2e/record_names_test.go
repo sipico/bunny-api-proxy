@@ -28,68 +28,77 @@ func sendRecord(t *testing.T, method, path, key string, body map[string]any) (in
 	return resp.StatusCode, answer
 }
 
-// TestE2E_RecordNames_Stored measures under which name bunny.net stores a
-// record, for a new record and for an update. An admin sends the names,
-// because the proxy sends them as they are.
+// TestE2E_RecordNames_Stored: under which name bunny.net stores a new record,
+// and that an update never changes the name, although it is answered as a
+// success and changes the value. An admin sends the names, because the proxy
+// sends them as they are.
 //
-// It fails if bunny.net changes a name that the proxy allows for a token with
-// a limit to names: the token could then reach another name. What bunny.net
-// does with the other names is only logged ("bunny.net stores ..."), because
-// the proxy refuses them for such a token. If that differs from recordName in
-// internal/testutil/mockbunny, change the mock.
+// If this fails, bunny.net has changed what it does. Then change recordName in
+// internal/testutil/mockbunny and docs/API.md, and check above all the names
+// with allowed: a token with a limit to names may send them, so bunny.net must
+// store them as they are.
 func TestE2E_RecordNames_Stored(t *testing.T) {
 	env := testenv.Setup(t)
 	zone := env.CreateTestZones(t, 1)[0]
 	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
 
-	status, answer := sendRecord(t, "PUT", records, env.AdminToken, map[string]any{"Type": 3, "Name": "update-me", "Value": "update", "Ttl": 300})
+	status, answer := sendRecord(t, "PUT", records, env.AdminToken, map[string]any{"Type": 3, "Name": "update-me", "Value": "first", "Ttl": 300})
 	require.Equal(t, http.StatusCreated, status, "%s", answer)
 	var update recordItem
 	require.NoError(t, json.Unmarshal(answer, &update))
-	stored := func(id int64) string {
-		t.Helper()
+
+	added := map[int64]string{} // record ID to the name it must have
+	for i, tc := range []struct {
+		name, stored string // stored "refused": 400
+		allowed      bool   // for a token with a limit to names
+	}{
+		{"plain", "plain", true}, {"_under.score", "_under.score", true}, {"a.b.c", "a.b.c", true},
+		{"Upper-CASE", "upper-case", true}, // the same name for DNS and for the proxy
+		{"*", "*", true}, {"*.wild", "*.wild", true}, {"xn--bcher-kva", "xn--bcher-kva", true}, {"@", "", true},
+		{"full." + zone.Domain, "full", false}, {"dot.", "dot", false}, {"full-dot." + zone.Domain + ".", "full-dot", false},
+		{"full-UPPER." + strings.ToUpper(zone.Domain), "full-upper", false}, {zone.Domain, "", false},
+		{" space ", "space", false}, {"in side", "inside", false}, {"b\u00fccher", "b\u00fccher", false},
+		{"mid.*.star", "mid.*.star", false}, {"a..b", "refused", false},
+	} {
+		if tc.allowed {
+			require.True(t, strings.EqualFold(strings.TrimPrefix(tc.name, "@"), tc.stored), "%q: the proxy must refuse this name", tc.name)
+		}
+		body := map[string]any{"Type": 3, "Name": tc.name, "Value": "new", "Ttl": 300}
+		status, answer := sendRecord(t, "PUT", records, env.AdminToken, body)
+		t.Logf("add %q: %d %s", tc.name, status, answer)
+		if tc.stored == "refused" {
+			assert.Equal(t, http.StatusBadRequest, status, "add %q", tc.name)
+			assert.Contains(t, string(answer), "The domain name is not valid", "add %q", tc.name)
+		} else if assert.Equal(t, http.StatusCreated, status, "add %q", tc.name) {
+			var record recordItem
+			require.NoError(t, json.Unmarshal(answer, &record))
+			assert.Equal(t, tc.stored, record.Name, "add %q, in the answer", tc.name)
+			added[record.ID] = tc.stored
+		}
+
+		// The new value shows that the list already has the update in it.
+		value := fmt.Sprintf("update %d", i)
+		status, answer = sendRecord(t, "POST", fmt.Sprintf("%s/%d", records, update.ID), env.AdminToken,
+			map[string]any{"Type": 3, "Name": tc.name, "Value": value, "Ttl": 300})
+		assert.Less(t, status, 300, "update with %q: %s", tc.name, answer)
+		var now recordItem
 		for _, r := range getRecordPage(t, env.AdminToken, zone.ID, "").Items {
-			if r.ID == id {
-				return r.Name
+			if r.ID == update.ID {
+				now = r
 			}
 		}
-		require.Fail(t, "the record is not in the list", "Id %d", id)
-		return ""
+		t.Logf("update with %q: %d, now %+v", tc.name, status, now)
+		assert.Equal(t, value, now.Value, "update with %q changes the value", tc.name)
+		assert.Equal(t, "update-me", now.Name, "update with %q does not change the name", tc.name)
 	}
 
-	for _, tc := range []struct {
-		name    string
-		allowed bool // for a token with a limit to names
-	}{
-		{"plain", true}, {"Upper-CASE", true}, {"_under.score", true}, {"a.b.c", true},
-		{"*", true}, {"*.wild", true}, {"xn--bcher-kva", true}, {"@", true},
-		{"full." + zone.Domain, false}, {"dot.", false}, {"full-dot." + zone.Domain + ".", false},
-		{"full-UPPER." + strings.ToUpper(zone.Domain), false}, {zone.Domain, false},
-		{" space ", false}, {"in side", false}, {"b\u00fccher", false}, {"a..b", false}, {"mid.*.star", false},
-	} {
-		check := func(what, got string) {
-			t.Helper()
-			t.Logf("%s: bunny.net stores %q as %q", what, tc.name, got)
-			if want := strings.TrimPrefix(tc.name, "@"); tc.allowed {
-				assert.True(t, strings.EqualFold(want, got), "%s: the proxy allows the name %q, but bunny.net stores %q", what, tc.name, got)
-			}
-		}
-		body := map[string]any{"Type": 3, "Name": tc.name, "Value": "stored", "Ttl": 300}
-		if status, answer := sendRecord(t, "PUT", records, env.AdminToken, body); status == http.StatusCreated {
-			var added recordItem
-			require.NoError(t, json.Unmarshal(answer, &added))
-			check("add, in the answer", added.Name)
-			check("add, in the list", stored(added.ID))
-		} else {
-			t.Logf("add: bunny.net refuses %q: %d %s", tc.name, status, answer)
-		}
-		body["Value"] = "update"
-		if status, answer := sendRecord(t, "POST", fmt.Sprintf("%s/%d", records, update.ID), env.AdminToken, body); status < 300 {
-			check("update", stored(update.ID))
-		} else {
-			t.Logf("update: bunny.net refuses %q: %d %s", tc.name, status, answer)
+	listed := map[int64]string{}
+	for _, r := range getRecordPage(t, env.AdminToken, zone.ID, "").Items {
+		if r.ID != update.ID {
+			listed[r.ID] = r.Name
 		}
 	}
+	assert.Equal(t, added, listed, "the names in the list")
 }
 
 // TestE2E_RecordNames_Limit: a token for ACME challenges can add and delete
@@ -133,7 +142,7 @@ func TestE2E_RecordNames_Limit(t *testing.T) {
 		status, answer := sendRecord(t, "PUT", records, token.Token, challenge(name))
 		assert.Equal(t, http.StatusForbidden, status, "add %q: %s", name, answer)
 		status, answer = sendRecord(t, "POST", record(own[0].ID), token.Token, challenge(name))
-		assert.Equal(t, http.StatusForbidden, status, "rename to %q: %s", name, answer)
+		assert.Equal(t, http.StatusForbidden, status, "update with name %q: %s", name, answer)
 	}
 	status, _ = sendRecord(t, "POST", record(dmarc.ID), token.Token, map[string]any{"Value": "taken over"})
 	assert.Equal(t, http.StatusNotFound, status, "update of another name")
