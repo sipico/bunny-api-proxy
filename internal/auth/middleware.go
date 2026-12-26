@@ -24,7 +24,8 @@ type TokenStore interface {
 }
 
 // Authenticator handles authentication for API requests.
-// It supports both master key authentication (during bootstrap) and token authentication.
+// Only tokens may use the DNS API. The master key may not, also not before the
+// first admin token exists: it then gets the answer of RefuseSetupKey.
 type Authenticator struct {
 	tokens    TokenStore
 	bootstrap *BootstrapService
@@ -40,13 +41,12 @@ func NewAuthenticator(tokens TokenStore, bootstrap *BootstrapService) *Authentic
 
 // Authenticate is middleware that validates the API key and sets authentication context.
 // It checks in order:
-// 1. Master key (only valid during UNCONFIGURED state)
+// 1. Master key: always refused, with its own answer in UNCONFIGURED state
 // 2. Token from the tokens table (SHA256 hash lookup)
 //
 // On success, it sets:
-// - Token in context (nil for master key)
-// - Permissions in context (nil for master key or admin tokens)
-// - IsMasterKey flag
+// - Token in context
+// - Permissions in context (nil for admin tokens)
 // - IsAdmin flag
 func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +68,8 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 		}
 
 		if isMasterKeyValid {
-			// Master key authenticated - set context and continue
-			ctx = WithMasterKey(ctx, true)
-			ctx = WithAdmin(ctx, true)
-			// No token or permissions for master key
-			next.ServeHTTP(w, r.WithContext(ctx))
+			// The first setup is in the admin API: nothing here is part of it.
+			RefuseSetupKey(w, r.WithContext(WithMasterKey(ctx, true)), slog.Default())
 			return
 		}
 
@@ -121,13 +118,13 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 
 // CheckPermissions is middleware that validates token permissions for proxy requests.
 // It must be used after Authenticate middleware.
-// Admin tokens and master key bypass permission checks.
+// Admin tokens bypass permission checks.
 // Scoped tokens are validated against their permissions.
 func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		// Admin and master key bypass permission checks
+		// Admins bypass permission checks
 		if IsAdminFromContext(ctx) {
 			next.ServeHTTP(w, r)
 			return
@@ -226,6 +223,17 @@ func GetKeyInfo(ctx context.Context) *KeyInfo {
 		KeyName:     token.Name,
 		Permissions: perms,
 	}
+}
+
+// RefuseSetupKey answers a request with the bunny.net key for something other
+// than the first setup. It tells what to do, so it is only for the correct key
+// while no admin token exists; after that the key is like any unknown one.
+func RefuseSetupKey(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
+	LogRefusal(r.Context(), logger, r, ReasonDenied, "bunny.net key used for something other than the first setup")
+	writeJSONErrorWithCode(w, http.StatusForbidden, "no_admin_token_exists",
+		"No admin token exists yet. The bunny.net key can only create the first one: "+
+			"send POST /admin/api/tokens with a name and is_admin set to true, then use the new token. "+
+			"See https://github.com/sipico/bunny-api-proxy#quick-start")
 }
 
 // --- Helper functions ---

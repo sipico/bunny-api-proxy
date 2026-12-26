@@ -7,14 +7,32 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
+// setupRoutes are the only requests that the master key may make, and only
+// while no admin token exists: to create that token, and to see that the key is
+// the right one. Every other route refuses it, also one that is added later.
+var setupRoutes = map[string]bool{
+	"POST /tokens": true,
+	"GET /whoami":  true,
+}
+
+// isSetupRequest looks at the path that the router matches against its routes
+// (the rest of it, below /api), so that both always see the same request.
+func isSetupRequest(r *http.Request) bool {
+	routeCtx := chi.RouteContext(r.Context())
+	return routeCtx != nil && setupRoutes[r.Method+" "+routeCtx.RoutePath]
+}
+
 // TokenAuthMiddleware validates AccessKey tokens for admin API
 // It accepts:
 // - AccessKey header: validated against stored admin tokens or master API key
+//
+// It belongs in the router of the API itself, see isSetupRequest.
 func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -52,9 +70,14 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Master key is allowed only during bootstrap (UNCONFIGURED state)
+		// Master key is allowed only during bootstrap (UNCONFIGURED state),
+		// and only for the bootstrap itself
 		if isMasterKey && canUseMasterKey {
 			ctx = auth.WithMasterKey(ctx, true)
+			if !isSetupRequest(r) {
+				auth.RefuseSetupKey(w, r.WithContext(ctx), h.logger)
+				return
+			}
 			ctx = auth.WithAdmin(ctx, true)
 			h.log(ctx).Debug("admin API request via master key")
 			next.ServeHTTP(w, r.WithContext(ctx))

@@ -192,7 +192,7 @@ func TestSecondSignalStopsAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("AccessKey", "test-key") // valid until there is an admin token
+	request.Header.Set("AccessKey", postToken(t, "http://"+addr, "test-key", newAdminBody))
 	answered := make(chan string, 1)
 	go func() {
 		resp, err := ownClient().Do(request)

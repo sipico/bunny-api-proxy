@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,6 +264,8 @@ func TestAuthMiddleware_MissingAccessKey(t *testing.T) {
 	}
 }
 
+// Without an admin token the master key is only for the first setup, which is
+// not in the DNS API. Its answer says so.
 func TestAuthMiddleware_MasterKey_UnconfiguredState(t *testing.T) {
 	t.Parallel()
 	tokenStore := newAuthTestTokenStore()
@@ -270,27 +273,18 @@ func TestAuthMiddleware_MasterKey_UnconfiguredState(t *testing.T) {
 	bootstrap := NewBootstrapService(tokenStore, "master-key")
 	middleware := NewAuthenticator(tokenStore, bootstrap)
 
-	var gotIsMaster, gotIsAdmin bool
-	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotIsMaster = IsMasterKeyFromContext(r.Context())
-		gotIsAdmin = IsAdminFromContext(r.Context())
-		w.WriteHeader(http.StatusOK)
+	handler := middleware.Authenticate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("handler should not be called")
 	}))
 
-	req := httptest.NewRequest("GET", "/api/tokens", nil)
+	req := httptest.NewRequest("GET", "/dnszone", nil)
 	req.Header.Set("AccessKey", "master-key")
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
-	}
-	if !gotIsMaster {
-		t.Error("IsMasterKeyFromContext() = false, want true")
-	}
-	if !gotIsAdmin {
-		t.Error("IsAdminFromContext() = false, want true")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"no_admin_token_exists"`) {
+		t.Errorf("%d %s, want 403 no_admin_token_exists", rec.Code, rec.Body)
 	}
 }
 
@@ -903,34 +897,6 @@ func TestCheckPermissions_AdminBypass(t *testing.T) {
 	}
 	if !handlerCalled {
 		t.Error("handler should have been called for admin")
-	}
-}
-
-func TestCheckPermissions_MasterKeyBypass(t *testing.T) {
-	t.Parallel()
-	tokenStore := newAuthTestTokenStore()
-	bootstrap := NewBootstrapService(tokenStore, "master-key")
-	authenticator := NewAuthenticator(tokenStore, bootstrap)
-
-	handlerCalled := false
-	handler := authenticator.CheckPermissions(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlerCalled = true
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	req := httptest.NewRequest("GET", "/dnszone/123", nil)
-	ctx := WithAdmin(req.Context(), true)
-	ctx = WithMasterKey(ctx, true)
-	req = req.WithContext(ctx)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
-	}
-	if !handlerCalled {
-		t.Error("handler should have been called for master key")
 	}
 }
 

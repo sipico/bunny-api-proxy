@@ -42,6 +42,17 @@ AccessKey: <bunny.net-master-api-key>
 
 For initial setup, use the bunny.net API key from `BUNNY_API_KEY` (called the master key in this document; it can be a [scoped bunny.net key](SECURITY.md#bunnynet-master-api-key-management)) with the bootstrap endpoint to create your first admin token. After that, use admin tokens for all admin API operations.
 
+Before the first admin token exists, the master key can only be used for `POST /admin/api/tokens` and `GET /admin/api/whoami`. Every other request with it, also to the DNS API, gets `403`:
+
+```json
+{
+  "error": "no_admin_token_exists",
+  "message": "No admin token exists yet. The bunny.net key can only create the first one: send POST /admin/api/tokens with a name and is_admin set to true, then use the new token. See https://github.com/sipico/bunny-api-proxy#quick-start"
+}
+```
+
+Once an admin token exists, the master key gets the same `401` as any invalid key, everywhere.
+
 ### Bootstrap (First Setup)
 
 #### POST /admin/api/tokens (Bootstrap)
@@ -851,7 +862,7 @@ A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API (
 }
 ```
 
-Two errors have a code in `error` and the text in `message`: `admin_required` (`403`, the endpoint requires an admin token) and [`admin_only_field`](#put-dnszonezoneidrecords) (`400`).
+Three errors have a code in `error` and the text in `message`: `admin_required` (`403`, the endpoint requires an admin token), [`admin_only_field`](#put-dnszonezoneidrecords) (`400`) and [`no_admin_token_exists`](#authentication-methods) (`403`, only for the bunny.net key before the first setup).
 
 **Admin REST API:** `error` is a code, `message` is the text, and `hint` is an optional suggestion:
 
@@ -872,7 +883,8 @@ Two errors have a code in `error` and the text in `message`: `admin_required` (`
 | `cannot_delete_last_admin` | 409 | Cannot delete the only admin token |
 | `duplicate_permission` | 409 | The token already has a permission for this zone |
 | `request_too_large` | 413 | The request body is larger than 1 MiB (1,048,576 bytes) |
-| `no_admin_token_exists` | 422 | During bootstrap, create an admin token first |
+| `no_admin_token_exists` | 403 | The bunny.net key was used for something other than the first setup: [create an admin token first](#authentication-methods) |
+| `no_admin_token_exists` | 422 | The first token must be an admin token (`"is_admin": true`) |
 | `internal_error` | 500 | Server error |
 
 **Both APIs, 431 Request Header Fields Too Large**

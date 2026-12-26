@@ -38,7 +38,7 @@ The proxy enforces **allowlist-based permissions** (deny by default):
 - **bunny.net API Key**: Held in memory, used only by the proxy; can itself be [limited to DNS](#bunnynet-master-api-key-management)
 - **Scoped Keys**: Limited to specific zones and actions
 - **No Wildcards**: All permissions must explicitly name zone IDs
-- **Granular Actions**: Can restrict to `list_zones`, `get_zone`, `list_records`, `add_record`, `delete_record`
+- **Granular Actions**: Can restrict to `add_record`, `update_record` and `delete_record`. Reading cannot be restricted this way: `list_zones`, `get_zone` and `list_records` exist too, but also without them a token sees its zones, and in them the records of its types and names (see [API.md](API.md#authorization))
 - **Record Type Filtering**: Can limit record types (e.g., only `TXT` for ACME)
 - **Record Name Filtering**: Can limit record names (e.g., only `_acme-challenge`), see [API.md](API.md#record-names)
 
@@ -69,7 +69,7 @@ Example permission model:
 - **Endpoint**: `POST /admin/api/tokens` with `is_admin: true`
 - **Input**: bunny.net master API key in `AccessKey` header
 - **Validation**: The proxy compares the SHA-256 of the key with the SHA-256 of `BUNNY_API_KEY`, computed in memory at startup (constant-time comparison)
-- **Availability**: Master key authentication only works when no admin tokens exist
+- **Availability**: Master key authentication only works when no admin tokens exist, and only for this endpoint and `GET /admin/api/whoami`. All other routes refuse the key with `403` and say how to create the first admin token, also routes that are added to the proxy later. This is defense in depth, not a fix for a known leak: whoever has the key can use bunny.net directly
 - **Prevention**: Once an admin token exists, master key is locked out
 
 **Security notes**:
@@ -134,11 +134,12 @@ For each request:
 
 Some record types reach beyond the record itself: for a `Redirect` record, bunny.net creates a pull zone in your account. Give a scoped token the types `Redirect`, `PullZone` and `Script` only on purpose.
 
-Four limits of these checks:
+Five limits of these checks:
 - **Changes at the same moment.** The proxy reads a record and then sends the change, and the API of bunny.net cannot make a change depend on what was read. If an admin updates the same record in between, the later update wins. The token still cannot reach a record with another type or name this way: an update at bunny.net changes neither of them (measured), and a record that is deleted and added again has another ID.
 - **A token can see that something in its zone changed**, also in records that are hidden from it: `DateModified` of the zone is visible. It does not say what changed.
 - **A list of records does not name its zone.** The proxy checks that a zone in an answer of bunny.net is the one that was asked for. The answer to `GET /dnszone/{id}/records` does not say which zone the records belong to, so the proxy cannot check it there. The limits to types and names still apply. This is not a known leak: bunny.net has never been seen to answer with another zone.
 - **A token can notice that a name is in use.** bunny.net refuses a `CNAME` record next to a record of another type with the same name, and the reverse, except for the zone itself. It says only "The record with the same name already exists". A token that may add records can learn this way that a hidden record has that name, but not its value. If the token added another type than `CNAME`, it also knows that the hidden record is a `CNAME`. With `record_names`, it can only notice this for the names that it may use.
+- **Error messages of bunny.net are passed on**, also to scoped tokens, if the status is 4xx: they explain what is wrong with the request. The proxy only removes its own bunny.net key from them. It gives its own text instead for a `404`, if bunny.net sends no message, if it refuses that key and if it limits the number of requests, see [API.md](API.md#upstream-api-errors).
 
 #### Token Hashing
 - **Algorithm**: SHA-256, the same as for admin tokens (see [3.3](#33-hashing-strategies))
