@@ -80,16 +80,18 @@ func (e *logEnv) send(t *testing.T, role, method, target, body string) (int, map
 }
 
 // checkFailuresCounted compares the auth failures since before with the lines
-// that have a reason. A failure of the database or a client that left has none.
+// that have a reason: one at most, because a request is refused once. A failure
+// of the database or a client that left has none.
 func checkFailuresCounted(t *testing.T, before map[string]float64, entries []map[string]any) {
 	t.Helper()
-	logged := map[string]float64{}
+	logged, refusals := map[string]float64{}, 0
 	for _, entry := range entries {
 		if reason, ok := entry["reason"].(string); ok {
 			logged[reason]++
+			refusals++
 		}
 	}
-	if counted := increased(before, metricSeries(t, authFailuresName, "reason")); !maps.Equal(counted, logged) || len(logged) > 1 {
+	if counted := increased(before, metricSeries(t, authFailuresName, "reason")); !maps.Equal(counted, logged) || refusals > 1 {
 		t.Errorf("the metrics count %v, the log has %v", counted, logged)
 	}
 }
@@ -626,6 +628,7 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 			t.Run(tc.name+", "+change.method, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					logs := captureStdout(t)
+					failures := metricSeries(t, authFailuresName, "reason")
 					p := newTimeoutProxy(t, "warn", func(w http.ResponseWriter, r *http.Request) {
 						_, _ = io.Copy(io.Discard, r.Body) // or a disconnect is not noticed
 						if r.Method == http.MethodGet {
@@ -650,8 +653,10 @@ func TestRequestLog_ChangeNotConfirmed(t *testing.T) {
 					}
 					time.Sleep(time.Minute)
 
+					entries := parseLog(t, logs())
+					checkFailuresCounted(t, failures, entries)
 					lines := map[string]map[string]any{}
-					for _, entry := range parseLog(t, logs()) {
+					for _, entry := range entries {
 						lines[fmt.Sprint(entry["msg"])] = entry
 					}
 					if _, ok := lines["change not confirmed"]; ok != tc.want {
