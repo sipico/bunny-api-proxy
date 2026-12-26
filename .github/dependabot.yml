@@ -35,7 +35,8 @@ updates:
       - dependency-name: "github.com/evilmartians/lefthook/v2"
         dependency-type: "all"
 
-  # Docker base images in both Dockerfile locations.
+  # Docker base images in both Dockerfile locations. The distroless image has a
+  # digest, which Dependabot updates although the tag (nonroot) stays the same.
   # The golang image is ignored on purpose: Dependabot can only bump the
   # Dockerfiles, not go.mod or setup-go in the workflows, so its golang PRs
   # left images and CI on different Go versions. Go is upgraded in one
