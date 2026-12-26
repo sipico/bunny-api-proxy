@@ -2,6 +2,7 @@ package logging
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,9 @@ func TestMaskHeader(t *testing.T) {
 		{"authorization bearer", "Authorization", "Bearer token-value-1234", "****1234"},
 		{"accesskey header", "AccessKey", "api-key-12345678", "****5678"},
 		{"x-api-key header", "X-Api-Key", "mykey123", "****y123"},
+		{"proxy authorization", "Proxy-Authorization", "Basic abcdef1234", "[REDACTED]"},
+		{"cookie", "Cookie", "session=abc", "[REDACTED]"},
+		{"set-cookie", "Set-Cookie", "session=abc; Secure", "[REDACTED]"},
 		{"short token", "AccessKey", "abc", "****"},
 
 		// Case insensitive
@@ -369,6 +373,41 @@ func TestMaskJSONBodyEmptyAllowlist(t *testing.T) {
 	for key, val := range resultMap {
 		if val != "[REDACTED]" {
 			t.Errorf("Expected field %q to be redacted, got %v", key, val)
+		}
+	}
+}
+
+// TestMaskEnvironmentVariables checks every way a body can be cut off: no
+// value may appear in the log, and the rest of the body stays as it is.
+func TestMaskEnvironmentVariables(t *testing.T) {
+	const secret = "hidden"
+	const masked = `{"Name":"a","EnviromentalVariables":"[REDACTED]","Ttl":5}`
+	for _, variables := range []string{
+		`[{"Name":"KEY","Value":"hidden"}]`,
+		`[{"Name":"KEY","Value":"]}\"\\hidden"},{"Name":"B","Value":"hidden"}]`,
+		"[\n  {\"Name\": \"KEY\", \"Value\": \"x\nhidden\"}\n]",
+	} {
+		body := `{"Name":"a","EnviromentalVariables":` + variables + `,"Ttl":5}`
+		if got := string(MaskEnvironmentVariables([]byte(body))); got != masked {
+			t.Errorf("%s\n got %s\nwant %s", body, got, masked)
+		}
+		for n := range body {
+			got := string(MaskEnvironmentVariables([]byte(body[:n])))
+			if strings.Contains(got, secret[:1]) {
+				t.Errorf("cut off after %d bytes: %s", n, got)
+			}
+		}
+	}
+	if got := string(MaskEnvironmentVariables([]byte(`{"EnvironmentalVariables":[{"Value":"hidden"}]}`))); strings.Contains(got, secret) {
+		t.Errorf("correct spelling: %s", got)
+	}
+	// The body of a client may use another case, as in Go's JSON decoder.
+	if got := string(MaskEnvironmentVariables([]byte(`{"enviromentalvariables" : [{"Value":"hidden"}]}`))); strings.Contains(got, secret) {
+		t.Errorf("lower case: %s", got)
+	}
+	for _, body := range []string{"", "text", `{"Value":"hidden"}`, `{"EnviromentalVariables":[]}`, `{"EnviromentalVariables":null,"Value":"[x]"}`} {
+		if got := string(MaskEnvironmentVariables([]byte(body))); got != body {
+			t.Errorf("%s changed to %s", body, got)
 		}
 	}
 }

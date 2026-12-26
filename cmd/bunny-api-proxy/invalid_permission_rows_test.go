@@ -34,6 +34,7 @@ type permissionRow struct {
 type tokenAnswers struct {
 	listZones, readZone1, listRecords1, readZone2, readZone0         string
 	addTXT, addA, updateTXT, updateA, deleteTXT, deleteA, deleteTXT2 int
+	addUnknown, updateUnknown, deleteUnknown                         int // record type 99
 }
 
 // answersForRows starts a proxy with a scoped token that has these
@@ -42,14 +43,15 @@ func answersForRows(t *testing.T, rows []permissionRow) tokenAnswers {
 	t.Helper()
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
-	zones, txt, a := []int64{0}, []int64{0}, []int64{0}
+	zones, txt, a, unknown := []int64{0}, []int64{0}, []int64{0}, []int64{0}
 	for n := 1; n <= 2; n++ {
 		records := []mockbunny.Record{
 			{Type: txtType, Name: fmt.Sprintf("txt%d", n), Value: "v"},
 			{Type: aType, Name: fmt.Sprintf("a%d", n), Value: "192.0.2.7"},
+			{Type: 99, Name: fmt.Sprintf("unknown%d", n), Value: "v"},
 		}
 		zones = append(zones, mock.AddZoneWithRecords(fmt.Sprintf("zone%d.example", n), records))
-		txt, a = append(txt, records[0].ID), append(a, records[1].ID)
+		txt, a, unknown = append(txt, records[0].ID), append(a, records[1].ID), append(unknown, records[2].ID)
 	}
 
 	path := filepath.Join(t.TempDir(), "proxy.db")
@@ -128,6 +130,10 @@ func answersForRows(t *testing.T, rows []permissionRow) tokenAnswers {
 		deleteTXT:    change(http.MethodDelete, record(1, txt[1]), ""),
 		deleteA:      change(http.MethodDelete, record(1, a[1]), ""),
 		deleteTXT2:   change(http.MethodDelete, record(2, txt[2]), ""),
+
+		addUnknown:    change(http.MethodPut, zone(1)+"/records", `{"Type":99,"Name":"new","Value":"v"}`),
+		updateUnknown: change(http.MethodPost, record(1, unknown[1]), `{"Value":"w"}`),
+		deleteUnknown: change(http.MethodDelete, record(1, unknown[1]), ""),
 	}
 }
 
@@ -157,9 +163,9 @@ func TestInvalidPermissionRows(t *testing.T) {
 		txt = `["TXT"]`
 	)
 	// Without a permission a token only gets an empty list of zones.
-	nothing := tokenAnswers{"", "403", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403}
+	nothing := tokenAnswers{"", "403", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403, 403, 403, 403}
 	// TXT records in zone 1, with every action.
-	normal := tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "txt1", "403", "403", 201, 403, 204, 404, 204, 404, 403}
+	normal := tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "txt1", "403", "403", 201, 403, 204, 404, 204, 404, 403, 403, 404, 404}
 
 	for _, tc := range []struct {
 		name string
@@ -175,19 +181,55 @@ func TestInvalidPermissionRows(t *testing.T) {
 		{"zone 0 next to a valid row", []permissionRow{{0, all, `["A"]`}, {1, all, txt}}, normal},
 		// Was: the token saw all records of the zone and could delete them.
 		{"no types", []permissionRow{{1, all, `[]`}},
-			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403}},
+			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
 		{"types null", []permissionRow{{1, all, `null`}},
-			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403}},
+			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
+		// Accepted by versions up to 2026.11.1. Was: the token saw, changed
+		// and deleted records of a type that the proxy does not know, whose
+		// name is empty too.
+		{"empty type", []permissionRow{{1, all, `[""]`}},
+			tokenAnswers{"zone1.example", "zone1.example", "", "403", "403", 403, 403, 403, 403, 404, 404, 403, 403, 403, 404}},
+		{"empty type next to a valid one", []permissionRow{{1, all, `["","TXT"]`}}, normal},
 		// As before: every permission lets the token read the zone itself.
 		{"no actions", []permissionRow{{1, `[]`, txt}},
-			tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403}},
+			tokenAnswers{"txt1 zone1.example", "txt1 zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403, 403, 403, 403}},
 		{"no actions and no types", []permissionRow{{1, `[]`, `[]`}},
-			tokenAnswers{"zone1.example", "zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403}},
+			tokenAnswers{"zone1.example", "zone1.example", "403", "403", "403", 403, 403, 403, 403, 403, 403, 403, 403, 403, 403}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := answersForRows(t, tc.rows); got != tc.want {
 				t.Errorf("got  %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestInvalidPermissionValuesAreRefused: the admin API stores no permission
+// with an empty or unknown value, wherever it is in the list.
+func TestInvalidPermissionValuesAreRefused(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newMatrixEnv(t)
+	const list, txt = `["list_records"]`, `["TXT"]`
+	for _, tc := range []struct{ actions, types, message string }{
+		{list, `[""]`, `Invalid record type: ""`},
+		{list, `["","TXT"]`, `Invalid record type: ""`},
+		{list, `["TXT",""]`, `Invalid record type: ""`},
+		{list, `["","SPF"]`, `Invalid record type: ""`},
+		{list, `["TXT","TXXT"]`, `Invalid record type: "TXXT"`},
+		{`[""]`, txt, `Invalid action: ""`},
+		{`["list_records",""]`, txt, `Invalid action: ""`},
+		{`["","create_zone"]`, txt, `Invalid action: ""`},
+	} {
+		for path, body := range map[string]string{
+			"/admin/api/tokens": fmt.Sprintf(`{"name":"new","zones":[%d],"actions":%s,"record_types":%s}`, e.otherZone, tc.actions, tc.types),
+			fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID): fmt.Sprintf(
+				`{"zone_id":%d,"allowed_actions":%s,"record_types":%s}`, e.otherZone, tc.actions, tc.types),
+		} {
+			status, answer := e.do(roleAdmin, http.MethodPost, path, body)
+			var got struct{ Message string }
+			if err := json.Unmarshal(answer, &got); err != nil || status != http.StatusBadRequest || got.Message != tc.message {
+				t.Errorf("POST %s %s: %d %s, want 400 %s", path, body, status, answer, tc.message)
+			}
+		}
 	}
 }

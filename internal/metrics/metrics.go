@@ -91,7 +91,8 @@ func Init(reg prometheus.Registerer) error {
 }
 
 // RecordRequest increments the requests counter for the given method, path, and status code.
-// The path should be normalized (e.g., "/dnszone/:id" instead of "/dnszone/123").
+// Every new label value creates a series that is never freed: method and path
+// must come from a fixed set (e.g., "/dnszone/:id"), never from the request.
 // Uses atomic.Pointer for lock-free nil checks; Prometheus operations themselves are thread-safe.
 func RecordRequest(method, path, statusCode string) {
 	if counter := requestsTotal.Load(); counter != nil {

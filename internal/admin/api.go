@@ -91,13 +91,13 @@ const debugLogWarning = "Debug logging will expose request/response bodies. Not 
 // instead of producing a token that silently cannot do anything (issue #392).
 // It writes a 400 response and returns false if a value is invalid.
 func validatePermissionValues(w http.ResponseWriter, actions, recordTypes []string) bool {
-	if invalid := auth.ValidateActions(actions); invalid != "" {
+	if invalid, ok := auth.ValidateActions(actions); !ok {
 		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			fmt.Sprintf("Invalid action: %q", invalid),
 			"Valid actions are: "+strings.Join(auth.ValidActionsList(), ", "))
 		return false
 	}
-	if invalid := auth.ValidateRecordTypes(recordTypes); invalid != "" {
+	if invalid, ok := auth.ValidateRecordTypes(recordTypes); !ok {
 		if why, deprecated := auth.DeprecatedRecordTypes[invalid]; deprecated {
 			WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 				fmt.Sprintf("Record type %q can no longer be granted", invalid), why)

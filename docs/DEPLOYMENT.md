@@ -568,7 +568,7 @@ For running on Linux servers without containers, including a Raspberry Pi with a
 
 **Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
 ```bash
-VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 case "$(uname -m)" in
   x86_64)  ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;   # Raspberry Pi 3/4/5 with a 64-bit OS
@@ -886,6 +886,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 - **Automatic backup.** Before migrating an existing database, the proxy writes a copy next to it, for example `/data/proxy.db.v2-backup-20261105T061846.480914501Z` (the old schema version and the UTC time). If the backup cannot be written, nothing is migrated. Backups are not deleted automatically, so remove old ones once the upgrade is confirmed.
 - **Downgrades are refused.** A release started on a database written by a newer release stops with `database schema is newer than this version of bunny-api-proxy supports`. Releases before version tracking (2026.02.1 and 2026.02.2) cannot detect this, so do not start them on a migrated database.
 - The log shows what happened: `database schema migrated from_version=2 to_version=4 backup=...`.
+- **Leftover permissions are removed.** On start, the proxy deletes permissions whose token no longer exists. Versions up to 2026.11.1 could leave them behind when a token was deleted; they grant nothing. The log says how many: `removed permissions of tokens that no longer exist count=2`. If they cannot be removed, for example because the database is read-only, the proxy logs a warning and starts anyway, unless the schema must be migrated. When the schema is migrated too, the backup is made first and still contains them.
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
@@ -1011,6 +1012,8 @@ services:
 ```
 
 **Security note**: In production, restrict access to the metrics listener (port 9090) to authorized monitoring systems only. Do not expose it to the public internet.
+
+**Labels**: `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds` have the labels `method`, `path` and `status`. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
 
 ### Key Metrics to Monitor
 

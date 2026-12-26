@@ -2,10 +2,14 @@ package middleware
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -507,5 +511,135 @@ func TestHTTPLogging_ResponseBodyNotDuplicated(t *testing.T) {
 	// Response should not be duplicated
 	if rec.Body.String() != responseData {
 		t.Errorf("Response body should not be duplicated, expected %q got %q", responseData, rec.Body.String())
+	}
+}
+
+// logEntries returns the JSON log lines by message.
+func logEntries(t *testing.T, logs string) map[string]map[string]any {
+	t.Helper()
+	entries := map[string]map[string]any{}
+	for line := range strings.Lines(logs) {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		msg, _ := entry["msg"].(string)
+		entries[msg] = entry
+	}
+	return entries
+}
+
+// TestHTTPLogging_LongBodies verifies what is logged of a body around the
+// limit, and that handler and client always get all of it.
+func TestHTTPLogging_LongBodies(t *testing.T) {
+	t.Parallel()
+	const marker = "[cut off after 65536 bytes]"
+	exact := strings.Repeat("a", maxLoggedBody)
+	halfChar := strings.Repeat("a", maxLoggedBody-1) + "\u00e9" + "tail"
+	// Cut off, this is no longer JSON and cannot be masked.
+	secret := `{"token":"plaintext-token","name":"` + exact + `"}`
+
+	for _, tc := range []struct {
+		name, body string
+		allowlist  []string
+		want       string
+	}{
+		{"at the limit", exact, nil, exact},
+		{"one byte more", exact + "b", nil, exact + marker},
+		{"character on the limit", halfChar, nil, exact[1:] + marker},
+		{"binary", "\xff\xfe" + exact, nil, "[BINARY: 65536 bytes]" + marker},
+		{"with an allowlist", secret, []string{"name"}, "[not logged: more than 65536 bytes]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			var received string
+			handler := HTTPLogging(logger, tc.allowlist)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read body: %v", err)
+				}
+				received = string(b)
+				// In pieces, as a handler that streams
+				_, _ = io.WriteString(w, tc.body[:10])
+				_, _ = io.WriteString(w, tc.body[10:])
+			}))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(tc.body)))
+
+			if received != tc.body {
+				t.Errorf("handler got %d bytes, want %d", len(received), len(tc.body))
+			}
+			if w.Body.String() != tc.body {
+				t.Errorf("client got %d bytes, want %d", w.Body.Len(), len(tc.body))
+			}
+			entries := logEntries(t, logs.String())
+			for _, msg := range []string{"HTTP Request", "HTTP Response"} {
+				if got, _ := entries[msg]["body"].(string); got != tc.want {
+					t.Errorf("%s: logged %d bytes ending in %q, want %d ending in %q", msg,
+						len(got), got[max(0, len(got)-40):], len(tc.want), tc.want[max(0, len(tc.want)-40):])
+				}
+			}
+		})
+	}
+}
+
+// TestHTTPLogging_ReadError verifies that the handler gets the bytes before a
+// read error and then the same error, as without logging.
+func TestHTTPLogging_ReadError(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int64{10, maxLoggedBody + 10} { // error before and after the logged part
+		answer := func(level slog.Level) string {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: level}))
+			w := httptest.NewRecorder()
+			MaxBodySize(limit)(HTTPLogging(logger, []string{"id"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+					t.Errorf("limit %d at %v: error %v, want *http.MaxBytesError", limit, level, err)
+				}
+				_, _ = fmt.Fprintf(w, "%d bytes, then %v", len(b), err)
+			}))).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(strings.Repeat("a", 2*maxLoggedBody))))
+			if strings.Contains(logs.String(), "aaaa") {
+				t.Errorf("limit %d at %v: an incomplete body is logged although it cannot be masked", limit, level)
+			}
+			return w.Body.String()
+		}
+		if info, debug := answer(slog.LevelInfo), answer(slog.LevelDebug); info != debug {
+			t.Errorf("limit %d: handler sees %q at info, %q at debug", limit, info, debug)
+		}
+	}
+}
+
+// TestRequestLogging verifies that only method, path and size are logged,
+// only at debug level, and that the body is not touched.
+func TestRequestLogging(t *testing.T) {
+	t.Parallel()
+	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: level}))
+		req := httptest.NewRequest(http.MethodPost, "/test?q=query", strings.NewReader("content"))
+		req.Header.Set("X-Custom", "header")
+		body := req.Body
+		RequestLogging(logger)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if r.Body != body {
+				t.Error("the body was replaced")
+			}
+		})).ServeHTTP(httptest.NewRecorder(), req)
+
+		if level == slog.LevelInfo {
+			if logs.Len() != 0 {
+				t.Errorf("logged at info level: %s", logs.String())
+			}
+			continue
+		}
+		entry := logEntries(t, logs.String())["HTTP Request received"]
+		delete(entry, "time")
+		want := map[string]any{"level": "DEBUG", "msg": "HTTP Request received", "request_id": "",
+			"method": "POST", "url": "/test", "content_length": 7.0}
+		if !reflect.DeepEqual(entry, want) {
+			t.Errorf("logged %v, want %v", entry, want)
+		}
 	}
 }

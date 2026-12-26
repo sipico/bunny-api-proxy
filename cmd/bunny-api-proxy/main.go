@@ -63,6 +63,10 @@ const (
 	serverShutdownTimeout = 45 * time.Second
 )
 
+// maxHeaderBytes limits the request line and headers together (431 above it).
+// Go's default is 1 MB; requests to this API need a few hundred bytes.
+const maxHeaderBytes = 32 << 10
+
 func main() {
 	// Handle health check subcommand for distroless container health checks
 	if len(os.Args) > 1 && os.Args[1] == "health" { // coverage-ignore: health subcommand only used in container HEALTHCHECK
@@ -224,9 +228,14 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 6. Create proxy handler and router
 	proxyHandler := proxy.NewHandler(bunnyClient, logger)
 	proxyAuthenticator := auth.NewAuthenticator(store, bootstrapService)
-	// Chain authentication and permission checking middleware
+	// Chain authentication and permission checking middleware. Debug logging of
+	// headers and bodies sits in between: only for authenticated requests, but
+	// also for those the permission check refuses. No allowlist: the only
+	// secrets in the DNS API are the environment variables of Script records,
+	// which are always masked.
+	debugLogging := appmiddleware.HTTPLogging(logger, nil)
 	proxyAuthChain := func(next http.Handler) http.Handler {
-		return proxyAuthenticator.Authenticate(proxyAuthenticator.CheckPermissions(next))
+		return proxyAuthenticator.Authenticate(debugLogging(proxyAuthenticator.CheckPermissions(next)))
 	}
 	proxyRouter := proxy.NewRouter(proxyHandler, proxyAuthChain, logger)
 
@@ -271,22 +280,24 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 // createServer creates and returns an HTTP server with the given configuration
 func createServer(cfg *config.Config, handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr:         cfg.ListenAddr,
-		Handler:      handler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: serverWriteTimeout,
-		IdleTimeout:  60 * time.Second,
+		Addr:           cfg.ListenAddr,
+		Handler:        handler,
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   serverWriteTimeout,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
 	}
 }
 
 // createMetricsServer creates and returns an HTTP server for metrics on the internal listener
 func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr:         cfg.MetricsListenAddr,
-		Handler:      handler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:           cfg.MetricsListenAddr,
+		Handler:        handler,
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   15 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
 	}
 }
 

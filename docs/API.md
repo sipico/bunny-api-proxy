@@ -308,7 +308,10 @@ curl -X POST http://localhost:8080/admin/api/loglevel \
 }
 ```
 
-The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged in full.
+The `warning` field (and a `WARN` server log line) appears only when the level is set to `debug`. Debug logs mask admin API bodies with an allowlist (plaintext tokens are never logged), but DNS record values and bunny.net payloads are logged. Of these, only the `EnviromentalVariables` of a record are masked, because they can be secrets of an edge script.
+
+- **Before authentication** only the method, path and size of a request are logged (`HTTP Request received`). Headers and bodies are logged only for requests with a valid key (`HTTP Request`, `HTTP Response`), also when the token's permissions do not allow them.
+- **Long bodies:** at most 64 KB of a request or response body is logged; the rest is replaced by `[cut off after 65536 bytes]`. Admin API bodies above 64 KB are not logged, because they cannot be masked reliably. The bunny.net payloads (`Bunny API request`, `Bunny API response`) are not cut off.
 
 ---
 
@@ -697,6 +700,10 @@ A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API (
   "error": "internal server error"
 }
 ```
+
+**431 Request Header Fields Too Large**
+
+The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
 
 ### Upstream API Errors
 

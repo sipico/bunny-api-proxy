@@ -11,15 +11,18 @@ import (
 
 // NewRouter creates a Chi router with all proxy endpoints.
 // The authMiddleware parameter should be auth.Middleware(validator).
-// The logger parameter is used for debug logging of HTTP requests/responses.
+// The logger parameter is used for debug logging of requests before they are
+// authenticated: method, path and size. Headers and bodies are logged by
+// middleware.HTTPLogging, which belongs in authMiddleware, right after the
+// authentication (see initializeComponents).
 func NewRouter(handler *Handler, authMiddleware func(http.Handler) http.Handler, logger *slog.Logger) http.Handler {
 	r := chi.NewRouter()
 
 	// Apply middlewares in order
-	r.Use(middleware.RequestID)                // Add request ID first
-	r.Use(middleware.HTTPLogging(logger, nil)) // Log with no allowlist (DNS API has no secrets)
-	r.Use(middleware.MaxBodySize(1 << 20))     // 1MB limit
-	r.Use(authMiddleware)                      // Auth after logging
+	r.Use(middleware.RequestID)              // Add request ID first
+	r.Use(middleware.MaxBodySize(1 << 20))   // 1MB limit, before anything reads the body
+	r.Use(middleware.RequestLogging(logger)) // Method, path and size only
+	r.Use(authMiddleware)                    // Auth after logging
 
 	// Wire handler methods to routes
 	r.Get("/dnszone", handler.HandleListZones)

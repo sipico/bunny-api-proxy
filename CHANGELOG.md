@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## Release 2026.12.1
+
+**Release Date:** December 26, 2026
+
+A security release: please upgrade. It fixes three problems that need no token, and brings the proxy much closer to bunny.net's API. Some answers changed, so read **Fixes** if you use the proxy with your own scripts.
+
+### Security
+- **Anyone who could reach the proxy could fill its memory**, without a token, until it was killed ([GHSA-p99c-vjrq-f5hx](https://github.com/sipico/bunny-api-proxy/security/advisories/GHSA-p99c-vjrq-f5hx), 2026.02.2 and 2026.11.1). The request metrics kept every URL and method that was ever requested. Now the label `path` is the route (`/dnszone/:id`, as before) or `unmatched`, and an unknown method counts as `other`. The URL and headers of a request are together limited to about 32 KB (`431` above it).
+- **Requests that were broken off could switch off database settings** until the next restart ([GHSA-8wjr-jqrv-x6vg](https://github.com/sipico/bunny-api-proxy/security/advisories/GHSA-8wjr-jqrv-x6vg), all earlier releases). After that, deleting a token left its permissions in the database, with which a later version could refuse to start, and lock conflicts failed at once. Nobody gained access. Now every database connection gets its settings, and leftover permissions are removed at startup; the log says how many.
+- **With log level `debug`, large requests without a token could fill the memory and the log** ([GHSA-j4wr-qf6w-f2q4](https://github.com/sipico/bunny-api-proxy/security/advisories/GHSA-j4wr-qf6w-f2q4), 2026.02.2 and 2026.11.1). The default level `info` is not affected. Now headers and bodies are logged only after authentication, at most 64 KB of each body. Before authentication there is one new line, `HTTP Request received`, with method, path and size.
+- **Debug logs no longer show the environment variables of edge scripts** (`EnviromentalVariables` of a record), cookies or `Proxy-Authorization`. If you used debug logging with such records, check your old logs and change the values that were secret.
+- **An empty record type in a permission matches nothing.** Up to 2026.11.1 the API accepted `""` as record type, and such a permission matched records of a type that the proxy does not know. The admin API now refuses empty record types and actions with `400`.
 
 ### Fixes
 - **Importing records (`POST /dnszone/{id}/import`) answers the real counts.** The answer now has bunny.net's fields `RecordsSuccessful`, `RecordsFailed` and `RecordsSkipped`. Before, it had `TotalRecordsParsed`, `Created`, `Failed` and `Skipped`, which bunny.net does not send, so they were always 0, also when records were imported or failed. A client that reads the old names must change to the new ones.

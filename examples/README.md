@@ -165,7 +165,7 @@ sudo nano /etc/bunny-api-proxy/.env
 
 ```bash
 # Option A: Download a release binary (linux amd64 or arm64, from 2026.11.1)
-VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 case "$(uname -m)" in
   x86_64)  ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;   # Raspberry Pi 3/4/5 with a 64-bit OS

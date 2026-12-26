@@ -16,9 +16,9 @@ func (h *Handler) NewRouter() chi.Router {
 	}
 
 	// Middleware (order matters). Panics are handled by the main router.
-	r.Use(internalMiddleware.RequestID)                             // Request ID first
-	r.Use(internalMiddleware.HTTPLogging(h.logger, adminAllowlist)) // Logging with allowlist
-	r.Use(internalMiddleware.MaxBodySize(1 << 20))                  // 1MB limit
+	r.Use(internalMiddleware.RequestID)                // Request ID first
+	r.Use(internalMiddleware.MaxBodySize(1 << 20))     // 1MB limit, before anything reads the body
+	r.Use(internalMiddleware.RequestLogging(h.logger)) // Method, path and size only
 
 	// Public endpoints (no auth)
 	r.Get("/health", h.HandleHealth)
@@ -27,6 +27,8 @@ func (h *Handler) NewRouter() chi.Router {
 	// Admin API (token auth)
 	r.Route("/api", func(r chi.Router) {
 		r.Use(h.TokenAuthMiddleware)
+		// Headers and bodies, with allowlist: only of authenticated requests
+		r.Use(internalMiddleware.HTTPLogging(h.logger, adminAllowlist))
 
 		// Whoami endpoint - available to any authenticated token
 		r.Get("/whoami", h.HandleWhoami)

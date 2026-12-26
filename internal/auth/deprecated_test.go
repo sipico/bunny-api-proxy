@@ -36,10 +36,10 @@ func TestSPFPermissionFailsClosed(t *testing.T) {
 
 func TestDeprecatedRecordTypes(t *testing.T) {
 	t.Parallel()
-	if got := ValidateRecordTypes([]string{"TXT", "SPF"}); got != "SPF" {
+	if got, ok := ValidateRecordTypes([]string{"TXT", "SPF"}); ok || got != "SPF" {
 		t.Errorf("ValidateRecordTypes accepted SPF (got %q)", got)
 	}
-	if got := ValidateRecordTypes([]string{"Redirect", "SVCB", "HTTPS", "TLSA"}); got != "" {
+	if got, ok := ValidateRecordTypes([]string{"Redirect", "SVCB", "HTTPS", "TLSA"}); !ok {
 		t.Errorf("ValidateRecordTypes rejected spec type %q", got)
 	}
 	if w := DeprecatedRecordTypeWarnings([]string{"TXT", "SPF", "A"}); len(w) != 1 {
