@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -751,6 +752,17 @@ func TestLoggingTransport_LogsAllResponseHeaders(t *testing.T) {
 	}
 }
 
+// withRequestID returns req with a context that has the request ID, as the
+// middleware sets it for a request of a client.
+func withRequestID(req *http.Request, id string) *http.Request {
+	incoming := httptest.NewRequest(http.MethodGet, "/", nil)
+	incoming.Header.Set("X-Request-ID", id)
+	middleware.RequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		req = req.WithContext(r.Context())
+	})).ServeHTTP(httptest.NewRecorder(), incoming)
+	return req
+}
+
 // TestLoggingTransport_IncludesRequestID tests that request ID from context is included in all logs.
 func TestLoggingTransport_IncludesRequestID(t *testing.T) {
 	t.Parallel()
@@ -779,8 +791,7 @@ func TestLoggingTransport_IncludesRequestID(t *testing.T) {
 	}
 
 	// Add request ID to context (simulate middleware)
-	ctx := context.WithValue(req.Context(), middleware.GetRequestIDContextKey(), testID)
-	req = req.WithContext(ctx)
+	req = withRequestID(req, testID)
 
 	// Execute transport
 	_, err = lt.RoundTrip(req)
@@ -885,8 +896,7 @@ func TestLoggingTransport_RequestIDInErrorLog(t *testing.T) {
 		t.Fatalf("Failed to create request: %v", err)
 	}
 
-	ctx := context.WithValue(req.Context(), middleware.GetRequestIDContextKey(), testID)
-	req = req.WithContext(ctx)
+	req = withRequestID(req, testID)
 
 	// Execute transport (will error)
 	_, returnedErr := lt.RoundTrip(req)

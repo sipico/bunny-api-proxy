@@ -128,7 +128,7 @@ func doHealthCheck(url string) int {
 type serverComponents struct {
 	logger           *slog.Logger
 	logLevel         *slog.LevelVar
-	store            storage.Storage
+	store            *storage.SQLiteStorage
 	bunnyClient      *bunny.Client
 	bootstrapService *auth.BootstrapService
 	proxyRouter      http.Handler
@@ -388,7 +388,7 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyHandler returns OK if the service is ready to serve requests (DB connected)
-func readyHandler(store storage.Storage) http.HandlerFunc {
+func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Check database connectivity with a lightweight ping
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

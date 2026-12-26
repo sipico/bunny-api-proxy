@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 )
 
@@ -75,15 +77,17 @@ func NoRedirects(client *http.Client) *http.Client {
 }
 
 // readBody reads the whole answer to req.
-//   - A 3xx gives a *RedirectError, a 429 a *RateLimitError, whatever the body.
+//   - A status that is not an answer of the API (see isUnusable) gives an
+//     *UnusableStatusError, without reading the body.
+//   - A 429 gives a *RateLimitError, without reading the body.
 //   - An answer above MaxResponseSize gives a *TooLargeError, never a part of
 //     the answer.
 //   - An answer that breaks off gives a *url.Error, the type http.Client uses
 //     for every other failure of the connection. The errors below it depend on
 //     the HTTP version: HTTP/2 has its own, unexported types.
 func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
-	if isRedirect(resp.StatusCode) {
-		return nil, &RedirectError{StatusCode: resp.StatusCode}
+	if isUnusable(resp.StatusCode) {
+		return nil, &UnusableStatusError{StatusCode: resp.StatusCode}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, &RateLimitError{RetryAfter: checkedRetryAfter(resp.Header.Get("Retry-After"))}
@@ -98,742 +102,104 @@ func readBody(req *http.Request, resp *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-// isRedirect returns true for every 3xx status code.
-func isRedirect(statusCode int) bool {
-	return statusCode >= 300 && statusCode < 400
+// decodeAnswer reads the JSON body of an answer into the value v points to. It
+// returns an *UnreadableAnswerError if it cannot.
+func decodeAnswer(statusCode int, body []byte, v any) error {
+	err := json.Unmarshal(body, v)
+	if err == nil && string(bytes.TrimSpace(body)) == "null" { // leaves v as it is
+		err = errors.New("the answer is null")
+	}
+	if err != nil {
+		return &UnreadableAnswerError{StatusCode: statusCode, Err: err}
+	}
+	return nil
 }
 
-// ListZones retrieves all DNS zones, optionally filtered.
-// Returns the full paginated response.
-func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZonesResponse, error) {
-	// Use defaults if opts is nil
-	if opts == nil {
-		opts = &ListZonesOptions{}
-	}
-
-	// Build URL with query parameters
-	query := url.Values{}
-
-	if opts.Page > 0 {
-		query.Set("page", strconv.Itoa(opts.Page))
-	}
-
-	if opts.PerPage > 0 {
-		query.Set("perPage", strconv.Itoa(opts.PerPage))
-	}
-
-	if opts.Search != "" {
-		query.Set("search", opts.Search)
-	}
-
-	endpoint := c.baseURL + "/dnszone"
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
-	}
-
-	// Create request
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	// Set authentication header
-	req.Header.Set("AccessKey", c.apiKey)
-
-	// Execute request
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	// Read response body
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle error responses
-	if resp.StatusCode != http.StatusOK {
-		return nil, parseError(resp.StatusCode, body)
-	}
-
-	// Decode successful response
-	var result ListZonesResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
-	}
-
-	return &result, nil
+// isUnusable returns true for a status with which bunny.net's API never
+// answers: every 3xx, and 1xx. The only 1xx that http.Client returns is 101
+// (Switching Protocols). Its body is the open connection, which no deadline
+// ends.
+func isUnusable(statusCode int) bool {
+	return statusCode < 200 || (statusCode >= 300 && statusCode < 400)
 }
 
-// ListRecords retrieves one page of a zone's DNS records with bunny.net's
-// GET /dnszone/{zoneId}/records, optionally filtered by type and search text.
-func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecordsOptions) (*ListRecordsResponse, error) {
-	if opts == nil {
-		opts = &ListRecordsOptions{}
-	}
-	query := url.Values{}
-	if opts.Page > 0 {
-		query.Set("page", strconv.Itoa(opts.Page))
-	}
-	if opts.PerPage > 0 {
-		query.Set("perPage", strconv.Itoa(opts.PerPage))
-	}
-	if opts.Type != nil {
-		query.Set("type", strconv.Itoa(*opts.Type))
-	}
-	if opts.Search != "" {
-		query.Set("search", opts.Search)
-	}
-	endpoint := fmt.Sprintf("%s/dnszone/%d/records", c.baseURL, zoneID)
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
+// request is one call of a bunny.net endpoint, see Client.do.
+type request struct {
+	method, path string
+	query        url.Values
+
+	// The body: json is encoded, raw is sent as it is with contentType, if
+	// any. Without both the request has no body.
+	json        any
+	raw         io.Reader
+	contentType string
+
+	// action is what the log says when the request cannot be sent: "failed to
+	// <action>". Without it, no error of do gets such a text in front.
+	action string
+	// plain404 is for an endpoint without a zone: a 404 is an error like any
+	// other, with bunny.net's own text, not ErrNotFound.
+	plain404 bool
+}
+
+// answer is an answer with a status that the caller of Client.do expects.
+type answer struct {
+	statusCode int
+	header     http.Header
+	body       []byte
+}
+
+// do sends a request once and reads the whole answer. Any status that is not
+// in success gives an error, see readBody and parseError.
+func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, error) {
+	failed := func(action string, err error) error {
+		if r.action == "" {
+			return err
+		}
+		return fmt.Errorf("failed to %s: %w", action, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, contentType := r.raw, r.contentType
+	if r.json != nil {
+		encoded, err := json.Marshal(r.json)
+		if err != nil {
+			return nil, failed("marshal request", err)
+		}
+		body, contentType = bytes.NewReader(encoded), "application/json"
+	}
+	endpoint := c.baseURL + r.path
+	if len(r.query) > 0 {
+		endpoint += "?" + r.query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, endpoint, body)
 	if err != nil {
-		return nil, err
+		return nil, failed("create request", err)
 	}
 	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, parseError(resp.StatusCode, body)
-	}
-	var result ListRecordsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
-	}
-	return &result, nil
-}
-
-// GetZone retrieves a single DNS zone by ID, including all its records.
-func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
-	url := fmt.Sprintf("%s/dnszone/%d", c.baseURL, id)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusOK {
-		var zone Zone
-		if err := json.Unmarshal(body, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
-		}
-		return &zone, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	// Use generic error parser for all other cases (including 401)
-	return nil, parseError(resp.StatusCode, body)
-}
-
-// AddRecord adds a new DNS record to a zone.
-func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequest) (*Record, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/records", c.baseURL, zoneID)
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusCreated {
-		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
-		}
-		return &record, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	// Use generic error parser for all other cases (including 401)
-	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// UpdateRecord updates an existing DNS record in a zone. The spec has the
-// record's ID in the body too; only the one in the path is sent, and the real
-// API accepts that.
-func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *AddRecordRequest) (*Record, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/records/%d", c.baseURL, zoneID, recordID)
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusOK {
-		var record Record
-		if err := json.Unmarshal(respBody, &record); err != nil {
-			return nil, fmt.Errorf("failed to decode record: %w", err)
-		}
-		return &record, nil
-	}
-
-	if resp.StatusCode == http.StatusNoContent {
-		// 204 No Content - success with no response body (real bunny.net API behavior)
-		return nil, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	// Use generic error parser for all other cases (including 401)
-	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// DeleteRecord removes a DNS record from the specified zone.
-func (c *Client) DeleteRecord(ctx context.Context, zoneID, recordID int64) error {
-	url := fmt.Sprintf("%s/dnszone/%d/records/%d", c.baseURL, zoneID, recordID)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
-	if err != nil {
-		return err
-	}
-
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusNoContent {
-		return nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return ErrNotFound
-	}
-
-	// Use generic error parser for all other cases (including 401)
-	return parseError(resp.StatusCode, body)
-}
-
-// CreateZone creates a new DNS zone.
-// POST /dnszone
-func (c *Client) CreateZone(ctx context.Context, domain string) (*Zone, error) {
-	url := fmt.Sprintf("%s/dnszone", c.baseURL)
-
-	req := &CreateZoneRequest{
-		Domain: domain,
-	}
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusCreated {
-		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to decode zone: %w", err)
-		}
-		return &zone, nil
-	}
-
-	// Use generic error parser for all other cases (including 401, 400, 409)
-	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// DeleteZone deletes a DNS zone by ID.
-// DELETE /dnszone/{id}
-func (c *Client) DeleteZone(ctx context.Context, id int64) error {
-	url := fmt.Sprintf("%s/dnszone/%d", c.baseURL, id)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
-	if err != nil {
-		return err
-	}
-
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return err
-	}
-
-	// Handle specific status codes
-	if resp.StatusCode == http.StatusNoContent {
-		return nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return ErrNotFound
-	}
-
-	// Use generic error parser for all other cases (including 401)
-	return parseError(resp.StatusCode, body)
-
-}
-
-// UpdateZone updates zone-level settings.
-func (c *Client) UpdateZone(ctx context.Context, id int64, req *UpdateZoneRequest) (*Zone, error) {
-	url := fmt.Sprintf("%s/dnszone/%d", c.baseURL, id)
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to update zone: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var zone Zone
-		if err := json.Unmarshal(respBody, &zone); err != nil {
-			return nil, fmt.Errorf("failed to parse zone: %w", err)
-		}
-		return &zone, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// CheckZoneAvailability checks if a domain name is available to be added as a DNS zone.
-func (c *Client) CheckZoneAvailability(ctx context.Context, name string) (*CheckAvailabilityResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/checkavailability", c.baseURL)
-
-	reqBody := &CheckAvailabilityRequest{Name: name}
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check availability: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result CheckAvailabilityResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// ImportRecords imports DNS records from BIND zone file format.
-// The body is forwarded as-is to the bunny.net API.
-func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader, contentType string) (*ImportRecordsResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/import", c.baseURL, zoneID)
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
 	if contentType != "" {
-		httpReq.Header.Set("Content-Type", contentType)
+		req.Header.Set("Content-Type", contentType)
 	}
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to import records: %w", err)
+		return nil, failed(r.action, err)
 	}
 	defer func() {
 		//nolint:errcheck
 		resp.Body.Close()
 	}()
-
-	respBody, err := readBody(httpReq, resp)
+	respBody, err := readBody(req, resp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, failed("read response", err)
 	}
 
-	if resp.StatusCode == http.StatusOK {
-		var result ImportRecordsResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
+	switch {
+	case slices.Contains(success, resp.StatusCode):
+		return &answer{resp.StatusCode, resp.Header, respBody}, nil
+	case resp.StatusCode == http.StatusNotFound && !r.plain404:
 		return nil, ErrNotFound
 	}
-
 	return nil, parseError(resp.StatusCode, respBody)
-}
-
-// ExportRecords exports DNS records in BIND zone file format.
-func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (*ExportRecordsResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/export", c.baseURL, zoneID)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to export records: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		return &ExportRecordsResponse{ZoneFile: body, ContentDisposition: resp.Header.Get("Content-Disposition")}, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
-}
-
-// EnableDNSSEC enables DNSSEC for a DNS zone.
-func (c *Client) EnableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/dnssec", c.baseURL, zoneID)
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to enable DNSSEC: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
-}
-
-// DisableDNSSEC disables DNSSEC for a DNS zone.
-func (c *Client) DisableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/dnssec", c.baseURL, zoneID)
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to disable DNSSEC: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result DNSSECResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
-}
-
-// IssueCertificate triggers issuance of a wildcard SSL certificate for a zone.
-func (c *Client) IssueCertificate(ctx context.Context, zoneID int64, domain string) error {
-	url := fmt.Sprintf("%s/dnszone/%d/certificate/issue", c.baseURL, zoneID)
-
-	reqBody := struct {
-		Domain string `json:"Domain"`
-	}{Domain: domain}
-
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("failed to issue certificate: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	respBody, err := readBody(httpReq, resp)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		return nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return ErrNotFound
-	}
-
-	return parseError(resp.StatusCode, respBody)
-}
-
-// GetZoneStatistics retrieves DNS query statistics for a zone.
-func (c *Client) GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*ZoneStatisticsResponse, error) {
-	endpoint := fmt.Sprintf("%s/dnszone/%d/statistics", c.baseURL, zoneID)
-
-	// Add query parameters if provided
-	query := url.Values{}
-	if dateFrom != "" {
-		query.Set("dateFrom", dateFrom)
-	}
-	if dateTo != "" {
-		query.Set("dateTo", dateTo)
-	}
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get statistics: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result ZoneStatisticsResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
 }
 
 // parseError parses API error responses and returns an appropriate error.
@@ -862,98 +228,252 @@ func parseError(statusCode int, body []byte) error {
 	default:
 		// Try to parse as structured error
 		var apiErr APIError
-		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Message != "" {
+		if err := json.Unmarshal(body, &apiErr); err != nil {
+			apiErr = APIError{}
+		}
+		if apiErr.Message != "" {
 			apiErr.StatusCode = statusCode
 			return &apiErr
 		}
-		// Fall back to an error with only the status
+		// Fall back to an error with only the status and the key, if any
 		if statusCode >= 500 {
 			return &ServerError{StatusCode: statusCode}
 		}
-		return &UnexpectedStatusError{StatusCode: statusCode}
+		return &UnexpectedStatusError{StatusCode: statusCode, ErrorKey: apiErr.ErrorKey}
 	}
+}
+
+// decoded turns the result of Client.do into the value in its JSON body.
+func decoded[T any](a *answer, err error) (*T, error) {
+	if err != nil {
+		return nil, err
+	}
+	var v T
+	if err := decodeAnswer(a.statusCode, a.body, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// listQuery returns the query parameters that the lists of zones and records
+// share. It leaves out what is not given.
+func listQuery(page, perPage int, search string) url.Values {
+	query := url.Values{}
+	if page > 0 {
+		query.Set("page", strconv.Itoa(page))
+	}
+	if perPage > 0 {
+		query.Set("perPage", strconv.Itoa(perPage))
+	}
+	if search != "" {
+		query.Set("search", search)
+	}
+	return query
+}
+
+// ListZones retrieves all DNS zones, optionally filtered.
+// Returns the full paginated response.
+func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZonesResponse, error) {
+	if opts == nil {
+		opts = &ListZonesOptions{}
+	}
+	return decoded[ListZonesResponse](c.do(ctx, request{
+		method:   http.MethodGet,
+		path:     "/dnszone",
+		query:    listQuery(opts.Page, opts.PerPage, opts.Search),
+		plain404: true,
+	}, http.StatusOK))
+}
+
+// ListRecords retrieves one page of a zone's DNS records with bunny.net's
+// GET /dnszone/{zoneId}/records, optionally filtered by type and search text.
+func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecordsOptions) (*ListRecordsResponse, error) {
+	if opts == nil {
+		opts = &ListRecordsOptions{}
+	}
+	query := listQuery(opts.Page, opts.PerPage, opts.Search)
+	if opts.Type != nil {
+		query.Set("type", strconv.Itoa(*opts.Type))
+	}
+	return decoded[ListRecordsResponse](c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d/records", zoneID),
+		query:  query,
+	}, http.StatusOK))
+}
+
+// GetZone retrieves a single DNS zone by ID, including all its records.
+func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
+	return decoded[Zone](c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d", id),
+	}, http.StatusOK))
+}
+
+// AddRecord adds a new DNS record to a zone.
+func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequest) (*Record, error) {
+	return decoded[Record](c.do(ctx, request{
+		method: http.MethodPut,
+		path:   fmt.Sprintf("/dnszone/%d/records", zoneID),
+		json:   req,
+	}, http.StatusCreated))
+}
+
+// UpdateRecord updates an existing DNS record in a zone. The spec has the
+// record's ID in the body too; only the one in the path is sent, and the real
+// API accepts that. The real API answers 204 without a body; the result is
+// then nil.
+func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID int64, req *AddRecordRequest) (*Record, error) {
+	a, err := c.do(ctx, request{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/dnszone/%d/records/%d", zoneID, recordID),
+		json:   req,
+	}, http.StatusOK, http.StatusNoContent)
+	if err == nil && a.statusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	return decoded[Record](a, err)
+}
+
+// DeleteRecord removes a DNS record from the specified zone.
+func (c *Client) DeleteRecord(ctx context.Context, zoneID, recordID int64) error {
+	_, err := c.do(ctx, request{
+		method: http.MethodDelete,
+		path:   fmt.Sprintf("/dnszone/%d/records/%d", zoneID, recordID),
+	}, http.StatusNoContent)
+	return err
+}
+
+// CreateZone creates a new DNS zone.
+// POST /dnszone
+func (c *Client) CreateZone(ctx context.Context, domain string) (*Zone, error) {
+	return decoded[Zone](c.do(ctx, request{
+		method:   http.MethodPost,
+		path:     "/dnszone",
+		json:     CreateZoneRequest{Domain: domain},
+		plain404: true,
+	}, http.StatusCreated))
+}
+
+// DeleteZone deletes a DNS zone by ID.
+// DELETE /dnszone/{id}
+func (c *Client) DeleteZone(ctx context.Context, id int64) error {
+	_, err := c.do(ctx, request{
+		method: http.MethodDelete,
+		path:   fmt.Sprintf("/dnszone/%d", id),
+	}, http.StatusNoContent)
+	return err
+}
+
+// UpdateZone updates zone-level settings.
+func (c *Client) UpdateZone(ctx context.Context, id int64, req *UpdateZoneRequest) (*Zone, error) {
+	return decoded[Zone](c.do(ctx, request{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/dnszone/%d", id),
+		json:   req,
+		action: "update zone",
+	}, http.StatusOK))
+}
+
+// CheckZoneAvailability checks if a domain name is available to be added as a DNS zone.
+func (c *Client) CheckZoneAvailability(ctx context.Context, name string) (*CheckAvailabilityResponse, error) {
+	return decoded[CheckAvailabilityResponse](c.do(ctx, request{
+		method:   http.MethodPost,
+		path:     "/dnszone/checkavailability",
+		json:     CheckAvailabilityRequest{Name: name},
+		action:   "check availability",
+		plain404: true,
+	}, http.StatusOK))
+}
+
+// ImportRecords imports DNS records from BIND zone file format.
+// The body is forwarded as-is to the bunny.net API.
+func (c *Client) ImportRecords(ctx context.Context, zoneID int64, body io.Reader, contentType string) (*ImportRecordsResponse, error) {
+	return decoded[ImportRecordsResponse](c.do(ctx, request{
+		method:      http.MethodPost,
+		path:        fmt.Sprintf("/dnszone/%d/import", zoneID),
+		raw:         body,
+		contentType: contentType,
+		action:      "import records",
+	}, http.StatusOK))
+}
+
+// ExportRecords exports DNS records in BIND zone file format.
+func (c *Client) ExportRecords(ctx context.Context, zoneID int64) (*ExportRecordsResponse, error) {
+	a, err := c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d/export", zoneID),
+		action: "export records",
+	}, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return &ExportRecordsResponse{ZoneFile: a.body, ContentDisposition: a.header.Get("Content-Disposition")}, nil
+}
+
+// EnableDNSSEC enables DNSSEC for a DNS zone.
+func (c *Client) EnableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECResponse, error) {
+	return decoded[DNSSECResponse](c.do(ctx, request{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/dnszone/%d/dnssec", zoneID),
+		action: "enable DNSSEC",
+	}, http.StatusOK))
+}
+
+// DisableDNSSEC disables DNSSEC for a DNS zone.
+func (c *Client) DisableDNSSEC(ctx context.Context, zoneID int64) (*DNSSECResponse, error) {
+	return decoded[DNSSECResponse](c.do(ctx, request{
+		method: http.MethodDelete,
+		path:   fmt.Sprintf("/dnszone/%d/dnssec", zoneID),
+		action: "disable DNSSEC",
+	}, http.StatusOK))
+}
+
+// IssueCertificate triggers issuance of a wildcard SSL certificate for a zone.
+func (c *Client) IssueCertificate(ctx context.Context, zoneID int64, domain string) error {
+	_, err := c.do(ctx, request{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/dnszone/%d/certificate/issue", zoneID),
+		json: struct {
+			Domain string `json:"Domain"`
+		}{domain},
+		action: "issue certificate",
+	}, http.StatusOK)
+	return err
+}
+
+// GetZoneStatistics retrieves DNS query statistics for a zone.
+func (c *Client) GetZoneStatistics(ctx context.Context, zoneID int64, dateFrom, dateTo string) (*ZoneStatisticsResponse, error) {
+	query := url.Values{}
+	if dateFrom != "" {
+		query.Set("dateFrom", dateFrom)
+	}
+	if dateTo != "" {
+		query.Set("dateTo", dateTo)
+	}
+	return decoded[ZoneStatisticsResponse](c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d/statistics", zoneID),
+		query:  query,
+		action: "get statistics",
+	}, http.StatusOK))
 }
 
 // TriggerDNSScan starts a DNS record scan of a zone or a domain.
 func (c *Client) TriggerDNSScan(ctx context.Context, req *DNSScanRequest) (*DNSScanTriggerResponse, error) {
-	url := fmt.Sprintf("%s/dnszone/records/scan", c.baseURL)
-
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("AccessKey", c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to trigger DNS scan: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(httpReq, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result DNSScanTriggerResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
+	return decoded[DNSScanTriggerResponse](c.do(ctx, request{
+		method: http.MethodPost,
+		path:   "/dnszone/records/scan",
+		json:   req,
+		action: "trigger DNS scan",
+	}, http.StatusOK))
 }
 
 // GetDNSScanResult retrieves the latest DNS record scan result.
 func (c *Client) GetDNSScanResult(ctx context.Context, zoneID int64) (*DNSScanResult, error) {
-	url := fmt.Sprintf("%s/dnszone/%d/records/scan", c.baseURL, zoneID)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("AccessKey", c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get scan result: %w", err)
-	}
-	defer func() {
-		//nolint:errcheck
-		resp.Body.Close()
-	}()
-
-	body, err := readBody(req, resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusOK {
-		var result DNSScanResult
-		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-		return &result, nil
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	return nil, parseError(resp.StatusCode, body)
+	return decoded[DNSScanResult](c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d/records/scan", zoneID),
+		action: "get scan result",
+	}, http.StatusOK))
 }

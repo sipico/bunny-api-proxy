@@ -42,15 +42,12 @@ func (h *Handler) zoneWarnings(ctx context.Context, zoneIDs []int64) []string {
 	zoneIDs = slices.Clone(zoneIDs)
 	slices.Sort(zoneIDs)
 	for _, id := range slices.Compact(zoneIDs) {
-		if id <= 0 {
-			continue // not a zone ID; the storage refuses it
-		}
 		_, err := h.zones.GetZone(ctx, id)
 		switch {
 		case err == nil:
 		case errors.Is(err, bunny.ErrForbidden):
-			warnings = append(warnings, fmt.Sprintf("zone %d: bunny.net refuses the proxy's key for this zone, so the token does not work for it. "+
-				"The key needs DnsZone.Read or DnsZone.Update for this zone, and must be allowed from the proxy's IP address.", id))
+			warnings = append(warnings, fmt.Sprintf("zone %d: bunny.net does not let the proxy read this zone (HTTP 403), so the token does not work for it. "+
+				"The proxy's bunny.net key needs DnsZone.Read or DnsZone.Update for this zone, and must be allowed from the proxy's IP address.", id))
 		case errors.Is(err, bunny.ErrNotFound):
 			warnings = append(warnings, fmt.Sprintf("zone %d: bunny.net has no zone with this ID. Check the ID.", id))
 		default:

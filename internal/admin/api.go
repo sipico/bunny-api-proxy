@@ -161,11 +161,11 @@ func (h *Handler) logDuplicatePermissions(tokenID int64, perms []*storage.Permis
 	for _, p := range perms {
 		ids[p.ZoneID] = append(ids[p.ZoneID], p.ID)
 	}
-	for zoneID, permIDs := range ids {
-		if len(permIDs) > 1 {
+	for _, p := range perms { // not over the map, so that the order is always the same
+		if permIDs := ids[p.ZoneID]; len(permIDs) > 1 && permIDs[0] == p.ID {
 			h.logger.Warn("token has more than one permission for a zone: only the first one counts. "+
 				"Delete the ones that are ignored; if you delete the first one, the next one counts",
-				"token_id", tokenID, "zone_id", zoneID, "permission_id", permIDs[0], "ignored_permission_ids", permIDs[1:])
+				"token_id", tokenID, "zone_id", p.ZoneID, "permission_id", p.ID, "ignored_permission_ids", permIDs[1:])
 		}
 	}
 }
@@ -364,6 +364,12 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		if len(req.Zones) == 0 {
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one zone")
 			return
+		}
+		for _, id := range req.Zones {
+			if id <= 0 {
+				WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Zone IDs must be greater than 0")
+				return
+			}
 		}
 		if len(req.Actions) == 0 {
 			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one action")

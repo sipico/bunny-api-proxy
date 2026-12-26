@@ -2407,3 +2407,31 @@ func TestParseError_Forbidden(t *testing.T) {
 		t.Error("400 must not be ErrForbidden")
 	}
 }
+
+// TestDecodeAnswer: every body that is not the expected JSON gives an
+// *UnreadableAnswerError with the status. All endpoints are tested through the
+// real stack in cmd/bunny-api-proxy (upstream_answer_test.go).
+func TestDecodeAnswer(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`{"Id":1}`:  "",
+		`{}`:        "",
+		"":          "unexpected end of JSON input",
+		"null":      "the answer is null",
+		`{"Id":[]}`: "cannot unmarshal array",
+	} {
+		var zone Zone
+		err := decodeAnswer(http.StatusCreated, []byte(body), &zone)
+		if want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", body, err)
+			}
+			continue
+		}
+		var unreadable *UnreadableAnswerError
+		if !errors.As(err, &unreadable) || unreadable.StatusCode != http.StatusCreated ||
+			!strings.HasPrefix(err.Error(), "bunny: cannot read the answer (status 201): ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %T %v, want %q", body, err, err, want)
+		}
+	}
+}

@@ -36,7 +36,7 @@ The proxy itself needs a bunny.net key. Your account key works, but a scoped bun
 - **Reading only:** `DnsZone.Read`.
 - **All admin endpoints:** `DnsZone.Update`, `DnsZone.Create`, `DnsZone.Delete` and `DnsZone.Statistics`.
 
-Limit the key to the zones of your tokens. Choose **all** DNS zones only if admins list or create zones through the proxy. A zone that you make later is not covered by a key limited to selected zones.
+Limit the key to the zones of your tokens. bunny.net does not let such a key list or create zones, so choose **all** DNS zones if admins must do that through the proxy. (Step 2 below lists zones once, to find a zone ID; with a limited key you look the ID up yourself.) A zone that you make later is not covered by a key limited to selected zones.
 
 | bunny.net key | Admin tokens can | Scoped tokens can |
 |---|---|---|
@@ -56,11 +56,15 @@ You need a bunny.net API key ([which one](#which-bunnynet-key-to-give-the-proxy)
 ```bash
 export BUNNY_API_KEY=your-bunny-net-api-key
 docker run -d --name bunny-api-proxy \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e BUNNY_API_KEY \
   -v bunny-proxy-data:/data \
   ghcr.io/sipico/bunny-api-proxy:latest
 ```
+
+Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
+
+Keep `-v bunny-proxy-data:/data`: without it, all tokens are lost when the container is replaced, for example by an update.
 
 The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
 
@@ -84,6 +88,8 @@ ZONE_ID=$(curl -sf "$PROXY/dnszone?search=example.com" -H "AccessKey: $ADMIN_TOK
   | jq -r '.Items[] | select(.Domain == "example.com") | .Id')
 echo "Zone ID: $ZONE_ID"
 ```
+
+If your bunny.net key is limited to selected zones, bunny.net refuses this list and `ZONE_ID` stays empty. Take the ID of the zone from the bunny.net dashboard and set it yourself, for example `ZONE_ID=123456`.
 
 Create a scoped token for an ACME client: it may only add and delete TXT records in this zone.
 
@@ -441,6 +447,7 @@ Common error codes:
 - `admin_required` - Endpoint requires an admin token
 - `admin_only_field` - The record has a field that only an admin token may set
 - `not_found` - Resource not found
+- `duplicate_permission` - The token already has a permission for this zone
 - `cannot_delete_last_admin` - Cannot delete the only admin token
 - `no_admin_token_exists` - Must create admin token first during bootstrap
 - `internal_error` - Server error
@@ -451,7 +458,8 @@ Common error codes:
 git clone https://github.com/sipico/bunny-api-proxy.git
 cd bunny-api-proxy
 go build -o bunny-api-proxy ./cmd/bunny-api-proxy
-./bunny-api-proxy
+export BUNNY_API_KEY=your-bunny-net-api-key
+LISTEN_ADDR=127.0.0.1:8080 DATABASE_PATH=./proxy.db ./bunny-api-proxy
 ```
 
 ### Development

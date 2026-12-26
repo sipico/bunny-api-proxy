@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,9 +12,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -563,24 +568,19 @@ func TestCleanupStaleZones_ListError(t *testing.T) {
 	}
 }
 
-// TestCleanupStaleZones_Attempts: a stale zone is tried at most 3 times. In
-// real mode there are 3 seconds between the attempts, in mock mode no wait. A
-// zone that cannot be deleted does not fail the test.
+// TestCleanupStaleZones_Attempts: a stale zone is tried at most 3 times,
+// without a wait. One that cannot be deleted does not fail the test.
 func TestCleanupStaleZones_Attempts(t *testing.T) {
 	for _, tc := range []struct {
-		mode       TestMode
 		failDelete bool
 		deletes    int
-		after      time.Duration
 	}{
-		{ModeMock, false, 2, 0},
-		{ModeReal, false, 2, 3 * time.Second},
-		{ModeMock, true, 6, 0},
-		{ModeReal, true, 6, 6 * time.Second},
+		{false, 2},
+		{true, 6},
 	} {
-		t.Run(fmt.Sprintf("%s, delete fails %v", tc.mode, tc.failDelete), func(t *testing.T) {
+		t.Run(fmt.Sprintf("delete fails %v", tc.failDelete), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				env, mock, transport := newDirectEnv(t, tc.mode)
+				env, mock, transport := newDirectEnv(t, ModeMock)
 				mock.AddZone("1-oldhash-bap.xyz")
 				mock.AddZone("2-oldhash-bap.xyz")
 				transport.failDeleteZone = tc.failDelete
@@ -592,11 +592,35 @@ func TestCleanupStaleZones_Attempts(t *testing.T) {
 					left, want = 2, "Failed to clean up stale zone after 3 attempts: 1-oldhash-bap.xyz"
 				}
 				r.want(t, false, want)
-				if after := time.Since(start); after != tc.after || transport.deletes != tc.deletes || len(mock.GetState()) != left {
-					t.Errorf("%d deletes in %v, zones left %v; want %d in %v and %d zones", transport.deletes, after, mock.GetState(), tc.deletes, tc.after, left)
+				if after := time.Since(start); after != 0 || transport.deletes != tc.deletes || len(mock.GetState()) != left {
+					t.Errorf("%d deletes in %v, zones left %v; want %d at once and %d zones", transport.deletes, after, mock.GetState(), tc.deletes, left)
 				}
 			})
 		})
+	}
+}
+
+// TestCleanupStaleZones_RealMode: at the real API, a zone may belong to a CI
+// run that is still busy, so nothing is deleted.
+func TestCleanupStaleZones_RealMode(t *testing.T) {
+	mock := mockbunny.New()
+	defer mock.Close()
+	mock.AddZone("1-r100a1-bap.xyz")
+	mock.AddZone("1-oldhash-bap.xyz")
+	env := &TestEnv{
+		Mode:   ModeReal,
+		Client: bunny.NewClient("test-key", bunny.WithBaseURL(mock.URL())),
+		ctx:    context.Background(),
+	}
+
+	env.CleanupStaleZones(t)
+
+	resp, err := env.Client.ListZones(env.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Items) != 2 {
+		t.Errorf("%d zones left, want 2", len(resp.Items))
 	}
 }
 
@@ -637,6 +661,11 @@ type MockProxyServer struct {
 	listFail   bool
 	deleteFail bool
 	tokenFail  bool
+
+	mu       sync.Mutex // held during every request
+	pageSize int        // zones per page of the list; 0: all on one page
+	listLag  int        // number of lists that still show a deleted zone
+	deleted  []string   // domains of the deleted zones
 }
 
 // NewMockProxyServer creates a mock proxy server for E2E testing.
@@ -693,10 +722,26 @@ func NewMockProxyServer(t *testing.T) *MockProxyServer {
 		for _, zone := range m.zones {
 			zones = append(zones, *zone)
 		}
+		if len(m.deleted) > 0 && m.listLag > 0 {
+			m.listLag--
+			for _, domain := range m.deleted {
+				zones = append(zones, bunny.Zone{ID: 999, Domain: domain})
+			}
+		}
+		slices.SortFunc(zones, func(a, b bunny.Zone) int { return cmp.Compare(a.ID, b.ID) })
+
+		more := false
+		if m.pageSize > 0 {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			from := min((max(page, 1)-1)*m.pageSize, len(zones))
+			to := min(from+m.pageSize, len(zones))
+			more = to < len(zones)
+			zones = zones[from:to]
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]interface{}{"Items": zones})
+		json.NewEncoder(w).Encode(map[string]interface{}{"Items": zones, "HasMoreItems": more})
 	})
 
 	// POST /dnszone - Create zone
@@ -746,18 +791,24 @@ func NewMockProxyServer(t *testing.T) *MockProxyServer {
 		var id int64
 		fmt.Sscanf(idStr, "%d", &id)
 
-		if _, exists := m.zones[id]; !exists {
+		zone, exists := m.zones[id]
+		if !exists {
 			http.Error(w, "Not found", http.StatusNotFound)
 			return
 		}
+		m.deleted = append(m.deleted, zone.Domain)
 
 		delete(m.zones, id)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	m.server = &http.Server{
-		Addr:    "127.0.0.1:0",
-		Handler: mux,
+		Addr: "127.0.0.1:0",
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			mux.ServeHTTP(w, r)
+		}),
 	}
 
 	listener, err := net.Listen("tcp", m.server.Addr)
@@ -1122,12 +1173,11 @@ func TestDeleteZoneViaProxy_Unauthorized(t *testing.T) {
 // Empty State and Cleanup Verification Tests
 // ============================================================================
 
-// verifyCase is a state of the account as the proxy and bunny.net itself show
+// verifyCase is a state of the account as the proxy and the direct client show
 // it, and what a check of it must report. Without proxy the environment is
 // that of a unit test, which has no proxy.
 type verifyCase struct {
 	name          string
-	mode          TestMode
 	proxy, direct []string // domains
 	directFails   bool
 	wantFail      bool
@@ -1136,7 +1186,7 @@ type verifyCase struct {
 
 func (tc verifyCase) run(t *testing.T, check func(env *TestEnv, tb testing.TB)) {
 	t.Run(tc.name, func(t *testing.T) {
-		env, mock, transport := newDirectEnv(t, tc.mode)
+		env, mock, transport := newDirectEnv(t, ModeMock)
 		transport.failListZones = tc.directFails
 		for _, domain := range tc.direct {
 			mock.AddZone(domain)
@@ -1156,20 +1206,19 @@ func (tc verifyCase) run(t *testing.T, check func(env *TestEnv, tb testing.TB)) 
 }
 
 // TestVerifyEmptyState: any zone in the account ends the test, except those of
-// a check of the scoped keys. In real mode bunny.net is asked directly too.
+// a check of the scoped keys. With a proxy only the proxy is asked: the direct
+// client may talk to another account.
 func TestVerifyEmptyState(t *testing.T) {
 	const empty = "Empty state verified"
 	none, some, checkZone := []string{}, []string{"1-old-bap.xyz", "existing.com"}, []string{"a-20261225-bapkeys.xyz"}
 	for _, tc := range []verifyCase{
-		{name: "unit test, empty", mode: ModeMock, want: empty},
-		{name: "unit test, zones", mode: ModeMock, direct: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
-		{name: "unit test, no answer", mode: ModeMock, directFails: true, wantFail: true, want: "Failed to verify empty state: "},
-		{name: "proxy, empty", mode: ModeMock, proxy: none, want: empty},
-		{name: "proxy, zones", mode: ModeMock, proxy: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
-		{name: "real, empty", mode: ModeReal, proxy: none, want: empty},
-		{name: "real, only zones of the key check", mode: ModeReal, proxy: checkZone, direct: checkZone, want: empty},
-		{name: "real, zones the proxy does not show", mode: ModeReal, proxy: none, direct: some, wantFail: true, want: "Direct API verification failed! Account not empty. Found 2 zones"},
-		{name: "real, no direct answer", mode: ModeReal, proxy: none, directFails: true, wantFail: true, want: "Failed to verify empty state via direct API"},
+		{name: "unit test, empty", want: empty},
+		{name: "unit test, zones", direct: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
+		{name: "unit test, no answer", directFails: true, wantFail: true, want: "Failed to verify empty state: "},
+		{name: "proxy, empty", proxy: none, want: empty},
+		{name: "proxy, zones", proxy: some, wantFail: true, want: "Account is not empty! Found 2 zones"},
+		{name: "proxy, only zones of the key check", proxy: checkZone, want: empty},
+		{name: "proxy, zones of the direct client", proxy: none, direct: some, want: empty},
 	} {
 		tc.run(t, func(env *TestEnv, tb testing.TB) { env.VerifyEmptyState(tb) })
 	}
@@ -1180,15 +1229,13 @@ func TestVerifyEmptyState(t *testing.T) {
 func TestVerifyCleanupComplete(t *testing.T) {
 	none, some := []string{}, []string{"1-old-bap.xyz", "existing.com"}
 	for _, tc := range []verifyCase{
-		{name: "unit test, all deleted", mode: ModeMock, want: "All 1 tracked zones deleted successfully"},
-		{name: "unit test, our zone left", mode: ModeMock, direct: some[:1], want: "1 of our tracked zones still exist"},
-		{name: "unit test, another zone", mode: ModeMock, direct: some, want: "1 other zones exist"},
-		{name: "unit test, no answer", mode: ModeMock, directFails: true, want: "Failed to verify cleanup (may be expected)"},
-		{name: "proxy, empty", mode: ModeMock, proxy: none, want: "E2E cleanup verified via proxy"},
-		{name: "proxy, zones left", mode: ModeMock, proxy: some, wantFail: true, want: "E2E cleanup failed! Still found 2 zones"},
-		{name: "real, empty", mode: ModeReal, proxy: none, want: "Cleanup verified via direct API"},
-		{name: "real, zones the proxy does not show", mode: ModeReal, proxy: none, direct: some, wantFail: true, want: "Direct API verification failed! Still found 2 zones"},
-		{name: "real, no direct answer", mode: ModeReal, proxy: none, directFails: true, want: "Failed to verify cleanup via direct API"},
+		{name: "unit test, all deleted", want: "All 1 tracked zones deleted successfully"},
+		{name: "unit test, our zone left", direct: some[:1], want: "1 of our tracked zones still exist"},
+		{name: "unit test, another zone", direct: some, want: "1 other zones exist"},
+		{name: "unit test, no answer", directFails: true, want: "Failed to verify cleanup (may be expected)"},
+		{name: "proxy, empty", proxy: none, want: "E2E cleanup verified via proxy"},
+		{name: "proxy, zones left", proxy: some, wantFail: true, want: "E2E cleanup failed! Still found 2 zones"},
+		{name: "proxy, zones of the direct client", proxy: none, direct: some, want: "E2E cleanup verified via proxy"},
 	} {
 		tc.run(t, func(env *TestEnv, tb testing.TB) {
 			env.Zones = []*bunny.Zone{{ID: 1, Domain: "1-old-bap.xyz"}}
@@ -2450,5 +2497,144 @@ func TestWithoutCheckZones(t *testing.T) {
 	left := withoutCheckZones(zones)
 	if len(left) != 1 || left[0].Domain != "1-abc-bap.xyz" {
 		t.Errorf("left: %+v", left)
+	}
+}
+
+// ============================================================================
+// Zones that another CI run left behind (#519)
+// ============================================================================
+
+// useProxy makes Setup work as in the E2E tests of the CI run runID, with a
+// mock proxy that already has these zones.
+func useProxy(t *testing.T, runID string, domains ...string) *MockProxyServer {
+	t.Helper()
+	proxy := NewMockProxyServer(t)
+	t.Cleanup(func() { proxy.Close() })
+	proxy.mu.Lock()
+	defer proxy.mu.Unlock()
+	for i, domain := range domains {
+		id := int64(i + 1)
+		proxy.zones[id] = &bunny.Zone{ID: id, Domain: domain}
+	}
+	t.Setenv("PROXY_URL", proxy.URL)
+	t.Setenv("E2E_RUN_ID", runID)
+	t.Setenv("BUNNY_TEST_MODE", "")
+	t.Setenv("BUNNY_MASTER_API_KEY", "test-master-key")
+	InvalidateAdminTokenCache()
+	wait := otherRunsWait
+	otherRunsWait = time.Millisecond
+	t.Cleanup(func() {
+		InvalidateAdminTokenCache()
+		otherRunsWait = wait
+	})
+	return proxy
+}
+
+// TestSetup_E2E_DeletesZonesOfOtherRuns: Setup deletes the zones that another
+// CI run left behind, on every page of the list, and the test goes on. An
+// earlier attempt of the same run counts as another run.
+func TestSetup_E2E_DeletesZonesOfOtherRuns(t *testing.T) {
+	leftovers := []string{"1-r100a1-bap.xyz", "2-r100a1-bap.xyz", "r100a1-create-bap.xyz", "1-r200a1-bap.xyz", "12-r300a10-bap.xyz"}
+	checkZone := "a-20261226-bapkeys.xyz" // deleted by the check that made it
+	proxy := useProxy(t, "r200a2", append(slices.Clone(leftovers), checkZone)...)
+	proxy.pageSize = 1 // more pages than attempts, so every page must be read
+
+	env := Setup(t)
+
+	if !slices.Equal(proxy.deleted, leftovers) {
+		t.Errorf("deleted %v, want %v", proxy.deleted, leftovers)
+	}
+	if zones := env.CreateTestZones(t, 1); zones[0].Domain != "1-r200a2-bap.xyz" {
+		t.Errorf("created %s", zones[0].Domain)
+	}
+}
+
+// TestSetup_E2E_WaitsForDeletedZones: bunny.net may still list a zone just
+// after it was deleted.
+func TestSetup_E2E_WaitsForDeletedZones(t *testing.T) {
+	proxy := useProxy(t, "r200a1", "1-r100a1-bap.xyz")
+	proxy.listLag = 1
+	Setup(t)
+}
+
+// TestSetup_E2E_KeepsOtherZones: every other zone stays, and Setup fails with
+// a message that names it.
+func TestSetup_E2E_KeepsOtherZones(t *testing.T) {
+	if os.Getenv("TESTENV_SETUP_ONLY") != "" {
+		otherRunsWait = time.Millisecond
+		Setup(t) // in the second process, see below
+		return
+	}
+
+	const leftover = "1-r100a1-bap.xyz"
+	similar := []string{
+		"example.com",
+		"1-abc1234-bap.xyz", // made on a developer's machine
+		"1-nogit12345-bap.xyz",
+		"r100a1-bapprobe.xyz",
+		"r100a1-bap.xyz",
+		"r100a1-other-bap.xyz",
+		"1-r100-bap.xyz",
+		"1-r100a-bap.xyz",
+		"x-r100a1-bap.xyz",
+		"-r100a1-bap.xyz",
+		"www.1-r100a1-bap.xyz",
+		"my1-r100a1-bap.xyz",
+		"1-r100a1-bap.xyz.com",
+		"1-r100a1-bapxxyz",
+	}
+	for _, tt := range []struct {
+		name, runID string
+		keep        []string
+		deleted     []string
+	}{
+		{"same run", "r200a1", []string{"1-r200a1-bap.xyz", "r200a1-create-bap.xyz"}, nil},
+		{"other names", "r200a1", similar, []string{leftover}},
+		// Without a CI run ID we do not have the lock of ci.yml: the zone may
+		// belong to a run that is still busy.
+		{"not a CI run", "abc1234", []string{leftover}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := useProxy(t, tt.runID, append(slices.Clone(tt.keep), tt.deleted...)...)
+
+			// Setup ends the test, so it runs in a process of its own.
+			cmd := exec.Command(os.Args[0], "-test.run=^TestSetup_E2E_KeepsOtherZones$")
+			cmd.Env = append(os.Environ(), "TESTENV_SETUP_ONLY=1")
+			out, err := cmd.CombinedOutput()
+
+			if err == nil || !strings.Contains(string(out), "Account is not empty!") {
+				t.Fatalf("Setup did not fail because of the zones: %v\n%s", err, out)
+			}
+			for _, domain := range tt.keep {
+				if !strings.Contains(string(out), "Domain:"+domain+" ") {
+					t.Errorf("the message does not name %s", domain)
+				}
+			}
+			proxy.mu.Lock()
+			defer proxy.mu.Unlock()
+			if !slices.Equal(proxy.deleted, tt.deleted) {
+				t.Errorf("deleted %v, want %v", proxy.deleted, tt.deleted)
+			}
+		})
+	}
+}
+
+// TestSetup_E2E_DeleteFails: a leftover zone that cannot be deleted is an
+// error, not something to go on with.
+func TestSetup_E2E_DeleteFails(t *testing.T) {
+	if os.Getenv("TESTENV_SETUP_ONLY") != "" {
+		otherRunsWait = time.Millisecond
+		Setup(t)
+		return
+	}
+	proxy := useProxy(t, "r200a1", "1-r100a1-bap.xyz")
+	proxy.mu.Lock()
+	proxy.deleteFail = true
+	proxy.mu.Unlock()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSetup_E2E_DeleteFails$", "-test.v")
+	cmd.Env = append(os.Environ(), "TESTENV_SETUP_ONLY=1")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Account is not empty!") || !strings.Contains(string(out), "Delete failed") {
+		t.Errorf("want a failure with its reason: %v\n%s", err, out)
 	}
 }

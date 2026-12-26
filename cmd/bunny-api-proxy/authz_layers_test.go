@@ -69,9 +69,6 @@ func TestAuthzLayers(t *testing.T) {
 		}
 		check("auth middleware", authenticator.Authenticate(authenticator.CheckPermissions(
 			http.HandlerFunc(func(http.ResponseWriter, *http.Request) { passed = true }))))
-		if c.route == "POST /dnszone" {
-			continue // checked once, in the auth middleware
-		}
 		client := bunny.NewClient(matrixMasterKey, bunny.WithBaseURL(e.mock.URL()))
 		check("router", proxy.NewRouter(proxy.NewHandler(client, slog.New(slog.DiscardHandler)), authenticator.Authenticate, slog.New(slog.DiscardHandler)))
 	}

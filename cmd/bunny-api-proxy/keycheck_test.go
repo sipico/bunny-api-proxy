@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -33,7 +34,7 @@ const (
 
 // storeWithTokens is a database with one scoped token per list of zones, and
 // an admin token.
-func storeWithTokens(t *testing.T, tokens ...[]int64) storage.Storage {
+func storeWithTokens(t *testing.T, tokens ...[]int64) *storage.SQLiteStorage {
 	t.Helper()
 	store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
 	if err != nil {
@@ -66,7 +67,7 @@ func runKeyCheck(t *testing.T, baseURL, key string, httpClient *http.Client) map
 
 // runKeyCheckWithStore runs the check and returns its only log line. The key
 // must not be in the log.
-func runKeyCheckWithStore(t *testing.T, baseURL, key string, httpClient *http.Client, store storage.Storage) map[string]any {
+func runKeyCheckWithStore(t *testing.T, baseURL, key string, httpClient *http.Client, store tokenLister) map[string]any {
 	t.Helper()
 	var logs bytes.Buffer
 	client := bunny.NewClient(key, bunny.WithBaseURL(baseURL), bunny.WithHTTPClient(httpClient))
@@ -222,6 +223,8 @@ func TestCheckBunnyKey_TokenZones(t *testing.T) {
 			[]string{"DnsZone.Read or DnsZone.Update", "IP address"}, []string{"It can read"}},
 		{"no tokens yet", mockbunny.PermissionRead, []int64{1}, nil, []any{}, []any{}, []any{},
 			[]string{"DnsZone.Read or DnsZone.Update", "limited to selected zones", "IP address"}, []string{"It can read", "Tokens for"}},
+		{"only a deleted zone", mockbunny.PermissionRead, []int64{1, deleted}, [][]int64{{deleted}}, []any{}, []any{}, []any{float64(deleted)},
+			[]string{"Tokens for zones_not_found do not work"}, []string{"It lacks", "It can read", "zones_refused"}},
 		{"deleted zone", mockbunny.PermissionRead, []int64{1, deleted}, [][]int64{{1, deleted}}, []any{1.}, []any{}, []any{float64(deleted)},
 			[]string{"Tokens for zones_not_found do not work"}, []string{"zones_refused"}},
 	} {
@@ -317,14 +320,83 @@ func TestCheckBunnyKey_ZoneFails(t *testing.T) {
 	}
 }
 
+// TestCheckBunnyKey_RefusalText: the line has bunny.net's text of a 403. One
+// that does not name the key goes first, whether the list or a zone got it.
+// The text cannot add a line or a field to the log.
+func TestCheckBunnyKey_RefusalText(t *testing.T) {
+	const byKey = `{"ErrorKey":"scopedApiKey.forbidden","Message":"No permission."}`
+	const other = `{"ErrorKey":"gateway","Message":"x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"}`
+	const otherMessage = "x\n{\"level\":\"INFO\"}\",\"zones_ok\":[7]"
+	for _, tc := range []struct {
+		name, list, zone1, zone2 string
+		wantKey, wantMessage     string
+	}{
+		{"all name the key", byKey, byKey, byKey, "scopedApiKey.forbidden", "No permission."},
+		{"only the list does not", other, byKey, byKey, "gateway", otherMessage},
+		{"only the first zone does not", byKey, other, byKey, "gateway", otherMessage},
+		{"only the second zone does not", byKey, byKey, other, "gateway", otherMessage},
+		{"no structured answer", byKey, "<html>", other, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, map[string]string{"/dnszone": tc.list, "/dnszone/1": tc.zone1, "/dnszone/2": tc.zone2}[r.URL.Path])
+			}))
+			defer srv.Close()
+			line := runKeyCheckWithStore(t, srv.URL, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2}))
+			if line["error_key"] != tc.wantKey || line["error_message"] != tc.wantMessage {
+				t.Errorf("error key %q and message %q, want %q and %q", line["error_key"], line["error_message"], tc.wantKey, tc.wantMessage)
+			}
+			msg, _ := line["msg"].(string)
+			if !reflect.DeepEqual(line["zones_refused"], any([]any{1., 2.})) || !reflect.DeepEqual(line["zones_ok"], any([]any{})) ||
+				!strings.Contains(msg, "or something between the proxy and bunny.net refused the request") {
+				t.Errorf("log %v, want both zones refused and all causes", line)
+			}
+		})
+	}
+}
+
+// TestCheckBunnyKey_FirstZoneFails: without any answer about a zone, the log
+// does not say what the key lacks.
+func TestCheckBunnyKey_FirstZoneFails(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway} {
+		url, _ := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, storeWithTokens(t, []int64{1, 2}))
+		msg, _ := line["msg"].(string)
+		if strings.Contains(msg, "It lacks") || !strings.Contains(msg, "Not all zones of the tokens could be checked") ||
+			line["zones_not_checked"] != 2. || line["error"] == nil {
+			t.Errorf("%d: log %v", status, line)
+		}
+	}
+}
+
+// zoneZeroStore has a permission for zone 0 next to the others. No version
+// could store one, but another program can have written it into the database.
+type zoneZeroStore struct{ tokenLister }
+
+func (s zoneZeroStore) GetPermissionsForToken(ctx context.Context, id int64) ([]*storage.Permission, error) {
+	perms, err := s.tokenLister.GetPermissionsForToken(ctx, id)
+	return append(perms, &storage.Permission{ZoneID: 0}), err
+}
+
+// TestCheckBunnyKey_ZoneZero: zone 0 is not a zone. The check does not ask
+// bunny.net for it, so the log does not name it as a zone that is missing.
+func TestCheckBunnyKey_ZoneZero(t *testing.T) {
+	url, asked := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, zoneZeroStore{storeWithTokens(t, []int64{1})})
+	if want := []string{"/dnszone/1"}; !slices.Equal(*asked, want) {
+		t.Errorf("asked %v, want %v", *asked, want)
+	}
+}
+
 // TestCheckBunnyKey_StoreFails: the tokens cannot be read.
 func TestCheckBunnyKey_StoreFails(t *testing.T) {
 	url, asked := limitedBunny(t, nil)
 	store := storeWithTokens(t, []int64{1})
 	_ = store.Close()
 	line := runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, store)
-	if len(*asked) != 0 || line["level"] != "WARN" || line["error"] == nil {
-		t.Errorf("asked %v, log %v; want a warning with the error", *asked, line)
+	if msg, _ := line["msg"].(string); len(*asked) != 0 || line["level"] != "WARN" || line["error"] == nil || strings.Contains(msg, "It lacks") {
+		t.Errorf("asked %v, log %v; want a warning with the error, and not what the key lacks", *asked, line)
 	}
 }
 

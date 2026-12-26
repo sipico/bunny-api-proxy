@@ -3,6 +3,7 @@ package bunny
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -177,6 +178,28 @@ func TestParseRecordRequest(t *testing.T) {
 		}
 		if sent, _ := json.Marshal(req); err != nil || string(sent) != want {
 			t.Errorf("%s: sends %s (%v), want %s", body, sent, err, want)
+		}
+	}
+}
+
+// TestIsKeyRefusal: only a 403 with bunny.net's own error key is about the
+// API key.
+func TestIsKeyRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&APIError{StatusCode: 403, ErrorKey: "scopedApiKey.forbidden"}, true},
+		{fmt.Errorf("get zone: %w", &APIError{StatusCode: 403, ErrorKey: "ScopedApiKey.Forbidden"}), true},
+		{&APIError{StatusCode: 403}, false},
+		{&APIError{StatusCode: 403, ErrorKey: "gateway"}, false},
+		{&APIError{StatusCode: 400, ErrorKey: "scopedApiKey.forbidden"}, false},
+		{ErrForbidden, false},
+		{nil, false},
+	} {
+		if got := IsKeyRefusal(tc.err); got != tc.want {
+			t.Errorf("IsKeyRefusal(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }

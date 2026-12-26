@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,15 +24,6 @@ const specServer = "https://api.bunny.net"
 // Validator checks recorded responses against an OpenAPI document.
 type Validator struct {
 	router routers.Router
-}
-
-// LoadValidator reads an OpenAPI 3 document from a file.
-func LoadValidator(path string) (*Validator, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // path comes from the command line
-	if err != nil {
-		return nil, fmt.Errorf("read spec: %w", err)
-	}
-	return NewValidator(data)
 }
 
 // NewValidator builds a validator from an OpenAPI 3 document.

@@ -42,6 +42,10 @@ func (bt *BunnyTime) UnmarshalJSON(b []byte) error {
 
 // Record is a DNS record in a zone (DnsRecordModel in bunny.net's spec). The
 // pointers are the fields that can be null.
+//
+// Keep the fields in the order of bunny.net's answers. acme.sh (dns_bunny_rm)
+// finds its record with a text pattern that needs Id, Type, Value and Name in
+// this order; otherwise it silently leaves the record in the zone.
 type Record struct {
 	ID                    int64              `json:"Id"`
 	Type                  int                `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA

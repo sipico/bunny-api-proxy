@@ -260,26 +260,6 @@ func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64
 	return perm, nil
 }
 
-// RemovePermission deletes a permission by ID.
-// Returns ErrNotFound if the permission doesn't exist.
-func (s *SQLiteStorage) RemovePermission(ctx context.Context, permID int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM permissions WHERE id = ?", permID)
-	if err != nil {
-		return fmt.Errorf("failed to delete permission: %w", err)
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to get rows affected: %w", err)
-	}
-
-	if rowsAffected == 0 {
-		return ErrNotFound
-	}
-
-	return nil
-}
-
 // RemovePermissionForToken deletes a permission by ID, but only if it belongs to the specified token.
 // This prevents IDOR (Insecure Direct Object Reference) attacks.
 // Returns ErrNotFound if the permission doesn't exist or doesn't belong to the token.

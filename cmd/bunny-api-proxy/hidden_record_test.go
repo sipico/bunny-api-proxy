@@ -43,15 +43,24 @@ func hiddenRecordProxy(t *testing.T, f func(t *testing.T, p *timeoutProxy, calls
 	})
 }
 
-// scopedAnswer returns the whole answer to the scoped token: status, headers
-// (without the request ID, which is always different) and body.
+// scopedAnswer returns the whole answer to the scoped token for a record of
+// zone 1, see scopedZoneAnswer.
 func scopedAnswer(t *testing.T, p *timeoutProxy, method string, record int, body string) string {
 	t.Helper()
-	status, header, answer, err := p.doWithHeader(t, p.scoped, method, fmt.Sprintf("/dnszone/1/records/%d", record), body)
+	return scopedZoneAnswer(t, p, method, 1, record, body)
+}
+
+// scopedZoneAnswer returns the whole answer to the scoped token: status,
+// headers and body. Not in it are the request ID, which is always different,
+// and the date, because retries take time.
+func scopedZoneAnswer(t *testing.T, p *timeoutProxy, method string, zone, record int, body string) string {
+	t.Helper()
+	status, header, answer, err := p.doWithHeader(t, p.scoped, method, fmt.Sprintf("/dnszone/%d/records/%d", zone, record), body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	header.Del("X-Request-ID")
+	header.Del("Date")
 	return fmt.Sprintf("%d %v %s", status, header, answer)
 }
 
@@ -126,6 +135,44 @@ func TestHiddenRecord_RefusedRequests(t *testing.T) {
 			}
 			if got := calls(); len(got) != 0 {
 				t.Errorf("%s: bunny.net got %v, want nothing", name, got)
+			}
+		}
+	})
+}
+
+// TestHiddenRecord_NoLookup: when the proxy cannot look the record up, or the
+// token may not use the zone, the answer is the same for every record ID, and
+// no change goes to bunny.net.
+func TestHiddenRecord_NoLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var lookup int // bunny.net's status for the lookup
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/dnszone/1" {
+				t.Errorf("bunny.net got %s %s, want only the lookup in zone 1", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(lookup)
+		})
+		for _, tc := range []struct {
+			zone, lookup int
+			status       string
+		}{
+			{1, http.StatusTooManyRequests, "429 "},
+			{1, http.StatusServiceUnavailable, "502 "},
+			{1, http.StatusNotFound, "404 "}, // the zone is gone
+			{2, http.StatusOK, "403 "},       // not a zone of the token: no lookup
+		} {
+			lookup = tc.lookup
+			for method, body := range map[string]string{http.MethodDelete: "", http.MethodPost: `{"Value":"x"}`} {
+				missing := scopedZoneAnswer(t, p, method, tc.zone, missingRecord, body)
+				if !strings.HasPrefix(missing, tc.status) {
+					t.Errorf("%s in zone %d, lookup %d: %s, want %s", method, tc.zone, tc.lookup, missing, tc.status)
+				}
+				for _, record := range []int{hiddenRecord, goneRecord} {
+					if got := scopedZoneAnswer(t, p, method, tc.zone, record, body); got != missing {
+						t.Errorf("%s in zone %d, lookup %d: record %d: %s\nmissing record: %s", method, tc.zone, tc.lookup, record, got, missing)
+					}
+				}
 			}
 		}
 	})

@@ -16,15 +16,18 @@
 #    sudo cp .env.example /etc/bunny-api-proxy/.env
 #    sudo chown root:bunny-proxy /etc/bunny-api-proxy/.env
 #    sudo chmod 640 /etc/bunny-api-proxy/.env
-#    (Edit /etc/bunny-api-proxy/.env: set BUNNY_API_KEY and DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db)
+#    (Edit /etc/bunny-api-proxy/.env: set BUNNY_API_KEY,
+#    DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db and LISTEN_ADDR=127.0.0.1:8080,
+#    so that only a reverse proxy with TLS on this machine can reach it)
 #
 # 4. Download the binary and check it (amd64; use arm64 for a Raspberry Pi):
 #    VERSION=2026.11.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 #    BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-#    curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-amd64"
-#    curl -fLO "$BASE/SHA256SUMS"
-#    sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
-#    sudo install -m 755 "bunny-api-proxy-$VERSION-linux-amd64" /usr/local/bin/bunny-api-proxy
+#    # Installs only if the checksum is right (OK)
+#    curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-amd64" &&
+#      curl -fLO "$BASE/SHA256SUMS" &&
+#      sha256sum --check --ignore-missing SHA256SUMS &&
+#      sudo install -m 755 "bunny-api-proxy-$VERSION-linux-amd64" /usr/local/bin/bunny-api-proxy
 #
 # 5. Copy this service file:
 #    sudo cp bunny-api-proxy.service /etc/systemd/system/

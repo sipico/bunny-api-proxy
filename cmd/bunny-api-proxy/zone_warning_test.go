@@ -4,6 +4,7 @@ package main
 // cannot reach (issue #493), through the real stack.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,7 +48,9 @@ func TestZoneWarnings(t *testing.T) {
 	const missing = 999999
 	ids := newMatrixEnv(t) // every new environment has the same IDs
 	good, other := ids.allowedZone, ids.otherZone
-	refused := func(id int64) string { return fmt.Sprintf("zone %d: bunny.net refuses the proxy's key", id) }
+	refused := func(id int64) string {
+		return fmt.Sprintf("zone %d: bunny.net does not let the proxy read this zone", id)
+	}
 	notFound := func(id int64) string { return fmt.Sprintf("zone %d: bunny.net has no zone with this ID", id) }
 
 	oneZone := upstreamKey(mockbunny.PermissionRead, mockbunny.PermissionUpdate)
@@ -84,7 +87,7 @@ func TestZoneWarnings(t *testing.T) {
 
 			if len(tc.zones) == 1 {
 				// Its only permission, so that it can get one for any zone.
-				if err := e.store.RemovePermission(t.Context(), e.scopedPermID); err != nil {
+				if err := e.store.RemovePermissionForToken(t.Context(), e.scopedTokenID, e.scopedPermID); err != nil {
 					t.Fatal(err)
 				}
 				status, body = e.do(roleAdmin, http.MethodPost, fmt.Sprintf("/admin/api/tokens/%d/permissions", e.scopedTokenID), newPermissionBody(tc.zones[0]))
@@ -94,31 +97,109 @@ func TestZoneWarnings(t *testing.T) {
 	}
 }
 
-// TestZoneWarnings_OnlyForScopedTokens: an admin token, which has access to
-// all zones, needs no request to bunny.net. Neither does a refused request.
-func TestZoneWarnings_OnlyForScopedTokens(t *testing.T) {
+// TestZoneWarnings_NoNeedToAsk: bunny.net is not asked for an admin token
+// (it has access to all zones; zones in the request mean nothing), and not
+// for a request that the proxy refuses anyway.
+func TestZoneWarnings_NoNeedToAsk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newTimeoutProxy(t, "error", func(_ http.ResponseWriter, r *http.Request) {
 			t.Errorf("unexpected request to bunny.net: %s %s", r.Method, r.URL)
 		})
-		status, body, err := p.do(t, p.admin, http.MethodPost, "/admin/api/tokens", `{"name":"admin2","is_admin":true}`)
+		status, body, err := p.do(t, p.admin, http.MethodPost, "/admin/api/tokens", `{"name":"admin2","is_admin":true,"zones":[1]}`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantWarnings(t, "admin token", status, []byte(body))
+
+		const tokens, permissions = "/admin/api/tokens", "/admin/api/tokens/2/permissions"
+		token := func(zones, actions, types string) string {
+			return fmt.Sprintf(`{"name":"new","is_admin":false,"zones":%s,"actions":%s,"record_types":%s}`, zones, actions, types)
+		}
+		permission := func(zone, actions, types string) string {
+			return fmt.Sprintf(`{"zone_id":%s,"allowed_actions":%s,"record_types":%s}`, zone, actions, types)
+		}
+		const add, txt = `["add_record"]`, `["TXT"]`
 		for _, tc := range []struct {
-			key, body string
-			want      int
+			key, path, body string
+			want            int
 		}{
-			{p.scoped, newTokenBody(1), http.StatusForbidden},
-			{"wrong", newTokenBody(1), http.StatusUnauthorized},
-			{p.admin, newTokenBody(), http.StatusBadRequest},
+			{p.scoped, tokens, token(`[1]`, add, txt), http.StatusForbidden},
+			{"wrong", tokens, token(`[1]`, add, txt), http.StatusUnauthorized},
+			{p.admin, tokens, token(`[]`, add, txt), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1,0]`, add, txt), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1,-5]`, add, txt), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1]`, `[]`, txt), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1]`, `["fly"]`, txt), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1]`, add, `[]`), http.StatusBadRequest},
+			{p.admin, tokens, token(`[1]`, add, `["SPAM"]`), http.StatusBadRequest},
+			{p.scoped, permissions, permission(`1`, add, txt), http.StatusForbidden},
+			{p.admin, "/admin/api/tokens/999/permissions", permission(`1`, add, txt), http.StatusNotFound},
+			{p.admin, "/admin/api/tokens/1/permissions", permission(`1`, add, txt), http.StatusBadRequest}, // an admin token
+			{p.admin, permissions, permission(`0`, add, txt), http.StatusBadRequest},
+			{p.admin, permissions, permission(`1`, `[]`, txt), http.StatusBadRequest},
+			{p.admin, permissions, permission(`1`, `["fly"]`, txt), http.StatusBadRequest},
+			{p.admin, permissions, permission(`1`, add, `[]`), http.StatusBadRequest},
+			{p.admin, permissions, permission(`1`, add, `["SPAM"]`), http.StatusBadRequest},
 		} {
-			if status, body, err := p.do(t, tc.key, http.MethodPost, "/admin/api/tokens", tc.body); err != nil || status != tc.want {
-				t.Errorf("%d %s (%v), want %d", status, body, err, tc.want)
+			if status, body, err := p.do(t, tc.key, http.MethodPost, tc.path, tc.body); err != nil || status != tc.want {
+				t.Errorf("%s %s: %d %s (%v), want %d", tc.path, tc.body, status, body, err, tc.want)
 			}
 		}
 	})
+}
+
+// TestZoneWarnings_ClientGone: when the client disconnects during the check,
+// the check stops at once and nothing is created: nobody would have the token.
+func TestZoneWarnings_ClientGone(t *testing.T) {
+	for path, body := range map[string]string{
+		"/admin/api/tokens":               newTokenBody(1),
+		"/admin/api/tokens/2/permissions": newPermissionBody(5),
+	} {
+		t.Run(path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				took := make(chan time.Duration, 1)
+				p := newTimeoutProxy(t, "error", func(_ http.ResponseWriter, r *http.Request) {
+					start := time.Now()
+					<-r.Context().Done()
+					took <- time.Since(start)
+				})
+				stored := func() (n int) {
+					list, err := p.store.ListTokens(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, token := range list {
+						perms, err := p.store.GetPermissionsForToken(t.Context(), token.ID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						n += 1 + len(perms)
+					}
+					return n
+				}
+				before := stored()
+
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://proxy.example"+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("AccessKey", p.admin)
+				if resp, err := p.client.Do(req); err == nil {
+					_ = resp.Body.Close()
+					t.Fatalf("answer %d before the client gave up", resp.StatusCode)
+				}
+				time.Sleep(time.Minute) // everything that still runs has ended
+				if after := <-took; after != time.Second {
+					t.Errorf("the request to bunny.net ended after %v, want 1s, when the client left", after)
+				}
+				if after := stored(); after != before {
+					t.Errorf("%d tokens and permissions after the client left, want %d", after, before)
+				}
+			})
+		})
+	}
 }
 
 // TestZoneWarnings_BunnyNotWorking: the token and the permission are created

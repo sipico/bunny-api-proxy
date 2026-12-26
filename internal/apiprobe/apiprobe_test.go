@@ -77,9 +77,6 @@ func TestNewValidator_Errors(t *testing.T) {
 	if _, err := NewValidator([]byte("not json")); err == nil {
 		t.Error("expected a parse error")
 	}
-	if _, err := LoadValidator("/no/such/spec.json"); err == nil {
-		t.Error("expected a read error")
-	}
 }
 
 func TestSanitize(t *testing.T) {
@@ -344,7 +341,7 @@ func TestProber_RunAgainstMock(t *testing.T) {
 		steps[ex.Step] = ex
 	}
 	for _, want := range []string{"create zone", "add record type 15", "update TXT record", "delete record again", "delete zone", "delete stale probe zone",
-		"update with only Type and Value", "list records after the update with no fields", "add record with only Type, Name and Value"} {
+		"update with many fields before only Type and Value", "update with only Type and Value", "list records after the update with no fields", "add record with only Type, Name and Value"} {
 		if steps[want] == nil {
 			t.Errorf("step %q did not run", want)
 		}

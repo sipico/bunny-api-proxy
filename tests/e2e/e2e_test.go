@@ -47,8 +47,8 @@ func TestMain(m *testing.M) {
 // proxy that is no longer healthy or ready, and answers with status 500.
 //
 // No test expects a 500, with mockbunny or bunny.net. The proxy only sends one
-// for a fault of its own: a panic, a database error, or an answer of bunny.net
-// that it cannot read. Errors of bunny.net itself become 502 or 504.
+// for a fault of its own: a panic or a database error. Errors of bunny.net and
+// answers that the proxy cannot read become 502 or 504.
 func checkProxyAfterTests() error {
 	for _, path := range []string{"/health", "/ready"} {
 		resp, err := http.Get(proxyURL + path)
