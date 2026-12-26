@@ -100,8 +100,12 @@ check_unit() {
   systemd-analyze verify --man=no --recursive-errors=no "$copy"
 }
 
+# Every schema is downloaded once. CI keeps this directory between runs.
+schema_cache=${SCHEMA_CACHE:-$work/schemas}
+mkdir -p "$schema_cache"
+
 check_manifest() {
-  local out rc=0
+  local out rc=0 pause
   if grep -nE '^[^#]*(/bin/(ba)?sh|\b(curl|wget)\b)' "$1"; then
     echo "the image has no shell, curl or wget"
     return 1
@@ -110,10 +114,21 @@ check_manifest() {
     echo "an empty storage class turns automatic provisioning off"
     return 1
   fi
-  out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
-    -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
-    -schema-location "$CRD_SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
-    - < "$1" 2>&1) || rc=1
+  # Only a failed download is tried again; a wrong manifest fails at once
+  for pause in 5 10 20 ""; do
+    rc=0
+    out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" -cache "$schema_cache" \
+      -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
+      -schema-location "$CRD_SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+      - < "$1" 2>&1) || rc=1
+    [[ $out =~ (failed|error\ while)\ downloading\ schema && ! $out =~ Invalid:\ [1-9] ]] || break
+    if [ -z "$pause" ]; then
+      echo "$out"
+      echo "NOT CHECKED: the schemas could not be downloaded, also not after 4 attempts"
+      return 1
+    fi
+    sleep "$pause"
+  done
   echo "$out"
   [[ $out =~ Valid:\ [1-9] ]] || { echo "no valid resource in this file"; rc=1; }
   return "$rc"
