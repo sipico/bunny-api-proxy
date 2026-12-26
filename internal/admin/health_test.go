@@ -1,12 +1,14 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,5 +227,24 @@ func TestHealthWriteError(t *testing.T) {
 		if w.status != tc.want {
 			t.Errorf("%s: status %d, want %d", name, w.status, tc.want)
 		}
+	}
+}
+
+// TestHandleReady_Log: the log has the reason once, not for every check. The
+// answer never has it.
+func TestHandleReady_Log(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	h := NewHandler(&failingPingStorage{}, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	for range 3 {
+		w := httptest.NewRecorder()
+		h.NewRouter().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		if strings.Contains(w.Body.String(), "connection lost") {
+			t.Errorf("the reason is in the answer: %s", w.Body)
+		}
+	}
+	const want = `"level":"ERROR","msg":"database unavailable","error":"database connection lost"`
+	if got := logs.String(); strings.Count(got, "database unavailable") != 1 || !strings.Contains(got, want) {
+		t.Errorf("log %s, want one line with %s", got, want)
 	}
 }

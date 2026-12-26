@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipico/bunny-api-proxy/internal/auth"
 	"github.com/sipico/bunny-api-proxy/internal/logging"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
@@ -27,6 +28,7 @@ type Handler struct {
 	logLevel  *slog.LevelVar
 	bootstrap *auth.BootstrapService
 	zones     ZoneGetter // nil: zones of new tokens are not checked
+	database  middleware.DatabaseCheck
 }
 
 // Storage is what the admin API reads and writes.

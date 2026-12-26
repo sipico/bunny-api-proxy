@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -427,60 +426,12 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprint(w, `{"status":"ok"}`)
 }
 
-// databaseState logs when the database becomes unavailable and when it works
-// again, not every probe in between.
-type databaseState struct {
-	mu          sync.Mutex
-	started     uint64 // number of probes that have started
-	latest      uint64 // the latest probe whose result counted
-	unavailable bool
-}
-
-// start returns the number of a new probe.
-func (s *databaseState) start() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.started++
-	return s.started
-}
-
-// finish takes the result of a probe. It is ignored if one that started later
-// has already finished: it would bring back an older state.
-func (s *databaseState) finish(logger *slog.Logger, probe uint64, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if probe < s.latest {
-		return
-	}
-	s.latest = probe
-	if s.unavailable == (err != nil) {
-		return
-	}
-	s.unavailable = err != nil
-	if s.unavailable {
-		logger.Error("database unavailable", "error", err)
-	} else {
-		logger.Info("database available again")
-	}
-}
-
 // readyHandler returns OK if the service is ready to serve requests (DB
 // connected). Only the log has the reason if it is not: anyone can ask.
 func readyHandler(store interface{ Ping(context.Context) error }) http.HandlerFunc {
-	var state databaseState
+	var database appmiddleware.DatabaseCheck
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Check database connectivity with a lightweight ping
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-
-		// Test database connectivity with Ping (lightweight SELECT 1)
-		probe := state.start()
-		err := store.Ping(ctx)
-		// A client that has disconnected says nothing about the database
-		if !errors.Is(r.Context().Err(), context.Canceled) {
-			state.finish(logging.FromContext(r.Context(), slog.Default()), probe, err)
-		}
-		if err != nil {
+		if err := database.Ping(r, slog.Default(), store); err != nil {
 			// Database error
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
