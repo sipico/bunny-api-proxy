@@ -169,10 +169,10 @@ func (s *Server) requestZoneID(r *http.Request) int64 {
 
 // scanZoneID returns the zone of a POST /dnszone/records/scan, or 0. A scan
 // names a zone ID or a domain; like the real API, a domain counts as the zone
-// with that domain. That a domain without a zone needs a key for all zones is
-// our assumption; cmd/scopedkeys checks it. That invalid JSON and an empty
-// body count as a request without a zone, so that a key limited to zones gets
-// 403 and not 400, is also an assumption, and nothing checks that one.
+// with that domain, and a domain without a zone needs a key for all zones
+// (measured; cmd/scopedkeys checks both). That invalid JSON and an empty body
+// count as a request without a zone, so that a key limited to zones gets 403
+// and not 400, is our assumption, and nothing checks it.
 func (s *Server) scanZoneID(r *http.Request) int64 {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
