@@ -641,40 +641,7 @@ location / {
 
 ## 7. Vulnerability Reporting
 
-The Bunny API Proxy is an open-source project (AGPL v3). Security vulnerabilities should be reported responsibly.
-
-### Reporting Process
-
-1. **Contact**: Open a private security advisory on GitHub
-   - GitHub Security Advisories: Settings → Security → Report a vulnerability
-   - URL: `https://github.com/sipico/bunny-api-proxy/security/advisories`
-
-2. **Information to Include**:
-   - Clear description of the vulnerability
-   - Steps to reproduce
-   - Potential impact (confidentiality/integrity/availability)
-   - Your suggested fix (if any)
-
-3. **Response Timeline**:
-   - Acknowledgment: Within 24 hours
-   - Initial assessment: Within 72 hours
-   - Fix/patch: Within 7-14 days depending on severity
-   - Public disclosure: After patch is released
-
-### Severity Assessment
-
-| Severity | Examples | Timeline |
-|----------|----------|----------|
-| **Critical** | Unauthorized master key access, arbitrary code execution | 24-48 hours |
-| **High** | Auth bypass, privilege escalation | 3-7 days |
-| **Medium** | Information disclosure, timing attacks | 7-14 days |
-| **Low** | Denial of service, minor security hardening | 14-30 days |
-
-### Supported Versions
-
-- **Latest version**: Receives security patches immediately
-- **Previous versions**: Receive patches for critical/high severity only
-- **Old versions**: Not patched; upgrade recommended
+Report vulnerabilities privately, not in a public issue. The [security policy](../.github/SECURITY.md) says how to do that, which versions get fixes and what to expect.
 
 ---
 
@@ -813,5 +780,5 @@ Use this checklist when deploying Bunny API Proxy to production:
 For security questions or concerns:
 1. Check this document first
 2. Open an issue on GitHub (for non-sensitive questions)
-3. Report vulnerabilities via private GitHub security advisories
+3. Report vulnerabilities privately, as described in the [security policy](../.github/SECURITY.md)
 4. Review the ARCHITECTURE.md for design decisions
