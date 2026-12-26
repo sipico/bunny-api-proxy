@@ -55,6 +55,38 @@ func TestSetup_MockMode(t *testing.T) {
 	}
 }
 
+// TestSetup_CleansUp: Setup deletes the stale zones of earlier runs, and at the
+// end of the test the zones that the test made, directly or via the proxy.
+func TestSetup_CleansUp(t *testing.T) {
+	t.Run("direct", func(t *testing.T) {
+		mock := mockbunny.New()
+		defer mock.Close()
+		mock.AddZone("1-oldhash-bap.xyz")
+		t.Setenv("BUNNY_TEST_MODE", "mock")
+		t.Setenv("MOCKBUNNY_URL", mock.URL())
+		t.Setenv("PROXY_URL", "")
+		t.Run("test with zones", func(t *testing.T) {
+			env := Setup(t)
+			if zones := mock.GetState(); len(zones) != 0 {
+				t.Errorf("left after Setup: %v, want no stale zone", zones)
+			}
+			env.CreateTestZones(t, 2)
+		})
+		if zones := mock.GetState(); len(zones) != 0 {
+			t.Errorf("left after the test: %v, want none", zones)
+		}
+	})
+	t.Run("proxy", func(t *testing.T) {
+		proxy := useProxy(t, "abc1234")
+		t.Run("test with zones", func(t *testing.T) { Setup(t).CreateTestZones(t, 2) })
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		if len(proxy.deleted) != 2 || len(proxy.zones) != 0 {
+			t.Errorf("deleted %v, left %v; want both zones deleted", proxy.deleted, proxy.zones)
+		}
+	})
+}
+
 // TestSetup_RealMode_WithoutApiKey verifies that real mode skips the test if API key is not set.
 func TestSetup_RealMode_WithoutApiKey(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", "")

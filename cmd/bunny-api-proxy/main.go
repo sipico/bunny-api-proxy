@@ -381,6 +381,7 @@ func run(listen func(network, address string) (net.Listener, error)) error {
 	}
 	metricsListener, err := listen("tcp", metricsServer.Addr)
 	if err != nil {
+		_ = mainListener.Close() //nolint:errcheck // run ends with the more important error
 		return fmt.Errorf("metrics server error: %w", err)
 	}
 
