@@ -603,7 +603,8 @@ func (s *Server) handleUpdateZone(w http.ResponseWriter, r *http.Request) {
 	// Update modification time
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
-	// Return updated zone. Assumed: its records are in the order of GET /dnszone/{id}.
+	// Return updated zone, with its records in the order of GET /dnszone/{id}
+	// (CI run 52025658313).
 	updated := *zone
 	updated.Records = zone.recordsInZone()
 	writeJSON(w, http.StatusOK, updated)

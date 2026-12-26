@@ -48,7 +48,7 @@ func TestMeasured_NameOrder(t *testing.T) {
 		zone := s.AddZoneWithRecords("1-r"+tc.run[:11]+"a1-bap.xyz", records)
 		checkRecordOrder(t, s, zone, tc.list, tc.theZone)
 
-		// Assumed: the answer to an update of the zone has the order of the zone.
+		// So has the answer to an update of the zone (CI run 52025658313).
 		var updated struct{ Records []Record }
 		if _, _, body := call(t, s, "POST", fmt.Sprintf("/dnszone/%d", zone), `{}`); json.Unmarshal([]byte(body), &updated) != nil {
 			t.Fatalf("update of the zone: no JSON: %q", body)
@@ -57,6 +57,36 @@ func TestMeasured_NameOrder(t *testing.T) {
 			t.Errorf("update of the zone: got %q, want %q", got, tc.theZone)
 		}
 	}
+}
+
+// Names that differ only in hyphens and accents (CI run 52025658313). They were
+// created as TXT records in this order and as A records in the opposite order, so
+// a different result for the two types means that the order of creation counts.
+func TestMeasured_NameOrderTies(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	names := []string{"co--op", "co-op", "coop", "a-bc", "ab-c", "abc", "abc-d", "ab-cd", "a-b-c", "e-z", "éz", "ez", "é-z", "ss", "ß", "x-", "x.a-b", "x-a.b"}
+	records := make([]Record, 0, 2*len(names))
+	for i, name := range names {
+		records = append(records, Record{Type: 3, Name: name}, Record{Type: 0, Name: names[len(names)-1-i]})
+	}
+	inZone := []string{"abc", "ab-c", "a-bc", "a-b-c", "abc-d", "ab-cd", "coop", "co-op", "co--op", "ez", "e-z", "éz", "é-z"}
+	inList := []string{"a-b-c", "a-bc", "ab-c", "ab-cd", "abc-d", "abc", "co--op", "co-op", "coop"}
+	checkRecordOrder(t, s, s.AddZoneWithRecords("1-r52025658313a1-bap.xyz", records),
+		slices.Concat(inList, []string{"é-z", "e-z", "ez", "éz", "ß", "ss", "x-", "x-a.b", "x.a-b"},
+			inList, []string{"e-z", "é-z", "éz", "ez", "ß", "ss", "x-", "x-a.b", "x.a-b"}),
+		slices.Concat(inZone, []string{"ß", "ss", "x-", "x.a-b", "x-a.b"}, inZone, []string{"ss", "ß", "x-", "x.a-b", "x-a.b"}))
+}
+
+// Not measured, but it follows from the rules in order.go: in a zone that begins
+// with a letter, the name of the zone itself is between those letters.
+func TestNameOrder_ZoneWithLetter(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	zone := s.AddZoneWithRecords("example.com", []Record{{Name: "f"}, {Name: ""}, {Name: "_u"}, {Name: "d"}, {Name: "1"}})
+	checkRecordOrder(t, s, zone, []string{"1", "d", "", "f", "_u"}, []string{"_u", "1", "d", "", "f"})
 }
 
 // The export has the order of creation, also for the blocks of the types, and

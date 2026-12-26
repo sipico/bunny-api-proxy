@@ -10,13 +10,14 @@ import (
 )
 
 // The real API has three orders for the records of a zone. They were measured
-// with the names in TestMeasured_NameOrder (CI runs 51928068420, 52020949243 and
-// 52023767990). The names of the sort orders below are conclusions from that,
+// with the names in TestMeasured_NameOrder and TestMeasured_NameOrderTies (CI runs
+// 51928068420, 52020949243, 52023767990 and 52025658313). The names of the sort orders below are conclusions from that,
 // not documented by bunny.net.
 //
 //   - The record list (GET /dnszone/{id}/records): by type number, then by full
 //     name with the zone, then by creation. See listKey.
-//   - The zone (GET /dnszone/{id}, and the same in GET /dnszone): also by type
+//   - The zone (GET /dnszone/{id}, GET /dnszone and the answer to an update of the
+//     zone): also by type
 //     number, but names are compared in another way. See zoneKey.
 //   - The export: the order of creation, see exportRecords.
 
@@ -64,17 +65,16 @@ func listKey(fullName string) string {
 	return strings.ToUpper(strings.ReplaceAll(withoutAccents(fullName), "ß", "s"))
 }
 
-// zoneKey fits the way Windows compares texts: "*", ".", "_", digits, letters.
-// Only for names that are the same up to there, accents count (without first),
-// and after that hyphens (fewer first). "ß" is like "ss".
-//
-// Not measured: names with the same number of hyphens in other places. They are
-// in the order of creation here.
+// zoneKey fits the way Windows compares texts: "*", ".", "_", digits, letters,
+// with "ß" as "ss". Only for names that are the same up to there, accents count
+// ("e" before "é"), and after that hyphens: at the first difference, the name
+// with the hyphen is later ("coop", "coo-p", "co-op", "co--op").
 func zoneKey(fullName string) []string {
+	fullName = strings.ReplaceAll(fullName, "ß", "ss")
 	noHyphens := strings.ReplaceAll(fullName, "-", "")
-	letters := strings.NewReplacer("ß", "ss", "*", "\x01", ".", "\x02", "_", "\x03").Replace(withoutAccents(noHyphens))
-	hyphens := strings.Repeat("-", len(fullName)-len(noHyphens))
-	return []string{letters, noHyphens, hyphens}
+	letters := strings.NewReplacer("*", "\x01", ".", "\x02", "_", "\x03").Replace(withoutAccents(noHyphens))
+	hyphensLast := strings.ReplaceAll(fullName, "-", string(unicode.MaxRune))
+	return []string{letters, noHyphens, hyphensLast}
 }
 
 // withoutAccents turns "é" into "e".

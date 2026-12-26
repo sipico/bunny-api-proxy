@@ -55,31 +55,42 @@ func TestE2E_RecordOrder(t *testing.T) {
 	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
 
 	var export strings.Builder
-	add := func(recordType int, name, value string) {
+	add := func(recordType int, name, value string) (record recordItem) {
 		status, answer := sendRecord(t, "PUT", records, env.AdminToken, map[string]any{"Type": recordType, "Name": name, "Value": value, "Ttl": 300})
 		require.Equal(t, http.StatusCreated, status, "add %q: %s", name, answer)
+		require.NoError(t, json.Unmarshal(answer, &record))
 		name = strings.TrimPrefix(strings.TrimPrefix(name, "@")+"."+zone.Domain+".", ".")
 		if recordType == 3 {
-			fmt.Fprintf(&export, "%s\tIN\t5m\tTXT\t\"%s\"\t\r\n", strings.ReplaceAll(name, "\u00e9", "?"), value)
+			fmt.Fprintf(&export, "%s\tIN\t5m\tTXT\t\"%s\"\t\r\n", strings.NewReplacer("é", "?", "ß", "?").Replace(name), value)
 		} else {
 			fmt.Fprintf(&export, "%s\tIN\t5m\tA\t%s\t\r\n", name, value)
 		}
+		return record
 	}
-	// The zone is 1-r..., so 1-q and 1-s are around its own name.
+	// The domain is 1-<id>..., so 1-0 and 1-zz are around the name of the zone itself.
 	export.WriteString(";TXT records\r\n")
-	for _, name := range []string{"1-s", "@", "1-q", "10", "1", "a2", "a10", "a_b", "a-c", "ac", "a.b", "a-b", "ab", "a", "ez", "\u00e9", "e", "_x", "*.x", "*", "*._x"} {
+	for _, name := range []string{"1-zz", "@", "1-0", "10", "1", "a2", "a10", "a_b", "a-c", "ac", "a.b", "a-b", "ab", "a", "a-b-c", "a-bc", "ab-c", "abc",
+		"é-z", "éz", "e-z", "ez", "é", "e", "ß", "ss", "_x", "*.x", "*", "*._x"} {
 		add(3, name, "v")
 	}
 	export.WriteString("\r\n;A records\r\n")
-	for _, value := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.1"} { // equal names keep the order of creation
-		add(0, "same", value)
-	}
+	first := add(0, "same", "192.0.2.2") // equal names keep the order of creation
+	add(0, "same", "192.0.2.3")
+	add(0, "same", "192.0.2.1")
 	export.WriteString("\r\n")
 
-	wantZone := []string{"0 same", "0 same", "0 same", "3 *._x", "3 *", "3 *.x", "3 _x", "3 1", "3 10", "3 1-q", "3 ", "3 1-s",
-		"3 a", "3 a.b", "3 a_b", "3 a10", "3 a2", "3 ab", "3 a-b", "3 ac", "3 a-c", "3 e", "3 \u00e9", "3 ez"}
-	wantList := []string{"0 same", "0 same", "0 same", "3 *", "3 *.x", "3 *._x", "3 1-q", "3 ", "3 1-s", "3 1", "3 10",
-		"3 a-b", "3 a-c", "3 a", "3 a.b", "3 a10", "3 a2", "3 ab", "3 ac", "3 a_b", "3 \u00e9", "3 e", "3 ez", "3 _x"}
+	// An update changes no order, and a disabled record stays in the export.
+	status, answer := sendRecord(t, "POST", fmt.Sprintf("%s/%d", records, first.ID), env.AdminToken,
+		map[string]any{"Type": 0, "Name": "same", "Value": "192.0.2.9", "Ttl": 300, "Disabled": true})
+	require.Less(t, status, 300, "%s", answer)
+	wantExport := strings.Replace(export.String(), "192.0.2.2", "192.0.2.9", 1)
+
+	wantZone := []string{"0 same", "0 same", "0 same", "3 *._x", "3 *", "3 *.x", "3 _x", "3 1", "3 10", "3 1-0", "3 ", "3 1-zz",
+		"3 a", "3 a.b", "3 a_b", "3 a10", "3 a2", "3 ab", "3 a-b", "3 abc", "3 ab-c", "3 a-bc", "3 a-b-c", "3 ac", "3 a-c",
+		"3 e", "3 é", "3 ez", "3 e-z", "3 éz", "3 é-z", "3 ß", "3 ss"}
+	wantList := []string{"0 same", "0 same", "0 same", "3 *", "3 *.x", "3 *._x", "3 1-0", "3 ", "3 1-zz", "3 1", "3 10",
+		"3 a-b-c", "3 a-b", "3 a-bc", "3 a-c", "3 a", "3 a.b", "3 a10", "3 a2", "3 ab-c", "3 ab", "3 abc", "3 ac", "3 a_b",
+		"3 é-z", "3 e-z", "3 é", "3 e", "3 éz", "3 ez", "3 ß", "3 ss", "3 _x"}
 	single, inList := recordsInZones(t, env.AdminToken, zone.ID)
 	list := getRecordPage(t, env.AdminToken, zone.ID, "").Items
 	assert.Equal(t, wantZone, recordNamesOf(single), "zone")
@@ -87,7 +98,7 @@ func TestE2E_RecordOrder(t *testing.T) {
 	assert.Equal(t, wantList, recordNamesOf(list), "record list")
 	for _, answer := range [][]recordItem{single, inList, list} {
 		if assert.GreaterOrEqual(t, len(answer), 3) {
-			assert.Equal(t, []string{"192.0.2.2", "192.0.2.3", "192.0.2.1"}, []string{answer[0].Value, answer[1].Value, answer[2].Value}, "equal names")
+			assert.Equal(t, []string{"192.0.2.9", "192.0.2.3", "192.0.2.1"}, []string{answer[0].Value, answer[1].Value, answer[2].Value}, "equal names")
 		}
 	}
 
@@ -95,54 +106,5 @@ func TestE2E_RecordOrder(t *testing.T) {
 	defer resp.Body.Close()
 	exported, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	assert.Equal(t, export.String(), string(exported), "export")
-}
-
-// TestE2E_RecordOrder_Measure only logs what is not known yet.
-func TestE2E_RecordOrder_Measure(t *testing.T) {
-	env := testenv.Setup(t)
-	zone := env.CreateTestZones(t, 1)[0]
-	records := fmt.Sprintf("/dnszone/%d/records", zone.ID)
-	add := func(recordType int, name, value string) (record recordItem) {
-		status, answer := sendRecord(t, "PUT", records, env.AdminToken, map[string]any{"Type": recordType, "Name": name, "Value": value, "Ttl": 300})
-		require.Equal(t, http.StatusCreated, status, "add %q: %s", name, answer)
-		require.NoError(t, json.Unmarshal(answer, &record))
-		return record
-	}
-	// The same names in opposite orders of creation: is that what counts?
-	names := []string{"co--op", "co-op", "coop", "a-bc", "ab-c", "abc", "abc-d", "ab-cd", "a-b-c", "e-z", "\u00e9z", "ez", "\u00e9-z", "ss", "\u00df", "x-", "x.a-b", "x-a.b"}
-	for i, name := range names {
-		add(3, name, "v")
-		add(0, names[len(names)-1-i], "192.0.2.1")
-	}
-	single, _ := recordsInZones(t, env.AdminToken, zone.ID)
-	t.Logf("MEASURE zone: %q", recordNamesOf(single))
-	t.Logf("MEASURE record list: %q", recordNamesOf(getRecordPage(t, env.AdminToken, zone.ID, "").Items))
-
-	status, answer := sendRecord(t, "POST", fmt.Sprintf("/dnszone/%d", zone.ID), env.AdminToken, map[string]any{"LoggingEnabled": false})
-	var updated struct{ Records []recordItem }
-	assert.NoError(t, json.Unmarshal(answer, &updated))
-	t.Logf("MEASURE update of the zone: %d %q", status, recordNamesOf(updated.Records))
-
-	// Does the TTL of a record count for all records with its name?
-	first := add(0, "ttl", "192.0.2.1")
-	add(0, "ttl", "192.0.2.2")
-	add(1, "ttl", "2001:db8::1")
-	status, answer = sendRecord(t, "POST", fmt.Sprintf("%s/%d", records, first.ID), env.AdminToken, map[string]any{"Type": 0, "Name": "ttl", "Value": "192.0.2.1", "Ttl": 600})
-	t.Logf("MEASURE update of the TTL: %d %s", status, answer)
-	add(3, "ttl", "new with 300")
-	for _, path := range []string{records + "?search=ttl", fmt.Sprintf("/dnszone/%d", zone.ID)} {
-		var got struct {
-			Items, Records []struct {
-				Type, TTL   int
-				Name, Value string
-			}
-		}
-		getJSON(t, env.AdminToken, path, &got)
-		for _, r := range append(got.Items, got.Records...) {
-			if r.Name == "ttl" {
-				t.Logf("MEASURE TTL in %s: %+v", path, r)
-			}
-		}
-	}
+	assert.Equal(t, wantExport, string(exported), "export")
 }
