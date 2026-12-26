@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -158,6 +160,76 @@ func TestUpstreamUnexpectedStatus(t *testing.T) {
 					t.Errorf("%s: log %s, want %s", method, log, want)
 				}
 			}
+		})
+	}
+}
+
+// TestUpstreamUnreadableAnswer: a success status with a body that the proxy
+// cannot read gives 502 with the hint, for every endpoint whose answer it
+// reads. bunny.net is asked once: a second try could add a second record.
+func TestUpstreamUnreadableAnswer(t *testing.T) {
+	const zone = "/dnszone/1"
+	bodies := map[string]string{
+		"not JSON":   "<html>text of bunny.net",
+		"empty":      "",
+		"broken off": `{"Id":1,"Domain":"text of bunny.net`,
+		"a list":     `["text of bunny.net"]`,
+		"a text":     `"text of bunny.net"`,
+		"null":       " null\n", // Go reads it into any type without an error
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		route              string
+		wrongField         string
+	}{
+		{http.MethodGet, "/dnszone", "", http.StatusOK, "/dnszone", "Items"},
+		{http.MethodPost, "/dnszone", `{"Domain":"a.example"}`, http.StatusCreated, "/dnszone", "Id"},
+		{http.MethodPost, "/dnszone/checkavailability", `{"Name":"a.example"}`, http.StatusOK, "/dnszone/checkavailability", "Available"},
+		{http.MethodGet, zone, "", http.StatusOK, "/dnszone/{zoneID}", "Id"},
+		{http.MethodPost, zone, `{"LoggingEnabled":true}`, http.StatusOK, "/dnszone/{zoneID}", "Id"},
+		{http.MethodPost, zone + "/import", "a 300 IN A 192.0.2.1", http.StatusOK, "/dnszone/{zoneID}/import", "RecordsSuccessful"},
+		{http.MethodPost, zone + "/dnssec", "", http.StatusOK, "/dnszone/{zoneID}/dnssec", "Enabled"},
+		{http.MethodDelete, zone + "/dnssec", "", http.StatusOK, "/dnszone/{zoneID}/dnssec", "Enabled"},
+		{http.MethodGet, zone + "/statistics", "", http.StatusOK, "/dnszone/{zoneID}/statistics", "TotalQueriesServed"},
+		{http.MethodPost, "/dnszone/records/scan", `{"ZoneId":1}`, http.StatusOK, "/dnszone/records/scan", "Status"},
+		{http.MethodGet, zone + "/records/scan", "", http.StatusOK, "/dnszone/{zoneID}/records/scan", "Status"},
+		{http.MethodGet, zone + "/records", "", http.StatusOK, "/dnszone/{zoneID}/records", "Items"},
+		{http.MethodPut, zone + "/records", recordBody, http.StatusCreated, "/dnszone/{zoneID}/records", "Id"},
+		{http.MethodPost, zone + "/records/10", recordBody, http.StatusOK, "/dnszone/{zoneID}/records/{recordID}", "Id"},
+	} {
+		t.Run(tc.method+" "+tc.route, func(t *testing.T) {
+			logs := captureStdout(t)
+			synctest.Test(t, func(t *testing.T) {
+				var answer atomic.Value
+				var calls atomic.Int32
+				p := newTimeoutProxy(t, "info", func(w http.ResponseWriter, _ *http.Request) {
+					calls.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, answer.Load().(string))
+				})
+				all := maps.Clone(bodies)
+				all["wrong type"] = fmt.Sprintf(`{%q:{"text of bunny.net":[]}}`, tc.wrongField)
+				for name, body := range all {
+					answer.Store(body)
+					calls.Store(0)
+					before := len(logs())
+					status, got, err := p.do(t, p.admin, tc.method, tc.path, tc.body)
+					want := fmt.Sprintf(`{"error":"the answer from bunny.net (HTTP %d) is not readable. %s"}`, tc.status,
+						"If this request changes data, it may have been applied: check before retrying.")
+					if err != nil || status != http.StatusBadGateway || strings.TrimSpace(got) != want {
+						t.Errorf("%s: answer %d %s (error %v), want 502 %s", name, status, got, err, want)
+					}
+					if n := calls.Load(); n != 1 {
+						t.Errorf("%s: %d calls to bunny.net, want 1", name, n)
+					}
+					log := logs()[before:]
+					want = fmt.Sprintf(`"level":"ERROR","msg":"the answer from bunny.net is not readable","method":%q,"route":%q,"status":%d,"error":`, tc.method, tc.route, tc.status)
+					if !strings.Contains(log, want) || strings.Contains(log, "text of bunny.net") {
+						t.Errorf("%s: log %s, want %s without the body", name, log, want)
+					}
+				}
+			})
 		})
 	}
 }

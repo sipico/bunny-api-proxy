@@ -118,6 +118,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *bunny.TooLargeError
 	var rateLimit *bunny.RateLimitError
 	var unexpected *bunny.UnexpectedStatusError
+	var unreadable *bunny.UnreadableAnswerError
 	switch {
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
@@ -162,6 +163,11 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			"status", tooLarge.StatusCode, "limit_bytes", bunny.MaxResponseSize)
 		writeError(w, http.StatusBadGateway,
 			fmt.Sprintf("the answer from bunny.net is larger than %d MiB. %s", bunny.MaxResponseSize>>20, mayHaveBeenApplied))
+	case errors.As(err, &unreadable):
+		slog.Default().Error("the answer from bunny.net is not readable", "method", r.Method,
+			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unreadable.StatusCode, "error", unreadable.Err)
+		writeError(w, http.StatusBadGateway,
+			fmt.Sprintf("the answer from bunny.net (HTTP %d) is not readable. %s", unreadable.StatusCode, mayHaveBeenApplied))
 	case errors.As(err, &unexpected) && isRefusal(unexpected.StatusCode):
 		slog.Default().Warn("bunny.net refused the request without a message", "method", r.Method,
 			"route", chi.RouteContext(r.Context()).RoutePattern(), "status", unexpected.StatusCode, "error_key", unexpected.ErrorKey)
@@ -186,7 +192,7 @@ func handleBunnyError(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, apiErr.StatusCode, apiErr.Message)
 			return
 		}
-		// Generic errors (parsing, etc.) - log for debugging
+		// Generic errors - log for debugging
 		slog.Default().Error("bunny.net API error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}

@@ -105,6 +105,18 @@ func (e *UnexpectedStatusError) Error() string {
 	return fmt.Sprintf("bunny: request failed (status %d)", e.StatusCode)
 }
 
+// UnreadableAnswerError is an answer with a success status whose body is not
+// the JSON that the endpoint should send. A change was probably applied.
+type UnreadableAnswerError struct {
+	StatusCode int
+	Err        error // for the log
+}
+
+// Error implements the error interface for UnreadableAnswerError.
+func (e *UnreadableAnswerError) Error() string {
+	return fmt.Sprintf("bunny: cannot read the answer (status %d): %v", e.StatusCode, e.Err)
+}
+
 // Sentinel errors for common API error cases.
 var (
 	ErrUnauthorized = errors.New("bunny: unauthorized (invalid API key)")

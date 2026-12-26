@@ -317,7 +317,7 @@ func TestZoneList_FailedZone(t *testing.T) {
 		{"429", answer(http.StatusTooManyRequests, ""), true,
 			http.StatusTooManyRequests, rateLimitAnswer, 0},
 		{"not a zone", answer(http.StatusOK, "<html>"), true,
-			http.StatusInternalServerError, "internal server error", 0},
+			http.StatusBadGateway, "not readable", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
