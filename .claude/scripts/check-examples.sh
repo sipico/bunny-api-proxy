@@ -133,31 +133,47 @@ check_env_comments() {
     -r README.md .env.example docs/*.md examples | grep -vE ':[[:space:]]*export ')  # a shell command
 }
 
-# The examples have fixed ports and container names: only one run at a time,
-# and nothing else may use them, or this script tests something else
+# The examples have fixed container names, and in "start" also a fixed port:
+# only one run at a time, and nothing else may use them, or this script tests
+# something else. reserve <port...>
 reserve() {
   exec 9>> "/tmp/check-examples-$(id -u).lock" || exit 1
   flock -w 600 9 || { echo "another check-examples.sh is still running" >&2; exit 1; }
-  local names
+  local names port
   names=$(docker ps -a --format '{{.Names}}' | grep -xE 'bunny-api-proxy|traefik|check-examples-[0-9]+(-nginx)?')
   if [ -n "$names" ]; then
     echo "remove these containers first:" $names >&2
     exit 1
   fi
-  wait_ports "$@" || exit 1
-}
-
-# wait_ports <port...>: until they are free
-wait_ports() {
-  local port
   for port in "$@"; do
     for _ in $(seq 15); do
-      (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null || continue 2
+      in_use "$port" || continue 2
       sleep 1
     done
-    echo "port $port is in use by another program; stop it first" >&2
-    return 1
+    echo "port $port is in use by another program; stop it first:" >&2
+    { sudo -n ss -Hltnp "sport = :$port" || ss -Hltnp "sport = :$port"; } 2> /dev/null >&2
+    docker ps --filter "publish=$port" --format 'container {{.Names}} ({{.Image}})' >&2
+    exit 1
   done
+}
+
+# in_use <port>: does anything listen on it on 127.0.0.1, ::1 or all addresses?
+# A listener on another address of this machine is not in the way.
+in_use() {
+  local addr='(0+|[0-9A-F]*0100007F|0+01000000)'
+  # A machine without IPv6 has no tcp6
+  awk '$4 == "0A" { print $2 }' <(cat /proc/net/tcp /proc/net/tcp6 2> /dev/null) |
+    grep -qE "^$addr:$(printf '%04X' "$1")$"
+}
+
+# Traefik is the only one that other machines can reach. The tests below use
+# other ports, so this checks those in the example itself.
+check_traefik_ports() {
+  local ports
+  ports=$(compose -f "$work/examples/docker-compose.traefik.yml" config --format json |
+    jq -r '.services | to_entries[] | .key as $name | .value.ports[]? | "\($name) \(.host_ip // "*") \(.published):\(.target)"')
+  echo "$ports"
+  [ "$ports" = $'traefik * 80:80\ntraefik * 443:443' ]
 }
 
 compose() { docker compose --env-file "$work/.env" -p "$prefix" "$@"; }
@@ -198,11 +214,15 @@ stop_quickstart() {
   docker volume rm "$prefix"
 }
 
+# Where the reverse proxy listens: a free port that Docker chose. The Host
+# header and the name in TLS stay those of the example, with port 443.
+front=
+
 # status <host> <path> [curl options]: HTTP status through the reverse proxy
 status() {
   local host=$1 path=$2
   shift 2
-  curl --noproxy '*' --max-time 30 -ksS -o /dev/null -w '%{http_code}\n' --resolve "$host:443:127.0.0.1" "$@" "https://$host$path"
+  curl --noproxy '*' --max-time 30 -ksS -o /dev/null -w '%{http_code}\n' --connect-to "$host:443:$front" "$@" "https://$host$path"
 }
 
 # want <status> <what> <host> <path> [curl options]
@@ -238,7 +258,7 @@ try_front() {
     done
     # These are the admin API or a health check, depending on who reads them
     for path in /admin/api/tokens/..%2f..%2f..%2fhealth /admin/api/tokens/../../../health; do
-      codes=$(curl --noproxy '*' --max-time 30 -ksS -w ' %{http_code}' --resolve "$host:443:127.0.0.1" \
+      codes=$(curl --noproxy '*' --max-time 30 -ksS -w ' %{http_code}' --connect-to "$host:443:$front" \
         --path-as-is -H "AccessKey: not-a-key" "https://$host$path" | tr -d '\n')
       echo "$path: $codes (want 403, 404 or the health answer)"
       [[ $codes =~ \ 40[34]$ || $codes =~ ^\{\"status\":\"ok\"\}\ 200$ ]] || rc=1
@@ -252,7 +272,7 @@ try_front() {
     echo "$path, 600 at once: $codes (want no 401, or also 429)"
     [[ $codes != *" 401"* || $codes == *" 429"* ]] || rc=1
   done
-  codes=$(curl --noproxy '*' --max-time 30 -ksS -D - -o /dev/null --resolve "$host:443:127.0.0.1" "https://$host/dnszone")
+  codes=$(curl --noproxy '*' --max-time 30 -ksS -D - -o /dev/null --connect-to "$host:443:$front" "https://$host/dnszone")
   echo "$codes"
   grep -qi '^x-content-type-options: nosniff' <<< "$codes" || { echo "no security headers"; rc=1; }
   sleep 3  # the limits start again
@@ -281,36 +301,38 @@ services:
       BUNNY_API_URL: http://127.0.0.1:9
   traefik:
     extra_hosts: ["acme-v02.api.letsencrypt.org:127.0.0.1"]
+    ports: !override ["127.0.0.1::443"]
     volumes: ["${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"]
 EOF
   # Connections from this machine come from the gateway of the Docker network
   if [ "$1" = allowed ]; then local -x ADMIN_ALLOWED_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16; fi
-  "${dc[@]}" up -d --wait --wait-timeout 90 && try_front proxy.example.com "$1" || rc=1
+  "${dc[@]}" up -d --wait --wait-timeout 90 && front=$("${dc[@]}" port traefik 443) &&
+    try_front proxy.example.com "$1" || rc=1
   [ "$rc" = 0 ] || "${dc[@]}" logs traefik
   "${dc[@]}" down -v || rc=1
   return "$rc"
 }
 
-# start_nginx allowed|refused: the configuration in DEPLOYMENT.md, as nginx on
-# this machine, in front of the Quick Start container
+# start_nginx allowed|refused: the configuration in DEPLOYMENT.md, with
+# nginx in the network of the proxy's container, as if both ran on one machine
 start_nginx() {
   local host=api-proxy.example.com rc=0 conf="$work/nginx.conf" cert="$work/letsencrypt"
-  wait_ports 80 443 8080 || return 1
   mkdir -p "$cert/live/$host"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" \
     -keyout "$cert/live/$host/privkey.pem" -out "$cert/live/$host/fullchain.pem" || return 1
+  docker run -d --name "$prefix" -p 127.0.0.1::443 \
+    -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
+    -v "$prefix:/data" --pull never "$IMAGE" || { stop_quickstart; return 1; }
+  front=$(docker port "$prefix" 443)
+  cat "$work"/docs/nginx-* > "$conf"
+  # Connections from this machine come from the gateway of the Docker network
   if [ "$1" = allowed ]; then
-    sed 's/allow 192.0.2.10;/allow 127.0.0.1;/' "$work"/docs/nginx-* > "$conf"
-  else
-    cat "$work"/docs/nginx-* > "$conf"
+    sed -i "s/allow 192.0.2.10;/allow $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$prefix");/" "$conf"
   fi
   # Not every machine has IPv6
   [ -e /proc/net/if_inet6 ] || sed -i '/listen \[::\]/d' "$conf"
-  docker run -d --name "$prefix" -p 127.0.0.1:8080:8080 \
-    -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
-    -v "$prefix:/data" --pull never "$IMAGE" &&
-    docker run -d --name "$prefix-nginx" --network host -v "$conf:/etc/nginx/conf.d/default.conf:ro" \
-      -v "$cert:/etc/letsencrypt:ro" "$NGINX_IMAGE" &&
+  docker run -d --name "$prefix-nginx" --network "container:$prefix" \
+    -v "$conf:/etc/nginx/conf.d/default.conf:ro" -v "$cert:/etc/letsencrypt:ro" "$NGINX_IMAGE" &&
     try_front "$host" "$1" || rc=1
   docker logs "$prefix-nginx" 2>&1 | grep -E '\[(emerg|warn)\]' && rc=1
   docker rm -f "$prefix-nginx"
@@ -326,6 +348,7 @@ case "${1:-}" in
     check "no port open to other machines" check_ports
     check "no comment after a value in an environment file" check_env_comments
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" compose -f "$f" config -q; done
+    check "only Traefik's ports are open to other machines" check_traefik_ports
     for f in "${overrides[@]}"; do check "${f#"$work"/}" compose -f "${compose_files[0]}" -f "$f" config -q; done
     for f in "${units[@]}"; do check "${f#"$work"/}" check_unit "$f"; done
     for f in "${manifests[@]}"; do check "${f#"$work"/}" check_manifest "$f"; done
@@ -338,7 +361,7 @@ case "${1:-}" in
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" start_compose "$f"; done
     ;;
   front)
-    reserve 80 443 8080
+    reserve
     quickstart=1 composed=1 proxied=1  # for cleanup
     for who in allowed refused; do
       check "Traefik example, address $who" start_traefik "$who"
