@@ -56,6 +56,8 @@ docker run -d --name bunny-api-proxy \
 
 Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
 
+Keep `-v bunny-proxy-data:/data`: without it, all tokens are lost when the container is replaced, for example by an update.
+
 The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
 
 ### 2. First steps

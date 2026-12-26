@@ -39,8 +39,10 @@ docker compose logs -f bunny-api-proxy
 # Stop services
 docker compose down
 
-# Stop services and remove volumes (resets database)
-docker compose down -v
+# Stop services and delete the database with all tokens
+# (it is in ./data, so "docker compose down -v" does not delete it)
+docker compose down
+sudo rm -rf data && mkdir data
 ```
 
 ### Quick Start - Required Credentials
@@ -169,10 +171,11 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" ;;
 esac
 BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH"
-curl -fLO "$BASE/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
-sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
+# Installs only if the checksum is right (OK)
+curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH" &&
+  curl -fLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 
 # Option B: Build from source (Go version as in go.mod)
 git clone https://github.com/sipico/bunny-api-proxy.git

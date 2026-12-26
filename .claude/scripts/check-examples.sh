@@ -21,7 +21,22 @@ IMAGE=ghcr.io/sipico/bunny-api-proxy:latest
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
+prefix=check-examples-$$  # of everything this run makes in Docker
+quickstart=0
+composed=0
+proxied=0
 failed=0
+
+# Removes what this run made, also after an error or Ctrl-C, and nothing else
+cleanup() {
+  [ "$quickstart" = 0 ] || stop_quickstart
+  [ "$proxied" = 0 ] || docker rm -f "$prefix-nginx"
+  [ "$composed" = 0 ] || docker compose -p "$prefix" down -v
+  # The container made its database as another user
+  rm -rf "$work" || sudo -n rm -rf "$work"
+} > /dev/null 2>&1
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # check <name> <command...>: runs the command, shows its output if it fails
 check() {
@@ -69,11 +84,15 @@ overrides=("$work"/docs/override-*)
 manifests=("$work"/examples/kubernetes/* "$work"/docs/kubernetes-*)
 
 check_unit() {
-  local copy
-  copy=$(mktemp -d)/bunny-api-proxy.service
+  local copy=$work/unit/bunny-api-proxy.service
+  mkdir -p "$work/unit"
   # systemd reads a comment after a value as part of the value
   if grep -nE '^[A-Za-z]+=.*[[:space:]]#' "$1"; then
     echo "comment on the same line as a value"
+    return 1
+  fi
+  if grep -n '^WatchdogSec=' "$1"; then
+    echo "the proxy does not notify systemd, which would kill it again and again"
     return 1
   fi
   # The proxy is not installed here; the rest of the file is checked as it is
@@ -82,10 +101,18 @@ check_unit() {
 }
 
 check_manifest() {
-  kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
+  local out rc=0
+  if grep -nE '^[^#]*(/bin/(ba)?sh|\b(curl|wget)\b)' "$1"; then
+    echo "the image has no shell, curl or wget"
+    return 1
+  fi
+  out=$(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION" \
     -schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
     -schema-location "$CRD_SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
-    - < "$1"
+    - < "$1" 2>&1) || rc=1
+  echo "$out"
+  [[ $out =~ Valid:\ [1-9] ]] || { echo "no valid resource in this file"; rc=1; }
+  return "$rc"
 }
 
 # The API has no encryption of its own, and the metrics have no authentication
@@ -94,14 +121,14 @@ check_ports() {
     README.md ARCHITECTURE.md docker-compose.yml docs/*.md examples/*.md examples/*.yml)
 }
 
-compose() { docker compose --env-file "$work/.env" -p check-examples "$@"; }
+compose() { docker compose --env-file "$work/.env" -p "$prefix" "$@"; }
 
 # start_compose <file>: only the proxy, see start_traefik for the rest
 start_compose() {
   local dc=(compose -f "$1" -f "$work/no-bunny.yml") rc=0
   "${dc[@]}" up -d --pull never --wait --wait-timeout 90 bunny-api-proxy || rc=1
   [ "$rc" = 0 ] || "${dc[@]}" logs bunny-api-proxy
-  [ "$rc" = 0 ] || docker inspect --format '{{json .State}}' bunny-api-proxy
+  [ "$rc" = 0 ] || "${dc[@]}" ps -a
   "${dc[@]}" down -v || rc=1
   return "$rc"
 }
@@ -110,26 +137,26 @@ start_compose() {
 start_quickstart() {
   local rc=1 status="" uid port
   port=$(grep -m1 -oE '^  -p [^ ]+' "$repo/README.md" | cut -c6-)
-  docker run -d --name check-quickstart -p "$port" \
+  docker run -d --name "$prefix" -p "$port" \
     -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
-    -v check-quickstart-data:/data --pull never "$IMAGE" || return 1
+    -v "$prefix:/data" --pull never "$IMAGE" || { stop_quickstart; return 1; }
   for _ in $(seq 60); do
-    status=$(docker inspect --format '{{.State.Health.Status}}' check-quickstart)
+    status=$(docker inspect --format '{{.State.Health.Status}}' "$prefix")
     [ "$status" = starting ] || break
     sleep 1
   done
-  uid=$(ps -o uid= -p "$(docker inspect --format '{{.State.Pid}}' check-quickstart)" | tr -d ' ')
-  port=$(docker port check-quickstart)
+  uid=$(ps -o uid= -p "$(docker inspect --format '{{.State.Pid}}' "$prefix")" | tr -d ' ')
+  port=$(docker port "$prefix")
   echo "status $status, runs as UID $uid, port $port (want healthy, 65532, 127.0.0.1 only)"
   if [ "$status" = healthy ] && [ "$uid" = 65532 ] && [ "$port" = "8080/tcp -> 127.0.0.1:8080" ] && curl -fsS http://localhost:8080/ready; then rc=0; fi
-  [ "$rc" = 0 ] || docker logs check-quickstart
+  [ "$rc" = 0 ] || docker logs "$prefix"
   stop_quickstart
   return "$rc"
 }
 
 stop_quickstart() {
-  docker rm -f check-quickstart
-  docker volume rm check-quickstart-data
+  docker rm -f "$prefix"
+  docker volume rm "$prefix"
 }
 
 # status <host> <path> [curl options]: HTTP status through the reverse proxy
@@ -172,20 +199,19 @@ try_front() {
       [[ $codes =~ ^4 ]] || rc=1
     done
   fi
-  curl --noproxy '*' -ksS -D - -o /dev/null --resolve "$host:443:127.0.0.1" "https://$host/dnszone" |
-    tee /dev/stderr | grep -qi '^x-content-type-options: nosniff' || rc=1
+  codes=$(curl --noproxy '*' -ksS -D - -o /dev/null --resolve "$host:443:127.0.0.1" "https://$host/dnszone")
+  echo "$codes"
+  grep -qi '^x-content-type-options: nosniff' <<< "$codes" || { echo "no security headers"; rc=1; }
   sleep 3  # the limits start again
   # One after the other, as an ACME client does: never refused
   codes=$(for _ in $(seq 40); do status "$host" /dnszone; done | sort | uniq -c | xargs)
   echo "40 requests in a row: $codes (want 40 401)"
   [ "$codes" = "40 401" ] || rc=1
   # At once: more than the burst is refused, for health checks never
-  codes=$(seq 400 | xargs -P 50 -I{} curl --noproxy '*' -ksS -o /dev/null -w '%{http_code}\n' \
-    --resolve "$host:443:127.0.0.1" "https://$host/dnszone?{}" | sort | uniq -c | xargs)
+  codes=$(status "$host" "/dnszone?[1-400]" -Z --parallel-max 50 | sort | uniq -c | xargs)
   echo "400 requests at once: $codes (want 401 and 429)"
   [[ $codes =~ ^[0-9]+\ 401\ [0-9]+\ 429$ ]] || rc=1
-  codes=$(seq 200 | xargs -P 50 -I{} curl --noproxy '*' -ksS -o /dev/null -w '%{http_code}\n' \
-    --resolve "$host:443:127.0.0.1" "https://$host/health?{}" | sort | uniq -c | xargs)
+  codes=$(status "$host" "/health?[1-200]" -Z --parallel-max 50 | sort | uniq -c | xargs)
   echo "200 health checks at once: $codes (want 200 200)"
   [ "$codes" = "200 200" ] || rc=1
   return "$rc"
@@ -224,16 +250,21 @@ start_nginx() {
   else
     cat "$work"/docs/nginx-* > "$conf"
   fi
-  docker run -d --name check-quickstart -p 127.0.0.1:8080:8080 \
+  docker run -d --name "$prefix" -p 127.0.0.1:8080:8080 \
     -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
-    -v check-quickstart-data:/data --pull never "$IMAGE" &&
-    docker run -d --name check-nginx --network host -v "$conf:/etc/nginx/conf.d/default.conf:ro" \
+    -v "$prefix:/data" --pull never "$IMAGE" &&
+    docker run -d --name "$prefix-nginx" --network host -v "$conf:/etc/nginx/conf.d/default.conf:ro" \
       -v "$cert:/etc/letsencrypt:ro" "$NGINX_IMAGE" &&
     try_front "$host" "$1" || rc=1
-  docker logs check-nginx 2>&1 | grep -E '\[(emerg|warn)\]' && rc=1
-  docker rm -f check-nginx
+  docker logs "$prefix-nginx" 2>&1 | grep -E '\[(emerg|warn)\]' && rc=1
+  docker rm -f "$prefix-nginx"
   stop_quickstart
   return "$rc"
+}
+
+stop_quickstart() {
+  docker rm -f "$prefix"
+  docker volume rm "$prefix"
 }
 
 case "${1:-}" in
@@ -249,10 +280,12 @@ case "${1:-}" in
     ;;
   start)
     printf 'services:\n  bunny-api-proxy:\n    environment:\n      BUNNY_API_URL: http://127.0.0.1:9\n' > "$work/no-bunny.yml"
+    quickstart=1 composed=1  # for cleanup
     check "README Quick Start with a new volume" start_quickstart
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" start_compose "$f"; done
     ;;
   front)
+    quickstart=1 composed=1 proxied=1  # for cleanup
     for who in allowed refused; do
       check "Traefik example, address $who" start_traefik "$who"
       check "nginx example, address $who" start_nginx "$who"

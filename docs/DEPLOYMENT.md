@@ -86,7 +86,7 @@ docker run -d \
 | `-e BUNNY_API_KEY` | **Required**: Your bunny.net API key |
 | `-e LOG_LEVEL` | Optional: info (default), debug, warn, or error |
 | `-p 127.0.0.1:8080:8080` | Make the API reachable on port 8080 of this machine only |
-| `-v bunny-proxy-data:/data` | Mount Docker volume for persistent database storage |
+| `-v bunny-proxy-data:/data` | Keep the database in a Docker volume. Without it, all tokens are lost when the container is replaced |
 
 Only this machine can reach the proxy now. For other machines, put a reverse proxy with TLS in front of it ([example](#production-docker-compose-with-reverse-proxy)): without TLS, everyone on the way can read your keys.
 
@@ -575,10 +575,11 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" ;;
 esac
 BASE=https://github.com/sipico/bunny-api-proxy/releases/download/$VERSION
-curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH"
-curl -fLO "$BASE/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS   # must print: OK
-sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
+# Installs only if the checksum is right (OK)
+curl -fLO "$BASE/bunny-api-proxy-$VERSION-linux-$ARCH" &&
+  curl -fLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo install -m 755 "bunny-api-proxy-$VERSION-linux-$ARCH" /usr/local/bin/bunny-api-proxy
 ```
 
 `SHA256SUMS` only shows that the download is complete. To check where a release after 2026.11.1 came from, see [Verify where a download came from](#verify-where-a-download-came-from).
