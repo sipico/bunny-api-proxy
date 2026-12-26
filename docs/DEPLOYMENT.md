@@ -256,6 +256,7 @@ curl -X POST http://localhost:8080/admin/api/tokens \
 
 **Important**:
 - Save the returned token securely - it cannot be retrieved later
+- If the connection breaks before you see the token, and a second try gets `401`, see [If Admin Token is Lost](#if-admin-token-is-lost)
 - After creating the first admin token, the master key is locked out of admin endpoints
 - Use the new admin token for all subsequent management operations
 
@@ -860,19 +861,36 @@ The proxy also writes an automatic backup before every schema migration (see [Da
 
 ### If Admin Token is Lost
 
-All admin tokens are stored as hashes and cannot be recovered.
+Admin tokens are stored as hashes, so a lost one cannot be shown again. If you have another admin token, use it to create a new one and to delete the lost one.
 
-**Recovery steps**:
+If you lost the only one, nobody can manage tokens: the bunny.net key gets `401` as long as an admin token is stored, even if nobody knows it. This can also happen when the connection breaks while you create the very first admin token: the token is stored, but you never saw it. The proxy cannot prevent that. You need access to the machine to repair it.
 
-1. If other admin tokens exist, use one to create a new token
-2. If no admin tokens exist, the master key can create a new admin:
-   ```bash
-   curl -X POST http://localhost:8080/admin/api/tokens \
-     -H "AccessKey: your-bunny-net-api-key" \
-     -H "Content-Type: application/json" \
-     -d '{"name": "recovery-admin", "is_admin": true}'
-   ```
-3. All scoped keys and permissions remain intact
+**New setup, nothing to keep:** delete the database.
+
+```bash
+docker stop bunny-api-proxy
+docker rm bunny-api-proxy
+docker volume rm bunny-proxy-data
+```
+
+With the Docker Compose example of this guide, `docker compose down -v` does the same. Without Docker, or if `/data` is a directory of your machine (as in the `docker-compose.yml` of the repository), stop the proxy and delete `proxy.db`, `proxy.db-wal` and `proxy.db-shm` in it (the last two may not exist).
+
+**You have scoped tokens to keep:** make a [backup](#backup-procedure), then stop the proxy and delete only the admin tokens. All of them stop working; the scoped tokens stay as they are.
+
+```bash
+docker stop bunny-api-proxy
+docker run --rm -v bunny-proxy-data:/data alpine sh -c \
+  'apk add -q sqlite && sqlite3 /data/proxy.db "DELETE FROM tokens WHERE is_admin = 1"'
+```
+
+Your volume can have another name, for example with Docker Compose; see `docker volume ls`. Without Docker, install `sqlite3` and run (the path is an example):
+
+```bash
+sudo systemctl stop bunny-api-proxy
+sudo sqlite3 /var/lib/bunny-api-proxy/proxy.db "DELETE FROM tokens WHERE is_admin = 1"
+```
+
+**Then** start the proxy again (after `docker rm` or `down` with the same command as the first time, otherwise with `docker start bunny-api-proxy`) and create a new admin token with the bunny.net key, as in [Step 1](#step-1-bootstrap---create-first-admin-token).
 
 ## Upgrading
 
