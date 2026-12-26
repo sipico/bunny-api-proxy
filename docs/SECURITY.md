@@ -786,9 +786,7 @@ Use this checklist when deploying Bunny API Proxy to production:
 
 ### Cryptography
 
-- **AES-256**: FIPS 197 standard
-- **GCM mode**: NIST SP 800-38D
-- **SHA-256**: FIPS 180-4
+- **SHA-256**: FIPS 180-4 (tokens are stored only as SHA-256 hashes)
 
 ### Go Security
 

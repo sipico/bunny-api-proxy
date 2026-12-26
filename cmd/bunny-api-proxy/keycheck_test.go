@@ -367,19 +367,20 @@ func TestCheckBunnyKey_FirstZoneFails(t *testing.T) {
 	}
 }
 
-// allZonesStore has a permission for all zones (zone 0) next to the others,
-// which old versions could store.
-type allZonesStore struct{ tokenLister }
+// zoneZeroStore has a permission for zone 0 next to the others. No version
+// could store one, but another program can have written it into the database.
+type zoneZeroStore struct{ tokenLister }
 
-func (s allZonesStore) GetPermissionsForToken(ctx context.Context, id int64) ([]*storage.Permission, error) {
+func (s zoneZeroStore) GetPermissionsForToken(ctx context.Context, id int64) ([]*storage.Permission, error) {
 	perms, err := s.tokenLister.GetPermissionsForToken(ctx, id)
 	return append(perms, &storage.Permission{ZoneID: 0}), err
 }
 
-// TestCheckBunnyKey_AllZonesPermission: zone 0 is not a zone to read.
-func TestCheckBunnyKey_AllZonesPermission(t *testing.T) {
+// TestCheckBunnyKey_ZoneZero: zone 0 is not a zone. The check does not ask
+// bunny.net for it, so the log does not name it as a zone that is missing.
+func TestCheckBunnyKey_ZoneZero(t *testing.T) {
 	url, asked := limitedBunny(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) })
-	runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, allZonesStore{storeWithTokens(t, []int64{1})})
+	runKeyCheckWithStore(t, url, checkScopedKey, http.DefaultClient, zoneZeroStore{storeWithTokens(t, []int64{1})})
 	if want := []string{"/dnszone/1"}; !slices.Equal(*asked, want) {
 		t.Errorf("asked %v, want %v", *asked, want)
 	}
