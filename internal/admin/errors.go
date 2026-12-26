@@ -16,7 +16,7 @@ const (
 	// ErrCodeRequestTooLarge indicates a request body over the size limit.
 	ErrCodeRequestTooLarge = "request_too_large"
 
-	// ErrCodeInvalidCredentials indicates invalid or missing API key.
+	// ErrCodeInvalidCredentials indicates a missing, invalid or expired key.
 	ErrCodeInvalidCredentials = "invalid_credentials"
 
 	// ErrCodeAdminRequired indicates an admin token is required.

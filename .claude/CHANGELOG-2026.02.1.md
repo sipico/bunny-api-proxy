@@ -193,7 +193,7 @@ Different tokens for different zones/customers:
 
 - [README.md](../README.md) - Full API reference
 - [ARCHITECTURE.md](../ARCHITECTURE.md) - Technical decisions
-- [DEPLOYMENT.md](../DEPLOYMENT.md) - Production deployment guide
+- [DEPLOYMENT.md](../docs/DEPLOYMENT.md) - Production deployment guide
 - [CONTRIBUTING.md](../CONTRIBUTING.md) - Development workflow
 
 ## 🔗 Links

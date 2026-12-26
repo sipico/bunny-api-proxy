@@ -40,7 +40,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 		token := strings.TrimSpace(r.Header.Get("AccessKey"))
 		if token == "" {
 			auth.LogRefusal(ctx, h.logger, r, auth.ReasonMissing, "missing admin token")
-			http.Error(w, "missing API key", http.StatusUnauthorized)
+			WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "missing API key")
 			return
 		}
 
@@ -93,7 +93,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 			// Optional expiry (issue #400)
 			ctx = auth.WithToken(ctx, unifiedToken) // so that the log names it
 			auth.LogRefusal(ctx, h.logger, r, auth.ReasonExpired, "expired token used", "expired_at", unifiedToken.ExpiresAt)
-			http.Error(w, "Token expired", http.StatusUnauthorized)
+			WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Token expired")
 			return
 		}
 
@@ -108,7 +108,7 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 
 		// No valid token found
 		auth.LogRefusal(ctx, h.logger, r, auth.ReasonInvalid, "invalid admin token attempt")
-		http.Error(w, "Invalid token", http.StatusUnauthorized)
+		WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Invalid token")
 	})
 }
 
@@ -118,7 +118,7 @@ func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, 
 		return
 	}
 	h.log(r.Context()).Error(msg, "error", err)
-	http.Error(w, "Internal error", http.StatusInternalServerError)
+	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Internal error")
 }
 
 // refuseMasterKey answers a request with the locked master key. The hint goes
@@ -126,7 +126,7 @@ func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, 
 func (h *Handler) refuseMasterKey(w http.ResponseWriter, r *http.Request) {
 	auth.LogRefusal(r.Context(), h.logger, r, auth.ReasonInvalid,
 		"master API key used after bootstrap; it is locked, use an admin token instead")
-	http.Error(w, "Invalid token", http.StatusUnauthorized)
+	WriteError(w, http.StatusUnauthorized, ErrCodeInvalidCredentials, "Invalid token")
 }
 
 // validateUnifiedToken validates a token against the unified token system.

@@ -877,6 +877,7 @@ Three errors have a code in `error` and the text in `message`: `admin_required` 
 | Code | Status | Meaning |
 |------|--------|---------|
 | `invalid_request` | 400 | Malformed request body or invalid parameters |
+| `invalid_credentials` | 401 | The key is missing (`missing API key`), unknown (`Invalid token`) or expired (`Token expired`) |
 | `admin_required` | 403 | The endpoint requires an admin token |
 | `not_found` | 404 | The token or permission does not exist |
 | `cannot_delete_last_admin` | 409 | Cannot delete the only admin token |
@@ -885,8 +886,6 @@ Three errors have a code in `error` and the text in `message`: `admin_required` 
 | `no_admin_token_exists` | 403 | The bunny.net key was used for something other than the first setup: [create an admin token first](#authentication-methods) |
 | `no_admin_token_exists` | 422 | The first token must be an admin token (`"is_admin": true`) |
 | `internal_error` | 500 | Server error |
-
-A missing, invalid or expired key gets `401` with plain text, not JSON: `missing API key`, `Invalid token` or `Token expired`. If the database fails while the key is checked, the answer is `500` with the plain text `Internal error`.
 
 **Both APIs, 431 Request Header Fields Too Large**
 

@@ -1087,7 +1087,7 @@ curl http://localhost:8080/health
 **`GET /ready` - Readiness Check**
 - Verifies database connectivity and accessibility
 - Used to determine if container should receive traffic
-- Will return 503 Service Unavailable if database is inaccessible
+- Will return 503 Service Unavailable if database is inaccessible. The log says why: one line `database unavailable` (level `ERROR`) with the `error`, not one for every check, and `database available again` (level `INFO`) after the first check that succeeds
 
 ```bash
 curl http://localhost:8080/ready

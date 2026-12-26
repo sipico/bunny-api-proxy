@@ -1278,7 +1278,7 @@ func TestE2E_BootstrapFlowFresh(t *testing.T) {
 
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
-		require.Equal(t, "Invalid token\n", string(body),
+		require.Equal(t, `{"error":"invalid_credentials","message":"Invalid token"}`+"\n", string(body),
 			"locked master key should get the same body as an invalid token")
 	})
 
