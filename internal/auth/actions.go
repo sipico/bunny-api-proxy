@@ -357,8 +357,9 @@ func ChangedAdminOnlyFields(req *bunny.AddRecordRequest, record *bunny.Record) [
 // never gets such a field from a scoped token. If an admin changes the record
 // between the check and the update, the update cannot undo that, and the token
 // can do nothing that it cannot do by leaving the fields out. What bunny.net
-// does with these fields when an update leaves them out is not documented; it
-// keeps the other ones, except Comment.
+// does with these fields when an update leaves them out is not documented. It
+// keeps AutoSslIssuance (measured for a TXT record, see
+// TestE2E_RecordFields_UnchangedAdminOnly); the others are not measured.
 func RemoveAdminOnlyFields(req *bunny.AddRecordRequest) {
 	forAdminOnlyFields(req, func(_ string, field reflect.Value) { field.SetZero() })
 }
