@@ -125,8 +125,9 @@ func (s *Server) handleListPullZones(w http.ResponseWriter, r *http.Request) {
 // handleListRecords handles GET /dnszone/{zoneId}/records like bunny.net:
 // a paginated list (CurrentPage, TotalItems, HasMoreItems, Items) with the
 // optional query parameters page (>= 1, default 1), perPage (5-1000,
-// default 1000), type (record type 0-15) and search (substring of the name,
-// case-insensitive). Verified against the real API by the API probe.
+// default 1000), type (record type 0-15) and search (part of the full name,
+// with the domain, or of the value; case-insensitive). Measured with the real
+// API by the API probe, and the search by TestE2E_ListRecords_Search.
 func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	zoneID, err := strconv.ParseInt(chi.URLParam(r, "zoneId"), 10, 64)
 	if err != nil {
@@ -155,6 +156,10 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	search := strings.ToLower(q.Get("search"))
+	if search != "" && strings.TrimSpace(search) == "" {
+		s.writeError(w, http.StatusBadRequest, "validation_error", "search", "The search must not be blank")
+		return
+	}
 
 	s.state.mu.RLock()
 	defer s.state.mu.RUnlock()
@@ -168,7 +173,8 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 		if typeFilter >= 0 && rec.Type != typeFilter {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(rec.Name), search) {
+		host := strings.TrimPrefix(rec.Name+"."+zone.Domain, ".")
+		if !strings.Contains(strings.ToLower(host), search) && !strings.Contains(strings.ToLower(rec.Value), search) {
 			continue
 		}
 		matching = append(matching, rec)

@@ -624,13 +624,13 @@ List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/
 - `page` - page number, at least 1 (default 1)
 - `perPage` - records per page, 5 to 1000 (default 1000)
 - `type` - only records of this bunny.net record type (0-15, for example `3` for TXT)
-- `search` - only records whose name contains this text
+- `search` - only records with this text in the full name (`www.example.com`) or in the value, in upper or lower case. A text of only spaces gets `400`
 
 Invalid values get `400`.
 
-**Scoped tokens** only see the records they may access, by type and by [name](#record-names). `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list. The proxy applies `search` itself for a scoped token, and does not send it to bunny.net: the time that the answer takes says nothing about the names of hidden records.
+**Scoped tokens** only see the records they may access, by type and by [name](#record-names). `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list. For a scoped token, the proxy does not send `search` to bunny.net, but reads the whole zone and searches itself: the time that the answer takes says nothing about the names and values of hidden records.
 
-**Large zones:** for each request, the proxy reads all matching records from bunny.net, 1000 at a time, also if you ask for one page. There is no maximum number of records, but everything together must be done within 30 seconds. If not, the answer is `504`, never a part of the list. `type` makes the list shorter, except for a token that is limited to record names. `search` makes it shorter only with an admin token. For a token with only one record type, the proxy always reads only that type. bunny.net's [default limit](https://docs.bunny.net/dns/limits) is 5,000 records per zone.
+**Large zones:** for each request, the proxy reads all matching records from bunny.net, 1000 at a time, also if you ask for one page. There is no maximum number of records, but everything together must be done within 30 seconds. If not, the answer is `504`, never a part of the list. `type` makes the list shorter, except for a token that is limited to record names. `search` makes it shorter only with an admin token; for a scoped token the proxy then reads the whole zone at once. For a token with only one record type, the proxy reads only that type if there is no `search`. bunny.net's [default limit](https://docs.bunny.net/dns/limits) is 5,000 records per zone.
 
 **Example Request:**
 ```bash

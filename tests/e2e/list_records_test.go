@@ -5,8 +5,10 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -123,21 +125,6 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 	search := getRecordPage(t, adminKey, zone.ID, "search=www")
 	require.Equal(t, 2, search.TotalItems)
 
-	// For a scoped token the proxy searches itself, for an admin bunny.net does:
-	// both must find the same.
-	found := func(key, text string) []string {
-		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records?search=%s", zone.ID, url.QueryEscape(text)), key, nil)
-		defer resp.Body.Close()
-		var page recordPage
-		assert.Equal(t, http.StatusOK, resp.StatusCode, "search for %q", text)
-		assert.NoError(t, json.NewDecoder(resp.Body).Decode(&page), "search for %q", text)
-		return names(page.Items)
-	}
-	for _, text := range []string{"WWW0", "ww0", "_acme", "ACME3", "0", "_", "%", "*", ".", "@", " ", " www0", "www0 ",
-		"www0." + zone.Domain, zone.Domain, "192.0.2.1", "v1"} {
-		assert.ElementsMatch(t, found(env.AdminToken, text), found(adminKey, text), "search for %q", text)
-	}
-
 	// A TXT-only token sees only TXT records, and the counts say so.
 	txtOnly := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"TXT"})
 	scoped := getRecordPage(t, txtOnly, zone.ID, "perPage=5")
@@ -151,4 +138,62 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 	resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records?perPage=1", zone.ID), adminKey, nil)
 	resp.Body.Close()
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "perPage below bunny.net's minimum of 5")
+}
+
+// TestE2E_ListRecords_Search: for a scoped token the proxy searches itself, for
+// an admin bunny.net does. Both must find the same. With mockbunny this
+// compares the proxy with the mock, and with the real API it is a measurement:
+// the log has what bunny.net found.
+func TestE2E_ListRecords_Search(t *testing.T) {
+	env := testenv.Setup(t)
+	zone := env.CreateTestZones(t, 1)[0]
+	scopedKey := createScopedKeyWithRecordTypes(t, env.AdminToken, zone.ID, []string{"A", "TXT", "MX", "SRV", "CAA"})
+
+	for _, record := range []map[string]any{
+		{"Type": 0, "Name": "www0", "Value": "192.0.2.1", "Ttl": 300},
+		{"Type": 0, "Name": "@", "Value": "192.0.2.2", "Ttl": 300},
+		{"Type": 0, "Name": "Upper-Name", "Value": "198.51.100.3", "Ttl": 300, "Disabled": true},
+		{"Type": 3, "Name": "_acme-challenge.sub", "Value": "Mixed VALUE 100%", "Ttl": 4500},
+		{"Type": 3, "Name": "note", "Value": "v", "Comment": "remark", "Ttl": 300},
+		{"Type": 4, "Name": "mail", "Value": "mx.example.com", "Priority": 77, "Ttl": 300},
+		{"Type": 8, "Name": "_sip._tcp", "Value": "sip.example.com", "Priority": 11, "Weight": 22, "Port": 5061, "Ttl": 300},
+		{"Type": 9, "Name": "caa", "Value": "letsencrypt.org", "Tag": "issuewild", "Flags": 128, "Ttl": 300},
+	} {
+		body, err := json.Marshal(record)
+		require.NoError(t, err)
+		resp := proxyRequest(t, "PUT", fmt.Sprintf("/dnszone/%d/records", zone.ID), env.AdminToken, body)
+		answer, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.Equal(t, http.StatusCreated, resp.StatusCode, "%v: %s", record, answer)
+	}
+
+	search := func(key, text string) (status int, names []string, body string) {
+		resp := proxyRequest(t, "GET", fmt.Sprintf("/dnszone/%d/records?search=%s", zone.ID, url.QueryEscape(text)), key, nil)
+		defer resp.Body.Close()
+		answer, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			return resp.StatusCode, nil, string(answer)
+		}
+		var page recordPage
+		assert.NoError(t, json.Unmarshal(answer, &page), "search for %q", text)
+		names = []string{}
+		for _, r := range page.Items {
+			names = append(names, r.Name)
+		}
+		return resp.StatusCode, names, ""
+	}
+	texts := []string{
+		"www0", "WWW0", "ww0", "acme-chal", "challenge.sub", "upper-name", "_", "*", "@", "%", ".", "-", // names
+		zone.Domain, strings.ToUpper(zone.Domain), "www0." + zone.Domain, "sub." + zone.Domain, "." + zone.Domain, zone.Domain + ".", // full names
+		"192.0.2", "mixed value", "VALUE", "100%", "Mixed  VALUE", "e.com", "example.com.", "letsencrypt", // values
+		"remark", "issuewild", "128", "77", "22", "5061", "11 22", "4500", "300", "TXT", "true", // other fields
+		" ", "   ", "\t", " www0", "www0 ", " value", "www0 192", "www0,192", // white space
+	}
+	for _, text := range texts {
+		wantStatus, want, body := search(env.AdminToken, text)
+		status, got, _ := search(scopedKey, text)
+		t.Logf("search for %q: bunny.net %d %q %s", text, wantStatus, want, body)
+		assert.Equal(t, wantStatus, status, "search for %q", text)
+		assert.Equal(t, want, got, "search for %q", text)
+	}
 }
