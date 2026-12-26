@@ -10,7 +10,7 @@
 # Any other maintained controller or Gateway API implementation works too, but
 # the allow list and the rate limits are different in each of them.
 #
-# Installation, see also examples/README.md:
+# Installation, see also docs/DEPLOYMENT.md:
 #
 # 1. Install Traefik and cert-manager:
 #    helm install traefik oci://ghcr.io/traefik/helm/traefik \

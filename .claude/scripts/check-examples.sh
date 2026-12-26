@@ -100,6 +100,12 @@ check_unit() {
   systemd-analyze verify --man=no --recursive-errors=no "$copy"
 }
 
+# The systemd unit in DEPLOYMENT.md is the one in examples/, without comments
+check_same_unit() {
+  diff <(grep -vE '^(#|$)' "$work/examples/systemd/bunny-api-proxy.service") \
+    <(grep -vE '^(#|$)' "$work"/docs/systemd-*)
+}
+
 # Every schema is downloaded once. CI keeps this directory between runs.
 schema_cache=${SCHEMA_CACHE:-$work/schemas}
 mkdir -p "$schema_cache"
@@ -370,6 +376,7 @@ case "${1:-}" in
     check "only Traefik's ports are open to other machines" check_traefik_ports
     for f in "${overrides[@]}"; do check "${f#"$work"/}" compose -f "${compose_files[0]}" -f "$f" config -q; done
     for f in "${units[@]}"; do check "${f#"$work"/}" check_unit "$f"; done
+    check "the systemd unit in DEPLOYMENT.md is the one in examples/" check_same_unit
     for f in "${manifests[@]}"; do check "${f#"$work"/}" check_manifest "$f"; done
     ;;
   start)
