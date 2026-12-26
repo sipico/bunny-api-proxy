@@ -1,4 +1,4 @@
-.PHONY: test coverage lint tidy build setup install-hooks fmt fmt-check pre-commit-check
+.PHONY: test coverage lint tidy build setup install-hooks fmt fmt-check fix-check pre-commit-check
 
 # Run tests with coverage
 test:
@@ -34,8 +34,16 @@ fmt-check:
 	fi
 	@echo "✅ All code is properly formatted!"
 
-# Run all pre-commit checks (format, lint, tidy, test)
-pre-commit-check: fmt-check
+# Check that go fix has nothing to modernise. The tag adds the E2E tests.
+fix-check:
+	@echo "Checking go fix..."
+	@if ! go fix -diff -tags e2e ./...; then \
+		echo "Run 'go fix -tags e2e ./...' and commit the changes shown above"; \
+		exit 1; \
+	fi
+
+# Run all pre-commit checks (format, go fix, lint, tidy, test)
+pre-commit-check: fmt-check fix-check
 	@echo "Running linter..."
 	@golangci-lint run
 	@echo "Checking go.mod/go.sum..."

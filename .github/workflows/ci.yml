@@ -151,6 +151,15 @@ jobs:
             exit 1
           fi
 
+      - name: Check go fix
+        # The tag adds the E2E tests, no file is only built without it. A new
+        # Go version can ask for more: that shows up when we change go-version.
+        run: |
+          if ! go fix -diff -tags e2e ./...; then
+            echo "Run 'go fix -tags e2e ./...' and commit the changes shown above"
+            exit 1
+          fi
+
       - name: Check go mod tidy
         run: |
           go mod tidy
