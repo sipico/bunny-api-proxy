@@ -116,14 +116,15 @@ The proxy validates each request against the key's permissions:
 
 ```
 For each request:
-  1. Parse action (list_zones, get_zone, list_records, add_record, delete_record)
+  1. Parse action (list_zones, get_zone, list_records, add_record, update_record, delete_record)
   2. Extract zone_id (if applicable)
   3. Check if key has permission for this zone
   4. Check if action is in allowed_actions for that zone
   5. For add_record and update_record: check if record type is in allowed_record_types
-  6. For update_record and delete_record: check the type of the existing record too
-  7. For add_record and update_record: check that the body has no admin-only field
+  6. For add_record and update_record: check that the body has no admin-only field
      (such as PullZoneId or ScriptId, see API.md)
+  7. For update_record and delete_record: check the type of the existing record too
+     (if it is not allowed: the same 404 as for a record that does not exist)
   8. Deny if any check fails
 ```
 

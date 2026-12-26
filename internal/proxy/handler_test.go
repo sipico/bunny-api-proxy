@@ -2717,7 +2717,8 @@ func zoneWithTXTAndA() *bunny.Zone {
 
 // TestRecordChanges_CheckTheExistingRecordType checks that a scoped token
 // limited to TXT can neither delete nor update a record of another type:
-// the request names no type (delete) or only the new one (update).
+// the request names no type (delete) or only the new one (update). The answer
+// is the same 404 as for a record that is not in the zone.
 func TestRecordChanges_CheckTheExistingRecordType(t *testing.T) {
 	t.Parallel()
 	txtBody := `{"Type":3,"Name":"www","Value":"x","Ttl":300}`
@@ -2730,11 +2731,11 @@ func TestRecordChanges_CheckTheExistingRecordType(t *testing.T) {
 		upstream bool // whether the change reaches bunny.net
 	}{
 		{"delete TXT record", http.MethodDelete, "10", nil, http.StatusNoContent, true},
-		{"delete A record", http.MethodDelete, "11", nil, http.StatusForbidden, false},
+		{"delete A record", http.MethodDelete, "11", nil, http.StatusNotFound, false},
 		{"delete record not in zone", http.MethodDelete, "99", nil, http.StatusNotFound, false},
 		{"delete, zone lookup fails", http.MethodDelete, "10", &bunny.ServerError{StatusCode: http.StatusBadGateway}, http.StatusBadGateway, false},
 		{"update TXT record", http.MethodPost, "10", nil, http.StatusNoContent, true},
-		{"update A record with a TXT body", http.MethodPost, "11", nil, http.StatusForbidden, false},
+		{"update A record with a TXT body", http.MethodPost, "11", nil, http.StatusNotFound, false},
 		{"update record not in zone", http.MethodPost, "99", nil, http.StatusNotFound, false},
 	}
 	for _, tt := range tests {

@@ -377,19 +377,20 @@ func matrixCases() []matrixCase {
 		// Records: update.
 		recordCase(http.MethodPost, "TXT record, TXT body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, txtBody("_acme-challenge"), http.StatusNoContent),
 		recordCase(http.MethodPost, "TXT record, A body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, aBody("_acme-challenge"), http.StatusForbidden),
-		recordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, txtBody("secret-host"), http.StatusForbidden),
+		hiddenRecordCase(http.MethodPost, "A record, TXT body (changes a record of another type)", txtBody("secret-host"), http.StatusNotFound),
 		recordCase(http.MethodPost, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusForbidden),
 		recordCase(http.MethodPost, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, txtBody("_acme-challenge"), http.StatusNotFound),
 
 		// Records: delete.
 		recordCase(http.MethodDelete, "TXT record", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, "", http.StatusNoContent),
-		recordCase(http.MethodDelete, "A record (a record of another type)", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, "", http.StatusForbidden),
+		hiddenRecordCase(http.MethodDelete, "A record (a record of another type)", "", http.StatusNotFound),
 		recordCase(http.MethodDelete, "record of the other zone", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, "", http.StatusForbidden),
 		recordCase(http.MethodDelete, "other zone's record through the allowed zone", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, "", http.StatusNotFound),
 
 		// Records: update without a type in the body.
 		recordCase(http.MethodPost, "TXT record, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.txtRecord }, `{"Value":"matrix"}`, http.StatusNoContent),
-		recordCase(http.MethodPost, "A record, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, `{"Value":"matrix"}`, http.StatusForbidden),
+		hiddenRecordCase(http.MethodPost, "A record, no type in the body", `{"Value":"matrix"}`, http.StatusNotFound),
+		hiddenRecordCase(http.MethodPost, "A record, A body (asks for a forbidden type)", aBody("secret-host"), http.StatusForbidden),
 		recordCase(http.MethodPost, "record of the other zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.otherZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusForbidden),
 		recordCase(http.MethodPost, "other zone's record through the allowed zone, no type in the body", func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.otherTXTRecord }, `{"Value":"matrix"}`, http.StatusNotFound),
 	}
@@ -443,6 +444,14 @@ func recordCase(method, name string, ids func(e *matrixEnv) (int64, int64), body
 			return method, fmt.Sprintf("/dnszone/%d/records/%d", zone, rec), body
 		},
 		want: map[string]int{roleAdmin: admin, roleScoped: scoped}}
+}
+
+// hiddenRecordCase changes the A record of the allowed zone. An admin may; for
+// the scoped token the record looks like one that does not exist.
+func hiddenRecordCase(method, name, body string, scoped int) matrixCase {
+	c := recordCase(method, name, func(e *matrixEnv) (int64, int64) { return e.allowedZone, e.aRecord }, body, scoped)
+	c.want[roleAdmin] = allowed
+	return c
 }
 
 func (c matrixCase) expected(role string) int {

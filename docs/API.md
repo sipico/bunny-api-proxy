@@ -461,7 +461,7 @@ List the DNS records of a zone, exactly like bunny.net's `GET /dnszone/{zoneId}/
 
 Invalid values get `400`.
 
-**Scoped tokens** only see the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those records, so the number of hidden records cannot be inferred. Asking for a `type` the token may not see returns an empty list.
+**Scoped tokens** only see the record types they may access. `TotalItems`, `HasMoreItems` and the pages count only those records, so the answers do not show how many hidden records there are. Asking for a `type` the token may not see returns an empty list.
 
 **Example Request:**
 ```bash
@@ -551,7 +551,7 @@ curl -X POST http://localhost:8080/dnszone/123456/records/789012 \
   -d '{"Type": 3, "Name": "_acme-challenge", "Value": "new-validation-token", "Ttl": 300}'
 ```
 
-**Response:** `204 No Content` on success. `403` if the token lacks `update_record` or the record type, `404` if the zone or record does not exist.
+**Response:** `204 No Content` on success. `403` if the token lacks `update_record` or the record type in the request body. `404` if the zone or record does not exist, or if the record has a type the token may not use: the answer is the same, so a token cannot find out which hidden records exist. The proxy's log has the reason (`record type not permitted for this token`).
 
 ---
 
@@ -560,7 +560,7 @@ curl -X POST http://localhost:8080/dnszone/123456/records/789012 \
 Delete a DNS record from the specified zone.
 
 **Authentication:** AccessKey required
-**Permissions Required:** `delete_record` action, and the type of the record must be among the token's record types (a TXT-only token cannot delete an A record). The proxy looks the record up first; a record that is not in the zone gets `404`.
+**Permissions Required:** `delete_record` action, and the type of the record must be among the token's record types (a TXT-only token cannot delete an A record). The proxy looks the record up first. A record of another type gets the same `404` as one that is not in the zone; the proxy's log has the reason (`record type not permitted for this token`).
 **Path Parameters:**
 - `zoneID` - The zone ID
 - `recordID` - The record ID to delete
