@@ -16,11 +16,10 @@ import (
 
 // TestE2E_CNAMEConflict: bunny.net refuses a CNAME next to another record with
 // the same name, and the reverse. The client gets its status and text, and the
-// record is not stored.
+// record is not stored. For the zone itself nothing is refused.
 //
-// The cases without want are not measured yet. They are only logged: search the
-// log of the job for MEASURE. If a case with want fails, bunny.net has changed
-// what it does: then change cnameConflict in internal/testutil/mockbunny.
+// If this fails, bunny.net has changed what it does. Then change cnameConflict
+// in internal/testutil/mockbunny, and the limits in docs/SECURITY.md.
 func TestE2E_CNAMEConflict(t *testing.T) {
 	env := testenv.Setup(t)
 	zone := env.CreateTestZones(t, 1)[0]
@@ -42,25 +41,24 @@ func TestE2E_CNAMEConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		existing, added map[string]any
-		want            int // 0: not measured, only logged
+		refused         bool
 	}{
-		{"CNAME next to TXT", txt("one"), cname("one"), http.StatusBadRequest},
-		{"TXT next to CNAME", cname("two"), txt("two"), http.StatusBadRequest},
-		{"TXT below CNAME", cname("three"), txt("below.three"), http.StatusCreated},
-
-		{"second CNAME, same value", cname("four"), cname("four"), 0},
-		{"second CNAME, other value", cname("five"), record(2, "five", "other.example.com"), 0},
-		{"CNAME next to TXT, capitals", txt("six"), cname("SIX"), 0},
-		{"TXT next to CNAME, capitals", cname("SEVEN"), txt("seven"), 0},
-		{"CNAME next to disabled TXT", disabled(txt("eight")), cname("eight"), 0},
-		{"disabled CNAME next to TXT", txt("nine"), disabled(cname("nine")), 0},
-		{"TXT next to disabled CNAME", disabled(cname("ten")), txt("ten"), 0},
-		{"disabled TXT next to CNAME", cname("eleven"), disabled(txt("eleven")), 0},
-		{"zone itself, CNAME next to A", a("@"), cname("@"), 0},
-		{"zone itself, CNAME next to TXT", txt("@"), cname("@"), 0},
-		{"zone itself, A next to CNAME", cname("@"), a("@"), 0},
-		{"zone itself, TXT next to CNAME", cname("@"), txt("@"), 0},
-		{"zone itself, second CNAME", cname("@"), record(2, "@", "other.example.com"), 0},
+		{"CNAME next to TXT", txt("one"), cname("one"), true},
+		{"TXT next to CNAME", cname("two"), txt("two"), true},
+		{"TXT below CNAME", cname("three"), txt("below.three"), false},
+		{"second CNAME, same value", cname("four"), cname("four"), false},
+		{"second CNAME, other value", cname("five"), record(2, "five", "other.example.com"), false},
+		{"CNAME next to TXT, capitals", txt("six"), cname("SIX"), true},
+		{"TXT next to CNAME, capitals", cname("SEVEN"), txt("seven"), true},
+		{"CNAME next to disabled TXT", disabled(txt("eight")), cname("eight"), true},
+		{"disabled CNAME next to TXT", txt("nine"), disabled(cname("nine")), true},
+		{"TXT next to disabled CNAME", disabled(cname("ten")), txt("ten"), true},
+		{"disabled TXT next to CNAME", cname("eleven"), disabled(txt("eleven")), true},
+		{"zone itself, CNAME next to A", a("@"), cname("@"), false},
+		{"zone itself, CNAME next to TXT", txt("@"), cname("@"), false},
+		{"zone itself, A next to CNAME", cname("@"), a("@"), false},
+		{"zone itself, TXT next to CNAME", cname("@"), txt("@"), false},
+		{"zone itself, second CNAME", cname("@"), record(2, "@", "other.example.com"), false},
 	} {
 		// Always from an empty zone, so that no case changes another one.
 		for _, r := range getRecordPage(t, env.AdminToken, zone.ID, "").Items {
@@ -70,25 +68,19 @@ func TestE2E_CNAMEConflict(t *testing.T) {
 		}
 
 		status, answer := sendRecord(t, "PUT", records, key, tc.existing)
-		if status != http.StatusCreated {
-			t.Logf("MEASURE %s: the first record is refused: %d %s", tc.name, status, answer)
-			assert.Zero(t, tc.want, "%s: the first record is refused: %d %s", tc.name, status, answer)
-			continue
-		}
-		var first recordItem
+		require.Equal(t, http.StatusCreated, status, "%s, first record: %s", tc.name, answer)
+		var first, second recordItem
 		require.NoError(t, json.Unmarshal(answer, &first))
+		want := []recordItem{first}
 		status, answer = sendRecord(t, "PUT", records, key, tc.added)
-		stored := getRecordPage(t, env.AdminToken, zone.ID, "").Items
-		t.Logf("MEASURE %s: %d %s, stored: %+v", tc.name, status, answer, stored)
-
-		switch tc.want {
-		case http.StatusCreated:
-			assert.Equal(t, http.StatusCreated, status, "%s: %s", tc.name, answer)
-			assert.Len(t, stored, 2, tc.name)
-		case http.StatusBadRequest:
+		if tc.refused {
 			assert.Equal(t, http.StatusBadRequest, status, tc.name)
 			assert.JSONEq(t, refused, string(answer), tc.name)
-			assert.Equal(t, []recordItem{first}, stored, tc.name)
+		} else {
+			assert.Equal(t, http.StatusCreated, status, "%s: %s", tc.name, answer)
+			require.NoError(t, json.Unmarshal(answer, &second))
+			want = append(want, second)
 		}
+		assert.ElementsMatch(t, want, getRecordPage(t, env.AdminToken, zone.ID, "").Items, tc.name)
 	}
 }

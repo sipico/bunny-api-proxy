@@ -212,13 +212,12 @@ func (z *Zone) insertRecords(records ...Record) {
 
 // cnameConflict reports whether the real API refuses a new record, because a
 // CNAME and a record of another type cannot have the same name. Measured in CI
-// run 51936440710: a CNAME next to A, AAAA, TXT, MX, SRV, CAA and NS, and A,
-// TXT and NS next to a CNAME; also that a CNAME for the zone itself is accepted
-// next to an MX record.
+// runs 51936440710 and 51938192277: a CNAME next to A, AAAA, TXT, MX, SRV, CAA
+// and NS, and A, TXT and NS next to a CNAME. A disabled record counts too. A
+// second CNAME is accepted, and for the zone itself nothing is refused.
 //
-// Assumed, not measured: the other types are the same, and so is a record that
-// is disabled; for the zone itself nothing is refused; a second CNAME with the
-// same name is accepted. An import does not check this.
+// Assumed, not measured: the types that were not tried are the same, and an
+// import does not check this.
 func (z *Zone) cnameConflict(recordType int, name string) bool {
 	const cname = 2
 	return name != "" && slices.ContainsFunc(z.Records, func(r Record) bool {
