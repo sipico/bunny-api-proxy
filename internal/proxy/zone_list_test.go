@@ -197,6 +197,7 @@ func TestHandlers_WithoutToken(t *testing.T) {
 		{http.MethodGet, "/dnszone/1/records", "", http.StatusOK},
 		{http.MethodPost, "/dnszone/1/records/10", `{"Value":"w"}`, http.StatusNotFound},
 		{http.MethodDelete, "/dnszone/1/records/10", "", http.StatusNotFound},
+		{http.MethodPost, "/dnszone", `{"Domain":"new.example"}`, http.StatusForbidden},
 	} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
