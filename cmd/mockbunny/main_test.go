@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -208,16 +209,6 @@ func TestServerHandlerIntegration(t *testing.T) {
 	}
 }
 
-func BenchmarkGetPort(b *testing.B) {
-	os.Setenv("PORT", "8081")
-	defer os.Unsetenv("PORT")
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = getPort()
-	}
-}
-
 func TestSetupShutdownHandler(t *testing.T) {
 	t.Parallel()
 	// Test that setupShutdownHandler() creates a channel for shutdown signaling
@@ -239,21 +230,6 @@ func TestSetupShutdownHandler(t *testing.T) {
 		t.Error("expected done channel to be empty initially")
 	default:
 		// Expected: channel is empty
-	}
-}
-
-func BenchmarkCreateServer(b *testing.B) {
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		server := createServer()
-		server.Close()
-	}
-}
-
-func BenchmarkGetPortAddr(b *testing.B) {
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = getPortAddr("8081")
 	}
 }
 
@@ -326,27 +302,27 @@ func TestDoHealthCheck500Status(t *testing.T) {
 	}
 }
 
-// TestRunHealthCheckUsesCorrectPort tests that runHealthCheck uses the PORT env var
+// TestRunHealthCheckUsesCorrectPort tests that runHealthCheck asks the server
+// on the port in PORT. For the default port see TestGetPort.
 func TestRunHealthCheckUsesCorrectPort(t *testing.T) {
-	// Set a port that won't have a server running
-	os.Setenv("PORT", "59999")
-	defer os.Unsetenv("PORT")
-
-	// Should return 1 because no server is running on that port
-	result := runHealthCheck()
-	if result != 1 {
-		t.Errorf("expected runHealthCheck to return 1 when no server is running, got %d", result)
-	}
-}
-
-// TestRunHealthCheckDefaultPort tests that runHealthCheck uses default port when PORT is not set
-func TestRunHealthCheckDefaultPort(t *testing.T) {
-	// Unset PORT to use default
-	os.Unsetenv("PORT")
-
-	// Should return 1 because no server is running on default port 8081
-	result := runHealthCheck()
-	if result != 1 {
-		t.Errorf("expected runHealthCheck to return 1 when no server is running, got %d", result)
+	for status, want := range map[int]int{http.StatusOK: 0, http.StatusServiceUnavailable: 1} {
+		asked := make(chan string, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked <- r.URL.Path
+			w.WriteHeader(status)
+		}))
+		defer server.Close()
+		_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PORT", port)
+		result := runHealthCheck()
+		if len(asked) != 1 {
+			t.Fatalf("status %d: the server was not asked", status)
+		}
+		if path := <-asked; result != want || path != "/admin/state" {
+			t.Errorf("status %d: runHealthCheck = %d after a request for %s, want %d after /admin/state", status, result, path, want)
+		}
 	}
 }

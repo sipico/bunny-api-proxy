@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -106,82 +108,38 @@ func TestSetNextError_ErrorMessage(t *testing.T) {
 	}
 }
 
-func TestSetLatency_SingleDelay(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-
-	zoneID := s.AddZone("example.com")
-
-	// Schedule 100ms latency for next request
-	s.SetLatency(100*time.Millisecond, 1)
-
-	start := time.Now()
-	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("failed to get zone: %v", err)
-	}
-	defer resp.Body.Close()
-
-	// Should take at least 100ms (allowing 10ms tolerance for timing variance)
-	if elapsed < 90*time.Millisecond {
-		t.Errorf("expected latency >= 100ms, got %v", elapsed)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, resp.StatusCode)
-	}
-
-	// Next request should not have latency
-	start = time.Now()
-	resp2, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-	elapsed2 := time.Since(start)
-	if err != nil {
-		t.Fatalf("failed to get zone: %v", err)
-	}
-	defer resp2.Body.Close()
-
-	if elapsed2 > 50*time.Millisecond {
-		t.Errorf("expected fast response, got %v", elapsed2)
-	}
+// getZoneTimed sends GET /dnszone/{id} to the server's handler and returns the
+// answer and how long it took. The clock is that of testing/synctest: only the
+// injected latency takes time, however busy the machine is.
+func getZoneTimed(t *testing.T, s *Server, zoneID int64) (w *httptest.ResponseRecorder, elapsed time.Duration) {
+	t.Helper()
+	w = httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/dnszone/%d", zoneID), nil)
+	synctest.Test(t, func(*testing.T) {
+		start := time.Now()
+		s.Handler().ServeHTTP(w, r)
+		elapsed = time.Since(start)
+	})
+	return w, elapsed
 }
 
-func TestSetLatency_MultipleDelays(t *testing.T) {
+func TestSetLatency(t *testing.T) {
 	t.Parallel()
-	s := New()
-	defer s.Close()
+	for _, count := range []int{1, 2} {
+		s := New()
+		defer s.Close()
+		zoneID := s.AddZone("example.com")
+		s.SetLatency(100*time.Millisecond, count)
 
-	zoneID := s.AddZone("example.com")
-
-	// Schedule 50ms latency for 2 requests
-	s.SetLatency(50*time.Millisecond, 2)
-
-	for i := 0; i < 2; i++ {
-		start := time.Now()
-		resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-		elapsed := time.Since(start)
-		if err != nil {
-			t.Fatalf("request %d failed: %v", i+1, err)
+		for i := range count + 1 {
+			want := 100 * time.Millisecond
+			if i == count { // one request more than has latency
+				want = 0
+			}
+			if w, elapsed := getZoneTimed(t, s, zoneID); w.Code != http.StatusOK || elapsed != want {
+				t.Errorf("latency for %d requests, request %d: status %d after %v, want 200 after %v", count, i+1, w.Code, elapsed, want)
+			}
 		}
-		defer resp.Body.Close()
-
-		if elapsed < 40*time.Millisecond {
-			t.Errorf("request %d: expected latency >= 50ms, got %v", i+1, elapsed)
-		}
-	}
-
-	// Third request should not have latency
-	start := time.Now()
-	resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("request 3 failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if elapsed > 50*time.Millisecond {
-		t.Errorf("request 3: expected fast response, got %v", elapsed)
 	}
 }
 
@@ -354,30 +312,14 @@ func TestAdminReset_ClearFailureState(t *testing.T) {
 	zoneID2 := s.AddZone("example.com")
 
 	// Now request should succeed without errors/latency/rate-limit
-	start := time.Now()
-	getResp, err := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID2))
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("failed to get zone: %v", err)
-	}
-	defer getResp.Body.Close()
-
-	if getResp.StatusCode != http.StatusOK {
-		t.Errorf("expected status %d, got %d", http.StatusOK, getResp.StatusCode)
-	}
-
-	if elapsed > 50*time.Millisecond {
-		t.Errorf("expected no latency, got %v", elapsed)
+	w, elapsed := getZoneTimed(t, s, zoneID2)
+	if w.Code != http.StatusOK || elapsed != 0 {
+		t.Errorf("status %d after %v, want 200 without latency", w.Code, elapsed)
 	}
 
 	// Response should be valid JSON
-	body, err := io.ReadAll(getResp.Body)
-	if err != nil {
-		t.Fatalf("failed to read body: %v", err)
-	}
-
 	var zone Zone
-	if err := json.Unmarshal(body, &zone); err != nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &zone); err != nil {
 		t.Errorf("expected valid JSON, got error: %v", err)
 	}
 }
@@ -402,25 +344,10 @@ func TestFailureInjection_CombinedScenario(t *testing.T) {
 	// Schedule latency for next 2 requests
 	s.SetLatency(50*time.Millisecond, 2)
 
-	// Next 2 requests should have latency
-	for i := 0; i < 2; i++ {
-		start := time.Now()
-		resp, _ := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-		elapsed := time.Since(start)
-		resp.Body.Close()
-
-		if elapsed < 40*time.Millisecond {
-			t.Errorf("request %d: expected latency, got %v", i+2, elapsed)
+	// Next 2 requests should have latency, the one after them not
+	for i, want := range []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 0} {
+		if w, elapsed := getZoneTimed(t, s, zoneID); w.Code != http.StatusOK || elapsed != want {
+			t.Errorf("request %d: status %d after %v, want 200 after %v", i+2, w.Code, elapsed, want)
 		}
-	}
-
-	// Next request should be fast
-	start := time.Now()
-	resp4, _ := http.Get(fmt.Sprintf("%s/dnszone/%d", s.URL(), zoneID))
-	elapsed := time.Since(start)
-	resp4.Body.Close()
-
-	if elapsed > 50*time.Millisecond {
-		t.Errorf("request 4: expected no latency, got %v", elapsed)
 	}
 }

@@ -57,7 +57,7 @@ func main() {
 		os.Exit(runBackup(os.Args[2:], os.Getenv, os.Stdout, os.Stderr)) // coverage-ignore: dispatch only; runBackup is tested
 	}
 
-	if err := run(); err != nil { // coverage-ignore: run() errors only occur in production failures
+	if err := run(net.Listen); err != nil { // coverage-ignore: run() errors only occur in production failures
 		log.Fatalf("Server failed: %v", err) // coverage-ignore: run() errors only occur in production failures
 	}
 }
@@ -272,8 +272,12 @@ func createMetricsServer(cfg *config.Config, handler http.Handler) *http.Server 
 	}
 }
 
-// startServersAndWaitForShutdown starts the main and metrics servers, handles graceful shutdown for both
-func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, metricsServer *http.Server, metricsErrors chan error) error {
+// startServersAndWaitForShutdown starts the main server on mainListener and handles graceful shutdown for both servers
+func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server, mainListener net.Listener, metricsServer *http.Server, metricsErrors chan error) error {
+	// Before the first request is answered, so that a signal always gives a graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
 	logger.Info("Server listening", "address", mainServer.Addr)
 
 	// Channel to signal server shutdown
@@ -281,21 +285,18 @@ func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server
 
 	// Start main server in a goroutine
 	go func() {
-		mainErrors <- mainServer.ListenAndServe()
+		mainErrors <- mainServer.Serve(mainListener)
 	}()
 
 	// Wait for shutdown signal or server error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
 	select {
 	case err := <-mainErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server error: %w", err) // coverage-ignore: server startup errors rarely occur in tests
+			return fmt.Errorf("server error: %w", err)
 		}
 	case err := <-metricsErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("metrics server error: %w", err) // coverage-ignore: metrics server startup errors rarely occur in tests
+			return fmt.Errorf("metrics server error: %w", err)
 		}
 	case sig := <-sigChan:
 		logger.Info("Received signal, shutting down", "signal", sig.String())
@@ -322,7 +323,9 @@ func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server
 }
 
 // run initializes all components and starts the server with graceful shutdown.
-func run() error {
+// listen is net.Listen; tests pass their own to know the address and when the
+// server accepts connections.
+func run(listen func(network, address string) (net.Listener, error)) error {
 	// 1. Load and validate configuration
 	cfg, err := config.Load() // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
 	if err != nil {           // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
@@ -350,11 +353,21 @@ func run() error {
 	mainServer := createServer(cfg, components.mainRouter)
 	metricsServer := createMetricsServer(cfg, components.metricsRouter)
 
+	mainListener, err := listen("tcp", mainServer.Addr)
+	if err != nil {
+		return fmt.Errorf("server error: %w", err)
+	}
+	metricsListener, err := listen("tcp", metricsServer.Addr)
+	if err != nil {
+		_ = mainListener.Close() //nolint:errcheck // run ends with the more important error
+		return fmt.Errorf("metrics server error: %w", err)
+	}
+
 	// Start metrics server in a goroutine
 	metricsErrors := make(chan error, 1)
 	go func() {
 		components.logger.Info("Metrics listener starting", "address", metricsServer.Addr)
-		metricsErrors <- metricsServer.ListenAndServe()
+		metricsErrors <- metricsServer.Serve(metricsListener)
 	}()
 
 	// Check the bunny.net key in the background, until the shutdown at most
@@ -364,7 +377,7 @@ func run() error {
 	go checkBunnyKey(checkCtx, components.bunnyClient, components.store, cfg.BunnyAPIKey, components.logger)
 
 	// Start main server and handle graceful shutdown for both
-	return startServersAndWaitForShutdown(components.logger, mainServer, metricsServer, metricsErrors)
+	return startServersAndWaitForShutdown(components.logger, mainServer, mainListener, metricsServer, metricsErrors)
 }
 
 // healthHandler returns OK if the process is alive
