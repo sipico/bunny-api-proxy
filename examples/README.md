@@ -65,10 +65,11 @@ nano .env
 # 2. Create the directories for the database and the certificates
 mkdir -p examples/data examples/traefik/certs
 
-# 3. Add these lines to .env, with your own values
+# 3. Add these lines to .env, with your own values. ADMIN_ALLOWED_IPS is who
+#    may use /admin; separate more with commas
 #    PROXY_HOSTNAME=api.example.com
 #    ACME_EMAIL=admin@example.com
-#    ADMIN_ALLOWED_IPS=192.0.2.10/32   # who may use /admin; separate more with commas
+#    ADMIN_ALLOWED_IPS=192.0.2.10/32
 nano .env
 
 # 4. Start with Traefik
@@ -88,15 +89,14 @@ curl https://api.example.com/health
 - HTTP requests on port 80
 - HTTPS requests on port 443
 - Automatic TLS certificate generation via Let's Encrypt
-
 - `/admin` only for the addresses in `ADMIN_ALLOWED_IPS`, and rate limits per address ([details](../docs/DEPLOYMENT.md#allow-list-and-rate-limiting))
 
 **Certificate**: Let's Encrypt checks your domain on port 80. If port 80 is not reachable from the internet, use the DNS challenge; the comments in `docker-compose.traefik.yml` show how.
 
 **ACME Configuration**: Let's Encrypt integration:
-- Automatic certificate renewal (90 days)
+- Automatic certificate renewal
 - Certificates stored in `examples/traefik/certs/acme.json`
-- Email for renewal notifications
+- Let's Encrypt sends no emails before a certificate expires (since June 2025), so watch that yourself
 
 ### Traefik Production Checklist
 
@@ -156,7 +156,8 @@ sudo chmod 640 /etc/bunny-api-proxy/.env
 ```bash
 sudo nano /etc/bunny-api-proxy/.env
 # Update: DATABASE_PATH=/var/lib/bunny-api-proxy/proxy.db
-# Update: LISTEN_ADDR=127.0.0.1:8080   # only for a reverse proxy on this machine
+# Only for a reverse proxy on this machine, so that no other machine can reach it:
+# Update: LISTEN_ADDR=127.0.0.1:8080
 # Set: BUNNY_API_KEY=your-bunny-net-master-api-key
 ```
 
@@ -332,7 +333,7 @@ nano examples/kubernetes/ingress.yaml
 kubectl apply -f examples/kubernetes/ingress.yaml
 
 # Check certificate creation
-kubectl get certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
 ```
 
 Ingress NGINX, which this guide used before, is [retired](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/) and gets no security fixes. Replace it if you still use it.
@@ -354,7 +355,7 @@ curl http://localhost:8080/health
 kubectl describe ingressroute bunny-api-proxy
 
 # Check TLS certificate
-kubectl get certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
 ```
 
 ### Kubernetes Management
@@ -647,14 +648,14 @@ curl http://localhost:8080/health
 **Certificate issues:**
 ```bash
 # Check certificate status
-kubectl get certificate bunny-api-proxy-cert
-kubectl describe certificate bunny-api-proxy-cert
+kubectl get certificate bunny-api-proxy-tls
+kubectl describe certificate bunny-api-proxy-tls
 
 # Check cert-manager logs
 kubectl logs -n cert-manager -l app=cert-manager -f
 
 # Force certificate renewal
-kubectl delete certificate bunny-api-proxy-cert
+kubectl delete certificate bunny-api-proxy-tls
 # cert-manager will automatically recreate it
 ```
 

@@ -1,5 +1,3 @@
-version: '3.9'
-
 # Bunny API Proxy with Traefik Reverse Proxy
 # Production-ready configuration with:
 # - Automatic HTTPS/TLS certificates via Let's Encrypt
@@ -7,10 +5,12 @@ version: '3.9'
 # - Security headers and middleware
 #
 # Usage (from the root of the repository):
-#   1. cp .env.example .env, set BUNNY_API_KEY, and add these three lines:
-#        PROXY_HOSTNAME=api.example.com     # your domain, pointing to this server
-#        ACME_EMAIL=admin@example.com       # your address, for Let's Encrypt
-#        ADMIN_ALLOWED_IPS=192.0.2.10/32    # who may use /admin; separate more with commas
+#   1. cp .env.example .env, set BUNNY_API_KEY, and add three lines:
+#      your domain, pointing to this server; your address, for Let's Encrypt;
+#      and who may use /admin (separate more with commas)
+#        PROXY_HOSTNAME=api.example.com
+#        ACME_EMAIL=admin@example.com
+#        ADMIN_ALLOWED_IPS=192.0.2.10/32
 #   2. mkdir -p examples/data examples/traefik/certs
 #   3. docker compose --env-file .env -f examples/docker-compose.traefik.yml up -d
 #

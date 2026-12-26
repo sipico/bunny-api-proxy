@@ -140,8 +140,6 @@ For easier multi-container deployments and configuration management, use Docker 
 Create a file named `docker-compose.yml`:
 
 ```yaml
-version: '3.8'
-
 services:
   bunny-api-proxy:
     image: ghcr.io/sipico/bunny-api-proxy:latest
@@ -180,7 +178,8 @@ When stopped, the proxy first finishes the requests in progress, for at most 45 
 Create a `.env` file in the same directory:
 
 ```bash
-BUNNY_API_KEY=your-bunny-net-api-key  # Required
+# Required
+BUNNY_API_KEY=your-bunny-net-api-key
 LOG_LEVEL=info
 ```
 
@@ -429,6 +428,7 @@ More requests get `429 Too Many Requests`. An ACME client needs only a few reque
 
 - **Behind another load balancer or CDN**, every connection comes from there. Tell your reverse proxy to take the client's address from the header, but only for connections from that load balancer: [`depth`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/#ipstrategy) in Traefik (for the allow list and the rate limits), [`set_real_ip_from`](https://nginx.org/en/docs/http/ngx_http_realip_module.html) in nginx. Nobody may be able to go around the load balancer.
 - **In Docker**, Traefik can see the gateway of the Docker network instead of the client: for connections from the same machine, and for IPv6 if the Docker network has no IPv6. Never put that gateway (such as `172.18.0.1`) in the allow list: then everyone who connects over IPv6 may use `/admin`.
+- **With rootless Docker**, the reverse proxy may see one address for all clients. Allow list and rate limits per address do not work then. We did not test this setup.
 
 **Why not in the application?** Rate limiting belongs at the reverse proxy layer for:
 - Consistent protection across all endpoints without code duplication
@@ -683,12 +683,14 @@ upstream bunny_api_proxy {
 
 server {
     listen 80;
+    listen [::]:80;  # IPv6; leave out both [::] lines if the machine has none
     server_name api-proxy.example.com;
     return 301 https://$server_name$request_uri;
 }
 
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     server_name api-proxy.example.com;
 
     # SSL configuration
@@ -702,8 +704,11 @@ server {
 
     # Security headers
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Frame-Options "DENY" always;
     add_header X-Content-Type-Options "nosniff" always;
+    # The proxy sends these two as well: do not send them twice
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header X-Content-Type-Options;
     add_header X-XSS-Protection "1; mode=block" always;
 
     # Proxy configuration
@@ -717,6 +722,14 @@ server {
     # Longer than the 40s after which the proxy itself gives up
     proxy_read_timeout 45s;
 
+    # nginx decodes and shortens a path (%2f, //, /../) before it chooses a
+    # location below, but passes on the original. With such a path, someone
+    # could go around the allow list and the rate limits. The API needs none of
+    # these, so only plain paths are accepted.
+    if ($request_uri !~ "^(/[A-Za-z0-9_-]+)*/?([?]|$)") {
+        return 404;
+    }
+
     # Too many requests: 429 instead of nginx's default 503
     limit_req_status 429;
 
@@ -728,7 +741,7 @@ server {
 
     # The admin API: only for these addresses
     location /admin {
-        allow 192.0.2.10;  # CHANGE THIS to your own address or network
+        allow 192.0.2.10;  # CHANGE THIS to your own address or network (also IPv6)
         deny all;
         limit_req zone=bunny_admin burst=20 nodelay;
         proxy_pass http://bunny_api_proxy;

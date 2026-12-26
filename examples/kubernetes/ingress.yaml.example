@@ -28,7 +28,7 @@
 #    kubectl apply -f examples/kubernetes/ingress.yaml
 #
 # 3. Wait for the certificate and test:
-#    kubectl get certificate bunny-api-proxy-cert -w
+#    kubectl get certificate bunny-api-proxy-tls -w
 #    curl https://api.example.com/health
 
 apiVersion: cert-manager.io/v1
@@ -51,10 +51,10 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: bunny-api-proxy-cert
+  name: bunny-api-proxy-tls
   namespace: default
 spec:
-  secretName: bunny-api-proxy-cert
+  secretName: bunny-api-proxy-tls
   dnsNames:
   - api.example.com  # CHANGE THIS to your domain
   issuerRef:
@@ -120,7 +120,7 @@ spec:
   entryPoints:
   - websecure
   tls:
-    secretName: bunny-api-proxy-cert
+    secretName: bunny-api-proxy-tls
   routes:
   # The DNS API
   - kind: Rule

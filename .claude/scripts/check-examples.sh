@@ -121,8 +121,38 @@ check_manifest() {
 
 # The API has no encryption of its own, and the metrics have no authentication
 check_ports() {
-  ! (cd "$repo" && grep -nE '(-p |^ *- ")([0-9]+|0\.0\.0\.0:[0-9]+):(8080|9090)\b' \
-    README.md ARCHITECTURE.md docker-compose.yml docs/*.md examples/*.md examples/*.yml)
+  ! (cd "$repo" && grep -nE '(^|[^0-9.:])((0\.0\.0\.0|\[::\]):)?[0-9]+:(8080|9090)\b' \
+    README.md ARCHITECTURE.md docker-compose.yml docs/*.md examples/*.md examples/*.yml |
+    grep -v 'kubectl port-forward')  # listens on 127.0.0.1
+}
+
+# systemd reads a comment after a value in an environment file as part of the
+# value, and so does docker run --env-file
+check_env_comments() {
+  ! (cd "$repo" && grep -nE '\b(BUNNY_API_KEY|LOG_LEVEL|LISTEN_ADDR|DATABASE_PATH|METRICS_LISTEN_ADDR|PROXY_HOSTNAME|ACME_EMAIL|ADMIN_ALLOWED_IPS)=[^ ]+ +#' \
+    -r README.md .env.example docs/*.md examples)
+}
+
+# The examples have fixed ports and container names: only one run at a time,
+# and nothing else may use them, or this script tests something else
+reserve() {
+  exec 9>> /tmp/check-examples.lock || exit 1
+  flock -w 600 9 || { echo "another check-examples.sh is still running" >&2; exit 1; }
+  local port name
+  for port in "$@"; do
+    for _ in $(seq 15); do
+      (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null || continue 2
+      sleep 1
+    done
+    echo "port $port is in use by another program; stop it first" >&2
+    exit 1
+  done
+  for name in bunny-api-proxy traefik; do
+    if docker container inspect "$name" > /dev/null 2>&1; then
+      echo "there is already a container $name; remove it first" >&2
+      exit 1
+    fi
+  done
 }
 
 compose() { docker compose --env-file "$work/.env" -p "$prefix" "$@"; }
@@ -167,7 +197,7 @@ stop_quickstart() {
 status() {
   local host=$1 path=$2
   shift 2
-  curl --noproxy '*' -ksS -o /dev/null -w '%{http_code}\n' --resolve "$host:443:127.0.0.1" "$@" "https://$host$path"
+  curl --noproxy '*' --max-time 30 -ksS -o /dev/null -w '%{http_code}\n' --resolve "$host:443:127.0.0.1" "$@" "https://$host$path"
 }
 
 # want <status> <what> <host> <path> [curl options]
@@ -176,7 +206,7 @@ want() {
   shift 2
   got=$(status "$@")
   echo "$what: $got (want $expected)"
-  [ "$got" = "$expected" ]
+  [[ $got =~ ^($expected)$ ]]
 }
 
 # try_front <host> allowed|refused: the proxy itself answers 401 without a
@@ -194,16 +224,30 @@ try_front() {
   want "$admin" "admin API, address $2, false header" "$host" /admin/api/whoami \
     -H "X-Forwarded-For: 192.0.2.10" -H "X-Real-IP: 192.0.2.10" || rc=1
   if [ "$2" = refused ]; then
-    # Other ways to write the path must not reach it either. /admin/health
-    # needs no token, so 200 means that the request came through.
+    # Other ways to write the path must not reach it either, also with a valid
+    # key. A 200, 400 or 401 comes from the proxy, so the request came through.
     for path in //admin/health /./admin/health /x/../admin/health /%61dmin/health \
-      /admin%2fhealth /x/%2e%2e/admin/health '/admin;/health' /ADMIN/health; do
-      codes=$(status "$host" "$path" --path-as-is)
-      echo "$path: $codes (want an error)"
-      [[ $codes =~ ^4 ]] || rc=1
+      /admin%2fhealth /x/%2e%2e/admin/health '/admin;/health' \
+      /dnszone/../admin/api/tokens/1; do
+      want "403|404" "$path" "$host" "$path" --path-as-is -H "AccessKey: not-a-key" || rc=1
+    done
+    # These are the admin API or a health check, depending on who reads them
+    for path in /admin/api/tokens/..%2f..%2f..%2fhealth /admin/api/tokens/../../../health; do
+      codes=$(curl --noproxy '*' --max-time 30 -ksS -w ' %{http_code}' --resolve "$host:443:127.0.0.1" \
+        --path-as-is -H "AccessKey: not-a-key" "https://$host$path" | tr -d '\n')
+      echo "$path: $codes (want 403, 404 or the health answer)"
+      [[ $codes =~ \ 40[34]$ || $codes =~ ^\{\"status\":\"ok\"\}\ 200$ ]] || rc=1
     done
   fi
-  codes=$(curl --noproxy '*' -ksS -D - -o /dev/null --resolve "$host:443:127.0.0.1" "https://$host/dnszone")
+  # Nor may they go around the rate limit
+  for path in /dnszone/../health /dnszone/..%2fhealth /dnszone//../ready //health /health/. \
+    /admin/api/tokens/..%2f..%2f..%2fhealth; do
+    codes=$(status "$host" "$path?[1-600]" --path-as-is -H "AccessKey: wrong" -Z --parallel-max 50 |
+      sort | uniq -c | xargs)
+    echo "$path, 600 at once: $codes (want no 401, or also 429)"
+    [[ $codes != *" 401"* || $codes == *" 429"* ]] || rc=1
+  done
+  codes=$(curl --noproxy '*' --max-time 30 -ksS -D - -o /dev/null --resolve "$host:443:127.0.0.1" "https://$host/dnszone")
   echo "$codes"
   grep -qi '^x-content-type-options: nosniff' <<< "$codes" || { echo "no security headers"; rc=1; }
   sleep 3  # the limits start again
@@ -254,6 +298,8 @@ start_nginx() {
   else
     cat "$work"/docs/nginx-* > "$conf"
   fi
+  # Not every machine has IPv6
+  [ -e /proc/net/if_inet6 ] || sed -i '/listen \[::\]/d' "$conf"
   docker run -d --name "$prefix" -p 127.0.0.1:8080:8080 \
     -e BUNNY_API_KEY=not-a-key -e BUNNY_API_URL=http://127.0.0.1:9 \
     -v "$prefix:/data" --pull never "$IMAGE" &&
@@ -266,17 +312,13 @@ start_nginx() {
   return "$rc"
 }
 
-stop_quickstart() {
-  docker rm -f "$prefix"
-  docker volume rm "$prefix"
-}
-
 case "${1:-}" in
   files)
     # Without this, a change to the docs could make the search find nothing
     check "DEPLOYMENT.md has the examples this script looks for" \
       test "$(cd "$work/docs" && echo * | sed 's/-[0-9]*//g')" = "compose kubernetes nginx override systemd"
     check "no port open to other machines" check_ports
+    check "no comment after a value in an environment file" check_env_comments
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" compose -f "$f" config -q; done
     for f in "${overrides[@]}"; do check "${f#"$work"/}" compose -f "${compose_files[0]}" -f "$f" config -q; done
     for f in "${units[@]}"; do check "${f#"$work"/}" check_unit "$f"; done
@@ -284,11 +326,13 @@ case "${1:-}" in
     ;;
   start)
     printf 'services:\n  bunny-api-proxy:\n    environment:\n      BUNNY_API_URL: http://127.0.0.1:9\n' > "$work/no-bunny.yml"
+    reserve 8080
     quickstart=1 composed=1  # for cleanup
     check "README Quick Start with a new volume" start_quickstart
     for f in "${compose_files[@]}"; do check "${f#"$work"/}" start_compose "$f"; done
     ;;
   front)
+    reserve 80 443 8080
     quickstart=1 composed=1 proxied=1  # for cleanup
     for who in allowed refused; do
       check "Traefik example, address $who" start_traefik "$who"
