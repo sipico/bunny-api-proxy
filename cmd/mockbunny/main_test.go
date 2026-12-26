@@ -21,12 +21,7 @@ func TestGetPort(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.port == "" {
-				os.Unsetenv("PORT")
-			} else {
-				os.Setenv("PORT", tt.port)
-			}
-			defer os.Unsetenv("PORT")
+			t.Setenv("PORT", tt.port)
 
 			port := getPort()
 			if port != tt.expected {
@@ -209,8 +204,7 @@ func TestServerHandlerIntegration(t *testing.T) {
 }
 
 func BenchmarkGetPort(b *testing.B) {
-	os.Setenv("PORT", "8081")
-	defer os.Unsetenv("PORT")
+	b.Setenv("PORT", "8081")
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -329,8 +323,7 @@ func TestDoHealthCheck500Status(t *testing.T) {
 // TestRunHealthCheckUsesCorrectPort tests that runHealthCheck uses the PORT env var
 func TestRunHealthCheckUsesCorrectPort(t *testing.T) {
 	// Set a port that won't have a server running
-	os.Setenv("PORT", "59999")
-	defer os.Unsetenv("PORT")
+	t.Setenv("PORT", "59999")
 
 	// Should return 1 because no server is running on that port
 	result := runHealthCheck()

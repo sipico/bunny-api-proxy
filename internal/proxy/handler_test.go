@@ -472,7 +472,7 @@ func TestHandleListZones_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
@@ -505,7 +505,7 @@ func TestHandleListZones_WithParams(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone?page=2&perPage=10&search=test", nil, nil)
 
@@ -520,7 +520,7 @@ func TestHandleListZones_WithParams(t *testing.T) {
 func TestHandleListZones_InvalidPage(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone?page=invalid", nil, nil)
 
@@ -548,7 +548,7 @@ func TestHandleListZones_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
@@ -568,7 +568,7 @@ func TestHandleListZones_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 
@@ -593,7 +593,7 @@ func TestHandleCreateZone_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Domain":"example.com"}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone", body)
@@ -618,7 +618,7 @@ func TestHandleCreateZone_Success(t *testing.T) {
 func TestHandleCreateZone_InvalidJSON(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`invalid json`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone", body)
@@ -634,7 +634,7 @@ func TestHandleCreateZone_InvalidJSON(t *testing.T) {
 func TestHandleCreateZone_MissingDomain(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Domain":""}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone", body)
@@ -655,7 +655,7 @@ func TestHandleCreateZone_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Domain":"example.com"}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone", body)
@@ -681,7 +681,7 @@ func TestHandleGetZone_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone/123", nil, map[string]string{"zoneID": "123"})
 
@@ -705,7 +705,7 @@ func TestHandleGetZone_Success(t *testing.T) {
 func TestHandleGetZone_InvalidID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone/invalid", nil, map[string]string{"zoneID": "invalid"})
 
@@ -720,7 +720,7 @@ func TestHandleGetZone_InvalidID(t *testing.T) {
 func TestHandleGetZone_MissingID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, map[string]string{})
 
@@ -740,7 +740,7 @@ func TestHandleGetZone_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone/999", nil, map[string]string{"zoneID": "999"})
 
@@ -763,7 +763,7 @@ func TestHandleDeleteZone_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123", nil, map[string]string{"zoneID": "123"})
 
@@ -778,7 +778,7 @@ func TestHandleDeleteZone_Success(t *testing.T) {
 func TestHandleDeleteZone_InvalidID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/invalid", nil, map[string]string{"zoneID": "invalid"})
 
@@ -793,7 +793,7 @@ func TestHandleDeleteZone_InvalidID(t *testing.T) {
 func TestHandleDeleteZone_MissingID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone", nil, map[string]string{})
 
@@ -813,7 +813,7 @@ func TestHandleDeleteZone_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123", nil, map[string]string{"zoneID": "123"})
 
@@ -833,7 +833,7 @@ func TestHandleDeleteZone_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123", nil, map[string]string{"zoneID": "123"})
 
@@ -869,7 +869,7 @@ func TestHandleUpdateZone_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	reqBody := `{"Nameserver1":"new.ns1.bunny.net","Nameserver2":"new.ns2.bunny.net","SoaEmail":"admin@example.com","LoggingEnabled":true}`
@@ -895,7 +895,7 @@ func TestHandleUpdateZone_Success(t *testing.T) {
 func TestHandleUpdateZone_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/invalid", bytes.NewReader([]byte(`{}`)), map[string]string{"zoneID": "invalid"})
 
@@ -910,7 +910,7 @@ func TestHandleUpdateZone_InvalidZoneID(t *testing.T) {
 func TestHandleUpdateZone_MissingZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/", bytes.NewReader([]byte(`{}`)), map[string]string{"zoneID": ""})
 
@@ -925,7 +925,7 @@ func TestHandleUpdateZone_MissingZoneID(t *testing.T) {
 func TestHandleUpdateZone_InvalidBody(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/123", bytes.NewReader([]byte(`invalid json`)), map[string]string{"zoneID": "123"})
 
@@ -945,7 +945,7 @@ func TestHandleUpdateZone_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/999", bytes.NewReader([]byte(`{"LoggingEnabled":true}`)), map[string]string{"zoneID": "999"})
 
@@ -965,7 +965,7 @@ func TestHandleUpdateZone_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/123", bytes.NewReader([]byte(`{"LoggingEnabled":true}`)), map[string]string{"zoneID": "123"})
 
@@ -993,7 +993,7 @@ func TestHandleAddRecord_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":3,"Name":"_acme-challenge","Value":"token123","Ttl":300}`)
@@ -1019,7 +1019,7 @@ func TestHandleAddRecord_Success(t *testing.T) {
 func TestHandleAddRecord_InvalidJSON(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{invalid json}`)
@@ -1036,7 +1036,7 @@ func TestHandleAddRecord_InvalidJSON(t *testing.T) {
 func TestHandleAddRecord_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":3,"Name":"test"}`)
@@ -1058,7 +1058,7 @@ func TestHandleAddRecord_ZoneNotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":3,"Name":"test"}`)
@@ -1080,7 +1080,7 @@ func TestHandleAddRecord_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":3,"Name":"test"}`)
@@ -1105,7 +1105,7 @@ func TestHandleDeleteRecord_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123/records/456", nil, map[string]string{"zoneID": "123", "recordID": "456"})
 
@@ -1124,7 +1124,7 @@ func TestHandleDeleteRecord_Success(t *testing.T) {
 func TestHandleDeleteRecord_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/invalid/records/456", nil, map[string]string{"zoneID": "invalid", "recordID": "456"})
 
@@ -1139,7 +1139,7 @@ func TestHandleDeleteRecord_InvalidZoneID(t *testing.T) {
 func TestHandleDeleteRecord_InvalidRecordID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123/records/invalid", nil, map[string]string{"zoneID": "123", "recordID": "invalid"})
 
@@ -1159,7 +1159,7 @@ func TestHandleDeleteRecord_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123/records/999", nil, map[string]string{"zoneID": "123", "recordID": "999"})
 
@@ -1179,7 +1179,7 @@ func TestHandleDeleteRecord_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123/records/456", nil, map[string]string{"zoneID": "123", "recordID": "456"})
 
@@ -1207,7 +1207,7 @@ func TestHandleUpdateRecord_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"www","Value":"2.3.4.5","Ttl":300}`)
@@ -1236,7 +1236,7 @@ func TestHandleUpdateRecord_Success(t *testing.T) {
 func TestHandleUpdateRecord_InvalidJSON(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{invalid json}`)
@@ -1253,7 +1253,7 @@ func TestHandleUpdateRecord_InvalidJSON(t *testing.T) {
 func TestHandleUpdateRecord_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"test"}`)
@@ -1270,7 +1270,7 @@ func TestHandleUpdateRecord_InvalidZoneID(t *testing.T) {
 func TestHandleUpdateRecord_InvalidRecordID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"test"}`)
@@ -1292,7 +1292,7 @@ func TestHandleUpdateRecord_ZoneNotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"test","Value":"1.2.3.4"}`)
@@ -1314,7 +1314,7 @@ func TestHandleUpdateRecord_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"test","Value":"1.2.3.4"}`)
@@ -1337,7 +1337,7 @@ func TestHandleUpdateRecord_NoContent(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"www","Value":"2.3.4.5","Ttl":300}`)
@@ -1369,7 +1369,7 @@ func TestHandleUpdateRecord_BackendValidationError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":0,"Name":"www","Ttl":300}`)
@@ -1414,7 +1414,7 @@ func TestHandleListZones_FiltersToPermittedZones(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo)
 
@@ -1471,7 +1471,7 @@ func TestHandleListZones_EmptyAfterFilter(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequestWithKeyInfo("/dnszone", map[string]string{}, keyInfo)
 
@@ -1529,7 +1529,7 @@ func TestHandleGetZone_FiltersRecordTypes(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequestWithKeyInfo("/dnszone/123", map[string]string{"zoneID": "123"}, keyInfo)
 
@@ -1587,7 +1587,7 @@ func TestHandleGetZone_NoRecordTypes(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequestWithKeyInfo("/dnszone/123", map[string]string{"zoneID": "123"}, keyInfo)
 
@@ -1639,7 +1639,7 @@ func TestHandleGetZone_EmptyRecordsAfterFilter(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequestWithKeyInfo("/dnszone/123", map[string]string{"zoneID": "123"}, keyInfo)
 
@@ -1663,7 +1663,7 @@ func TestHandleGetZone_EmptyRecordsAfterFilter(t *testing.T) {
 func TestHandleListZones_InvalidPerPage(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodGet, "/dnszone?perPage=invalid", nil, nil)
 
@@ -1686,7 +1686,7 @@ func TestHandleListZones_InvalidPerPage(t *testing.T) {
 func TestHandleAddRecord_MissingZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 
 	body := []byte(`{"Type":3,"Name":"test"}`)
@@ -1711,7 +1711,7 @@ func TestHandleAddRecord_MissingZoneID(t *testing.T) {
 func TestHandleDeleteRecord_MissingZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/records/456", nil, map[string]string{"recordID": "456"})
 
@@ -1734,7 +1734,7 @@ func TestHandleDeleteRecord_MissingZoneID(t *testing.T) {
 func TestHandleDeleteRecord_MissingRecordID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodDelete, "/dnszone/123/records", nil, map[string]string{"zoneID": "123"})
 
@@ -1765,7 +1765,7 @@ func TestHandleCheckAvailability_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Name":"example.com"}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone/checkavailability", body)
@@ -1795,7 +1795,7 @@ func TestHandleCheckAvailability_NotAvailable(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Name":"taken.com"}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone/checkavailability", body)
@@ -1820,7 +1820,7 @@ func TestHandleCheckAvailability_NotAvailable(t *testing.T) {
 func TestHandleCheckAvailability_InvalidBody(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`invalid json`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone/checkavailability", body)
@@ -1836,7 +1836,7 @@ func TestHandleCheckAvailability_InvalidBody(t *testing.T) {
 func TestHandleCheckAvailability_MissingName(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Name":""}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone/checkavailability", body)
@@ -1857,7 +1857,7 @@ func TestHandleCheckAvailability_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"Name":"example.com"}`)
 	r := httptest.NewRequest(http.MethodPost, "/dnszone/checkavailability", body)
@@ -1885,7 +1885,7 @@ func TestHandleImportRecords_Success(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString("example.com. 300 IN A 1.2.3.4\nexample.com. 300 IN TXT \"test\"")
 	r := newTestRequest(http.MethodPost, "/dnszone/123/import", body, map[string]string{"zoneID": "123"})
@@ -1905,7 +1905,7 @@ func TestHandleImportRecords_Success(t *testing.T) {
 func TestHandleImportRecords_InvalidZoneID(t *testing.T) {
 	t.Parallel()
 	client := &mockBunnyClient{}
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	r := newTestRequest(http.MethodPost, "/dnszone/abc/import", nil, map[string]string{"zoneID": "abc"})
 
@@ -1925,7 +1925,7 @@ func TestHandleImportRecords_NotFound(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString("example.com. 300 IN A 1.2.3.4")
 	r := newTestRequest(http.MethodPost, "/dnszone/999/import", body, map[string]string{"zoneID": "999"})
@@ -1946,7 +1946,7 @@ func TestHandleImportRecords_ClientError(t *testing.T) {
 		},
 	}
 
-	handler := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewHandler(client, slog.New(slog.DiscardHandler))
 	w := httptest.NewRecorder()
 	body := bytes.NewBufferString("example.com. 300 IN A 1.2.3.4")
 	r := newTestRequest(http.MethodPost, "/dnszone/123/import", body, map[string]string{"zoneID": "123"})
@@ -2711,7 +2711,7 @@ func TestRecordChanges_CheckTheExistingRecordType(t *testing.T) {
 					return nil, nil
 				},
 			}
-			h := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h := NewHandler(client, slog.New(slog.DiscardHandler))
 			var body io.Reader
 			if tt.method == http.MethodPost {
 				body = strings.NewReader(txtBody)
@@ -2745,7 +2745,7 @@ func TestRecordChanges_AdminNeedsNoLookup(t *testing.T) {
 		},
 		deleteRecordFunc: func(context.Context, int64, int64) error { return nil },
 	}
-	h := NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(client, slog.New(slog.DiscardHandler))
 	r := newTestRequest(http.MethodDelete, "/dnszone/1/records/11", nil, map[string]string{"zoneID": "1", "recordID": "11"})
 	r = r.WithContext(auth.WithAdmin(auth.WithToken(r.Context(), &storage.Token{ID: 1, IsAdmin: true}), true))
 	w := httptest.NewRecorder()
@@ -2766,7 +2766,7 @@ func TestHandleListZones_FiltersRecordsForScopedTokens(t *testing.T) {
 	client := &mockBunnyClient{listZonesFunc: func(context.Context, *bunny.ListZonesOptions) (*bunny.ListZonesResponse, error) {
 		return list(), nil
 	}}
-	h := NewHandler(clientWithZones(t, list().Items...), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(clientWithZones(t, list().Items...), slog.New(slog.DiscardHandler))
 
 	w := httptest.NewRecorder()
 	h.HandleListZones(w, scopedTXTRequest(http.MethodGet, "/dnszone", nil, nil))
@@ -2778,7 +2778,7 @@ func TestHandleListZones_FiltersRecordsForScopedTokens(t *testing.T) {
 		t.Errorf("scoped token sees %+v, want zone 1 with only the TXT record", scoped.Items)
 	}
 
-	h = NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h = NewHandler(client, slog.New(slog.DiscardHandler))
 	r := newTestRequest(http.MethodGet, "/dnszone", nil, nil)
 	r = r.WithContext(auth.WithAdmin(auth.WithToken(r.Context(), &storage.Token{ID: 1, IsAdmin: true}), true))
 	w = httptest.NewRecorder()

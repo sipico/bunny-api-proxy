@@ -91,8 +91,9 @@ func TestCloseMethod(t *testing.T) {
 
 	// Verify server is no longer accessible (or returns error)
 	// After close, the connection should fail
-	_, err = http.Head(url + "/dnszone")
+	resp, err = http.Head(url + "/dnszone")
 	if err == nil {
+		resp.Body.Close()
 		t.Error("expected error after close, but request succeeded")
 	}
 }

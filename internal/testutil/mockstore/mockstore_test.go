@@ -2,6 +2,7 @@ package mockstore
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestMockStorage_DefaultBehavior(t *testing.T) {
 
 	// Test GetTokenByHash default
 	_, err = mock.GetTokenByHash(ctx, "hash")
-	if err != storage.ErrNotFound {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("GetTokenByHash default should return ErrNotFound, got %v", err)
 	}
 
@@ -91,7 +92,7 @@ func TestMockStorage_CustomBehavior(t *testing.T) {
 	}
 
 	_, err = mock.GetTokenByHash(ctx, "anything")
-	if err != customErr {
+	if !errors.Is(err, customErr) {
 		t.Errorf("GetTokenByHash should return custom error %v, got %v", customErr, err)
 	}
 }
@@ -104,7 +105,7 @@ func TestMockStorage_UnifiedTokenMethods(t *testing.T) {
 
 	// Test GetTokenByID default
 	_, err := mock.GetTokenByID(ctx, 123)
-	if err != storage.ErrNotFound {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("GetTokenByID default should return ErrNotFound, got %v", err)
 	}
 
@@ -220,43 +221,43 @@ func TestMockStorage_CustomFunctions(t *testing.T) {
 	}
 
 	// Test all custom functions
-	if token, err := mock.GetTokenByID(ctx, 1); token != customToken || err != customErr {
+	if token, err := mock.GetTokenByID(ctx, 1); token != customToken || !errors.Is(err, customErr) {
 		t.Error("GetTokenByID custom function not called")
 	}
 
-	if err := mock.DeleteToken(ctx, 1); err != customErr {
+	if err := mock.DeleteToken(ctx, 1); !errors.Is(err, customErr) {
 		t.Error("DeleteToken custom function not called")
 	}
 
-	if tokens, err := mock.ListTokens(ctx); len(tokens) != 1 || err != customErr {
+	if tokens, err := mock.ListTokens(ctx); len(tokens) != 1 || !errors.Is(err, customErr) {
 		t.Error("ListTokens custom function not called")
 	}
 
-	if count, err := mock.CountAdminTokens(ctx); count != 42 || err != customErr {
+	if count, err := mock.CountAdminTokens(ctx); count != 42 || !errors.Is(err, customErr) {
 		t.Error("CountAdminTokens custom function not called")
 	}
 
-	if perm, err := mock.AddPermissionForToken(ctx, 1, &storage.Permission{}); perm.ID != 99 || err != customErr {
+	if perm, err := mock.AddPermissionForToken(ctx, 1, &storage.Permission{}); perm.ID != 99 || !errors.Is(err, customErr) {
 		t.Error("AddPermissionForToken custom function not called")
 	}
 
-	if err := mock.RemovePermissionForToken(ctx, 1, 1); err != customErr {
+	if err := mock.RemovePermissionForToken(ctx, 1, 1); !errors.Is(err, customErr) {
 		t.Error("RemovePermissionForToken custom function not called")
 	}
 
-	if perms, err := mock.GetPermissionsForToken(ctx, 1); len(perms) != 1 || err != customErr {
+	if perms, err := mock.GetPermissionsForToken(ctx, 1); len(perms) != 1 || !errors.Is(err, customErr) {
 		t.Error("GetPermissionsForToken custom function not called")
 	}
 
-	if err := mock.Ping(ctx); err != customErr {
+	if err := mock.Ping(ctx); !errors.Is(err, customErr) {
 		t.Error("Ping custom function not called")
 	}
 
-	if err := mock.Close(); err != customErr {
+	if err := mock.Close(); !errors.Is(err, customErr) {
 		t.Error("Close custom function not called")
 	}
 
-	if has, err := mock.HasAnyAdminToken(ctx); !has || err != customErr {
+	if has, err := mock.HasAnyAdminToken(ctx); !has || !errors.Is(err, customErr) {
 		t.Error("HasAnyAdminToken custom function not called")
 	}
 }
@@ -287,7 +288,7 @@ func TestCreateTokenWithExpiry(t *testing.T) {
 	m = &MockStorage{CreateTokenFunc: func(ctx context.Context, name string, isAdmin bool, keyHash string) (*storage.Token, error) {
 		return nil, storage.ErrDuplicate
 	}}
-	if _, err := m.CreateTokenWithExpiry(context.Background(), "n", false, "h", nil); err != storage.ErrDuplicate {
+	if _, err := m.CreateTokenWithExpiry(context.Background(), "n", false, "h", nil); !errors.Is(err, storage.ErrDuplicate) {
 		t.Errorf("expected ErrDuplicate, got %v", err)
 	}
 }

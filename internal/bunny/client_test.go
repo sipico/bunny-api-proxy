@@ -205,7 +205,7 @@ func TestGetZone(t *testing.T) {
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		zone, err := client.GetZone(context.Background(), 999)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -226,7 +226,7 @@ func TestGetZone(t *testing.T) {
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		zone, err := client.GetZone(context.Background(), 1)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -294,7 +294,7 @@ func TestAddRecord(t *testing.T) {
 
 		record, err := client.AddRecord(context.Background(), 999, req)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -322,7 +322,7 @@ func TestAddRecord(t *testing.T) {
 
 		record, err := client.AddRecord(context.Background(), 1, req)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -501,7 +501,7 @@ func TestUpdateRecord(t *testing.T) {
 
 		record, err := client.UpdateRecord(context.Background(), 999, 1, req)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -528,7 +528,7 @@ func TestUpdateRecord(t *testing.T) {
 
 		record, err := client.UpdateRecord(context.Background(), zoneID, 999, req)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -556,7 +556,7 @@ func TestUpdateRecord(t *testing.T) {
 
 		record, err := client.UpdateRecord(context.Background(), 1, 1, req)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -725,7 +725,7 @@ func TestDeleteRecord(t *testing.T) {
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		err := client.DeleteRecord(context.Background(), 999, 1)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -741,7 +741,7 @@ func TestDeleteRecord(t *testing.T) {
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		err := client.DeleteRecord(context.Background(), zoneID, 999)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -758,7 +758,7 @@ func TestDeleteRecord(t *testing.T) {
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		err := client.DeleteRecord(context.Background(), 1, 1)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 	})
@@ -770,7 +770,7 @@ func TestParseError(t *testing.T) {
 	t.Run("unauthorized (401)", func(t *testing.T) {
 		t.Parallel()
 		err := parseError(http.StatusUnauthorized, []byte(""))
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 	})
@@ -784,7 +784,8 @@ func TestParseError(t *testing.T) {
 			t.Fatal("expected error")
 		}
 
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -822,7 +823,8 @@ func TestParseError(t *testing.T) {
 			t.Fatal("expected error")
 		}
 
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -859,7 +861,8 @@ func TestParseError(t *testing.T) {
 			t.Fatal("expected error")
 		}
 
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -981,7 +984,8 @@ func TestCreateZone(t *testing.T) {
 		}
 
 		// Verify it's an APIError
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -1002,7 +1006,7 @@ func TestCreateZone(t *testing.T) {
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		zone, err := client.CreateZone(context.Background(), "example.com")
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -1031,7 +1035,8 @@ func TestCreateZone(t *testing.T) {
 		}
 
 		// Verify it's an APIError
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -1100,7 +1105,7 @@ func TestDeleteZone(t *testing.T) {
 		client := NewClient("test-key", WithBaseURL(server.URL()))
 		err := client.DeleteZone(context.Background(), 999)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -1116,7 +1121,7 @@ func TestDeleteZone(t *testing.T) {
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		err := client.DeleteZone(context.Background(), 1)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 	})
@@ -1194,7 +1199,7 @@ func TestUpdateZone(t *testing.T) {
 
 		zone, err := client.UpdateZone(context.Background(), 999, req)
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -1219,7 +1224,7 @@ func TestUpdateZone(t *testing.T) {
 
 		zone, err := client.UpdateZone(context.Background(), 1, req)
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -1253,7 +1258,8 @@ func TestUpdateZone(t *testing.T) {
 		}
 
 		// Verify it's an APIError
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -1343,7 +1349,8 @@ func TestUpdateZone(t *testing.T) {
 		}
 
 		// Verify it's an APIError
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -1412,7 +1419,7 @@ func TestCheckZoneAvailability(t *testing.T) {
 		client := NewClient("test-key", WithHTTPClient(httpClient))
 		result, err := client.CheckZoneAvailability(context.Background(), "example.com")
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -1440,7 +1447,8 @@ func TestCheckZoneAvailability(t *testing.T) {
 			t.Errorf("expected nil result, got %v", result)
 		}
 
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}
@@ -1545,7 +1553,7 @@ func TestImportRecords(t *testing.T) {
 		body := strings.NewReader("example.com. 300 IN A 1.2.3.4")
 		result, err := client.ImportRecords(context.Background(), 999, body, "text/plain")
 
-		if err != ErrNotFound {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
@@ -1566,7 +1574,7 @@ func TestImportRecords(t *testing.T) {
 		body := strings.NewReader("example.com. 300 IN A 1.2.3.4")
 		result, err := client.ImportRecords(context.Background(), 1, body, "text/plain")
 
-		if err != ErrUnauthorized {
+		if !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("expected ErrUnauthorized, got %v", err)
 		}
 
@@ -1595,7 +1603,8 @@ func TestImportRecords(t *testing.T) {
 			t.Errorf("expected nil result, got %v", result)
 		}
 
-		apiErr, ok := err.(*APIError)
+		var apiErr *APIError
+		ok := errors.As(err, &apiErr)
 		if !ok {
 			t.Fatalf("expected *APIError, got %T", err)
 		}

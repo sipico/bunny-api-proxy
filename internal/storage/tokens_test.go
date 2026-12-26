@@ -87,7 +87,7 @@ func TestCreateTokenDuplicate(t *testing.T) {
 	}
 
 	// Check if error is related to constraint (either ErrDuplicate or a wrapped constraint error)
-	if err != ErrDuplicate && !strings.Contains(err.Error(), "UNIQUE constraint") {
+	if !errors.Is(err, ErrDuplicate) && !strings.Contains(err.Error(), "UNIQUE constraint") {
 		t.Errorf("expected constraint error, got %v", err)
 	}
 
@@ -153,7 +153,7 @@ func TestGetTokenByHashNotFound(t *testing.T) {
 
 	// Try to get non-existent token
 	_, err = s.GetTokenByHash(ctx, "non-existent-hash")
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestGetTokenByIDNotFound(t *testing.T) {
 
 	// Try to get non-existent token
 	_, err = s.GetTokenByID(ctx, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -339,7 +339,7 @@ func TestDeleteTokenNotFound(t *testing.T) {
 
 	// Try to delete non-existent token
 	err = s.DeleteToken(ctx, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got: %v", err)
 	}
 }
@@ -1128,7 +1128,7 @@ func TestRemovePermissionForToken(t *testing.T) {
 	// Attempt to delete permission 2 as if it belonged to token 1
 	// This should fail and return ErrNotFound
 	err = s.RemovePermissionForToken(ctx, token1.ID, addedPerm2.ID)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound when deleting permission from wrong token, got: %v", err)
 	}
 
@@ -1178,7 +1178,7 @@ func TestRemovePermissionForTokenNotFound(t *testing.T) {
 
 	// Try to delete non-existent permission
 	err = s.RemovePermissionForToken(ctx, token.ID, 999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound for non-existent permission, got: %v", err)
 	}
 }

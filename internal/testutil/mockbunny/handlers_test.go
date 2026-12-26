@@ -1965,7 +1965,7 @@ func TestHandleExportRecords_ConcurrentExportNoRace(t *testing.T) {
 		for i := 0; i < 200; i++ {
 			resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/export", s.URL(), zoneID))
 			if err != nil {
-				errChan <- fmt.Errorf("export request failed: %v", err)
+				errChan <- fmt.Errorf("export request failed: %w", err)
 				return
 			}
 			// Read the entire response body to ensure the handler completes
@@ -1980,7 +1980,7 @@ func TestHandleExportRecords_ConcurrentExportNoRace(t *testing.T) {
 		for i := 0; i < 200; i++ {
 			resp, err := http.Get(fmt.Sprintf("%s/dnszone/%d/export", s.URL(), zoneID))
 			if err != nil {
-				errChan <- fmt.Errorf("export request failed: %v", err)
+				errChan <- fmt.Errorf("export request failed: %w", err)
 				return
 			}
 			// Read the entire response body to ensure the handler completes

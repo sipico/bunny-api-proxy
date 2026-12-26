@@ -81,7 +81,7 @@ func TestGetState_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, "test-key")
 
 	state, err := bs.GetState(context.Background())
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 
@@ -183,7 +183,7 @@ func TestCanUseMasterKey_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, "test-key")
 
 	can, err := bs.CanUseMasterKey(context.Background())
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 
@@ -284,7 +284,7 @@ func TestValidateMasterKey_Error(t *testing.T) {
 	bs := NewBootstrapService(mock, masterKey)
 
 	valid, err := bs.ValidateMasterKey(context.Background(), masterKey)
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}
 

@@ -127,7 +127,7 @@ func TestHandleListZones_EndsBetweenReads(t *testing.T) {
 		return &bunny.Zone{ID: id, Domain: "own.example"}, nil
 	}}
 	w := httptest.NewRecorder()
-	NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).HandleListZones(w, r.WithContext(ctx))
+	NewHandler(client, slog.New(slog.DiscardHandler)).HandleListZones(w, r.WithContext(ctx))
 	if w.Code < 500 || strings.Contains(w.Body.String(), "own.example") {
 		t.Errorf("answer %d %s, want an error", w.Code, w.Body)
 	}
@@ -155,7 +155,7 @@ func TestHandleListZones_MaxPerPage(t *testing.T) {
 		return &bunny.Zone{ID: id}, nil
 	}}
 	w := httptest.NewRecorder()
-	NewHandler(client, slog.New(slog.NewTextHandler(io.Discard, nil))).
+	NewHandler(client, slog.New(slog.DiscardHandler)).
 		HandleListZones(w, newTestRequestWithKeyInfo("/dnszone?perPage=5000", map[string]string{}, keyInfo))
 	var got bunny.ListZonesResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Items) != 1000 || got.TotalItems != 1001 || !got.HasMoreItems {

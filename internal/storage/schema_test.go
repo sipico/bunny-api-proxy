@@ -184,6 +184,9 @@ func TestTokensTableStructure(t *testing.T) {
 		}
 		columns[name] = true
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("failed to read rows: %v", err)
+	}
 
 	// Verify required columns exist
 	requiredColumns := []string{"id", "key_hash", "name", "is_admin", "created_at", "expires_at"}
@@ -227,6 +230,9 @@ func TestPermissionsTableStructure(t *testing.T) {
 			t.Fatalf("failed to scan column info: %v", err)
 		}
 		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("failed to read rows: %v", err)
 	}
 
 	// Verify required columns exist

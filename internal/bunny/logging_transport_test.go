@@ -121,6 +121,7 @@ func TestLoggingTransport_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Verify transport was called
 	if !mockTransport.called {
@@ -229,10 +230,11 @@ func TestLoggingTransport_RedactsAPIKeys(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer very-long-bearer-token-secret-value")
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse and verify logs
 	decoder := json.NewDecoder(&buf)
@@ -290,6 +292,9 @@ func TestLoggingTransport_HandlesErrors(t *testing.T) {
 
 	// Execute transport
 	resp, returnedErr := lt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Verify error is propagated
 	if returnedErr == nil {
@@ -371,6 +376,7 @@ func TestLoggingTransport_PreservesRequestBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	if resp == nil {
 		t.Fatal("Expected response, got nil")
@@ -424,6 +430,7 @@ func TestLoggingTransport_PreservesResponseBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Verify body can be read by caller
 	callerBody, err := io.ReadAll(resp.Body)
@@ -502,10 +509,11 @@ func TestLoggingTransport_WithPrefix(t *testing.T) {
 				t.Fatalf("Failed to create request: %v", err)
 			}
 
-			_, err = lt.RoundTrip(req)
+			resp, err := lt.RoundTrip(req)
 			if err != nil {
 				t.Fatalf("RoundTrip failed: %v", err)
 			}
+			defer resp.Body.Close()
 
 			// Parse logs and verify prefix
 			decoder := json.NewDecoder(&buf)
@@ -591,10 +599,11 @@ func TestLoggingTransport_LogsRequestDuration(t *testing.T) {
 	}
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse logs and check duration
 	decoder := json.NewDecoder(&buf)
@@ -656,10 +665,11 @@ func TestLoggingTransport_LogsAllRequestHeaders(t *testing.T) {
 	req.Header.Set("AccessKey", "secret-key-value")
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse logs and verify headers
 	decoder := json.NewDecoder(&buf)
@@ -719,10 +729,11 @@ func TestLoggingTransport_LogsAllResponseHeaders(t *testing.T) {
 	}
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse logs and verify response headers
 	// DEBUG level produces 3 logs: request, summary, response
@@ -800,10 +811,11 @@ func TestLoggingTransport_IncludesRequestID(t *testing.T) {
 	req = withRequestID(req, testID)
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse logs and verify request ID is present
 	decoder := json.NewDecoder(&buf)
@@ -856,10 +868,11 @@ func TestLoggingTransport_RequestIDEmpty(t *testing.T) {
 	}
 
 	// Execute transport
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// Parse logs
 	decoder := json.NewDecoder(&buf)
@@ -905,7 +918,10 @@ func TestLoggingTransport_RequestIDInErrorLog(t *testing.T) {
 	req = withRequestID(req, testID)
 
 	// Execute transport (will error)
-	_, returnedErr := lt.RoundTrip(req)
+	resp, returnedErr := lt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 	if returnedErr == nil {
 		t.Error("Expected error to be returned")
 	}
@@ -957,10 +973,11 @@ func TestLoggingTransport_InfoLevel(t *testing.T) {
 		t.Fatalf("Failed to create request: %v", err)
 	}
 
-	_, err = lt.RoundTrip(req)
+	resp, err := lt.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// At INFO level, should only see one log entry (the summary)
 	decoder := json.NewDecoder(&buf)
@@ -1060,6 +1077,7 @@ func TestLoggingTransport_DoesNotBufferAtInfoLevel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// At INFO level, the response body should NOT have been read by LoggingTransport
 	if trackingResponseBody.wasRead {
@@ -1110,6 +1128,7 @@ func TestLoggingTransport_BuffersAtDebugLevel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
+	defer resp.Body.Close()
 
 	// At DEBUG level, the response body SHOULD have been read by LoggingTransport
 	if !trackingResponseBody.wasRead {
@@ -1232,6 +1251,9 @@ func TestRetryTransport_NoRetryForConnectionErrors(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Should fail immediately, no retry
 	if err == nil {
@@ -1295,6 +1317,9 @@ func TestRetryTransport_Retries5xxForIdempotentMethods(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Should succeed after retries
 	if err != nil {
@@ -1337,6 +1362,9 @@ func TestRetryTransport_NoRetry5xxForNonIdempotentMethods(t *testing.T) {
 	// Create POST request (non-idempotent)
 	req, _ := http.NewRequest(http.MethodPost, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Should fail immediately, no retry for POST on 5xx
 	if err != nil {
@@ -1379,6 +1407,9 @@ func TestRetryTransport_RetriesDELETEOn500(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodDelete, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Should succeed after retry
 	if err != nil {
@@ -1420,6 +1451,9 @@ func TestRetryTransport_NoRetryOn404(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, "https://api.bunny.net/test", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 
 	// Should return 404 immediately, no retry
 	if err != nil {
