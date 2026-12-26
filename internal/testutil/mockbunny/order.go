@@ -10,15 +10,14 @@ import (
 )
 
 // The real API has three orders for the records of a zone. They were measured
-// with the names in TestMeasured_NameOrder and TestMeasured_NameOrderTies (CI runs
-// 51928068420, 52020949243, 52023767990 and 52025658313). The names of the sort orders below are conclusions from that,
-// not documented by bunny.net.
+// with the names in TestMeasured_NameOrder and TestMeasured_NameOrderTies (CI
+// runs 51928068420, 52020949243, 52023767990 and 52025658313). The names of the
+// sort orders below are conclusions from that, not documented by bunny.net.
 //
 //   - The record list (GET /dnszone/{id}/records): by type number, then by full
 //     name with the zone, then by creation. See listKey.
-//   - The zone (GET /dnszone/{id}, GET /dnszone and the answer to an update of the
-//     zone): also by type
-//     number, but names are compared in another way. See zoneKey.
+//   - The zone (GET /dnszone/{id}, GET /dnszone and the answer to an update of
+//     the zone): the same, but names are compared in another way. See zoneKey.
 //   - The export: the order of creation, see exportRecords.
 
 // sortRecords puts the records in the order of the record list, in which the
@@ -68,7 +67,7 @@ func listKey(fullName string) string {
 // zoneKey fits the way Windows compares texts: "*", ".", "_", digits, letters,
 // with "ß" as "ss". Only for names that are the same up to there, accents count
 // ("e" before "é"), and after that hyphens: at the first difference, the name
-// with the hyphen is later ("coop", "coo-p", "co-op", "co--op").
+// with the hyphen is later ("abc", "ab-c", "a-bc", "a-b-c").
 func zoneKey(fullName string) []string {
 	fullName = strings.ReplaceAll(fullName, "ß", "ss")
 	noHyphens := strings.ReplaceAll(fullName, "-", "")
