@@ -99,7 +99,7 @@ func (s *Server) handleGetZone(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -160,7 +160,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	defer s.state.mu.RUnlock()
 	zone, ok := s.state.zones[zoneID]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 	matching := make([]Record, 0, len(zone.Records))
@@ -207,7 +207,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	// Check if zone exists
 	zone, ok := s.state.zones[zoneID]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -222,7 +222,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 
@@ -281,7 +281,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[zoneID]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -290,7 +290,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	for i, record := range zone.Records {
 		if record.ID == recordID {
 			// Update record fields (Type is immutable on real bunny.net API — do not update it)
-			zone.Records[i].Name = req.Name
+			zone.Records[i].Name = recordName(req.Name)
 			zone.Records[i].Value = req.Value
 			zone.Records[i].TTL = req.TTL
 			zone.Records[i].Priority = req.Priority
@@ -312,7 +312,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		s.writeError(w, http.StatusNotFound, "dnszone.record.not_found", "RecordId", "The requested DNS zone record was not found")
+		writeRecordNotFound(w)
 		return
 	}
 }
@@ -338,7 +338,13 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Value == "" {
-		s.writeError(w, http.StatusBadRequest, "validation_error", "Value", "Value is required")
+		// Measured for TXT only. What bunny.net says for the other types is not
+		// known, so the text for them is made up.
+		message := "Value is required"
+		if req.Type == 3 {
+			message = "A TXT value can be a maximum of 4000 characters."
+		}
+		s.writeError(w, http.StatusBadRequest, "validation_error", "Value", message)
 		return
 	}
 	// The real bunny.net API allows empty Name for MX (4) and CAA (9) records
@@ -352,7 +358,7 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[zoneID]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -360,7 +366,7 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 	record := s.newRecord(addRecordRequestInput(req))
 	s.state.nextRecordID++
 
-	zone.Records = append(zone.Records, record)
+	zone.insertRecords(record)
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
 
 	writeJSON(w, http.StatusCreated, record)
@@ -448,7 +454,7 @@ func (s *Server) handleDeleteZone(w http.ResponseWriter, r *http.Request) {
 	// Check if zone exists
 	_, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -492,7 +498,7 @@ func (s *Server) handleUpdateZone(w http.ResponseWriter, r *http.Request) {
 	// Find zone
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -589,7 +595,7 @@ func (s *Server) handleCheckAvailability(w http.ResponseWriter, r *http.Request)
 }
 
 // handleImportRecords handles POST /dnszone/{id}/import to import DNS records.
-// Parses BIND zone file format: name TTL IN type value
+// The body is a zone file, see parseZoneFileLine.
 func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -604,7 +610,7 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 	s.state.mu.RUnlock()
 
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -629,49 +635,17 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Parse BIND format: name TTL IN type value
-		// Example: "example.com. 300 IN A 1.2.3.4"
-		parts := strings.Fields(line)
-		if len(parts) < 5 {
+		input, ok := parseZoneFileLine(zone.Domain, line)
+		if !ok {
 			failed++
 			continue
 		}
-
-		// Extract fields
-		name := parts[0]
-		// Remove trailing dot from BIND format
-		name = strings.TrimSuffix(name, ".")
-
-		// Parse TTL (parts[1])
-		ttl, err := strconv.ParseInt(parts[1], 10, 32)
-		if err != nil {
-			failed++
-			continue
-		}
-
-		// Skip "IN" class (parts[2]) — it's not stored in Record struct
-
-		// Parse record type (parts[3])
-		typeStr := strings.ToUpper(parts[3])
-		typeInt := recordTypeStringToInt(typeStr)
-		if typeInt < 0 {
-			failed++
-			continue
-		}
-
-		// Value is everything from parts[4] onward (joined with spaces)
-		value := strings.Join(parts[4:], " ")
 
 		// Create record with auto-incrementing ID using shared helper
-		record := s.newRecord(addRecordRequestInput{
-			Type:  typeInt,
-			Name:  name,
-			Value: value,
-			TTL:   int32(ttl),
-		})
+		record := s.newRecord(input)
 		s.state.nextRecordID++
 
-		zone.Records = append(zone.Records, record)
+		zone.insertRecords(record)
 		created++
 	}
 
@@ -754,22 +728,17 @@ func (s *Server) handleExportRecords(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
-	// Build BIND zone file format (while still holding lock)
-	var sb strings.Builder
-	fmt.Fprintf(&sb, ";; Zone: %s\n", zone.Domain)
-	for _, rec := range zone.Records {
-		typeName := recordTypeName(rec.Type)
-		fmt.Fprintf(&sb, "%s\t%d\tIN\t%s\t%s\n", rec.Name, rec.TTL, typeName, rec.Value)
-	}
-
+	filename := "zone_file_" + strings.ReplaceAll(zone.Domain, ".", "_") + ".bind"
 	w.Header().Set("Content-Type", "text/plain") // exactly what the real API sends (API probe)
+	w.Header().Set("Content-Disposition", "attachment; filename="+filename)
+	w.Header().Set("X-Filename", filename)
 	w.WriteHeader(http.StatusOK)
 	//nolint:errcheck
-	w.Write([]byte(sb.String()))
+	w.Write([]byte(exportRecords(zone)))
 }
 
 // handleEnableDNSSEC handles POST /dnszone/{id}/dnssec to enable DNSSEC.
@@ -786,7 +755,7 @@ func (s *Server) handleEnableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -829,7 +798,7 @@ func (s *Server) handleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -859,12 +828,8 @@ func (s *Server) handleDisableDNSSEC(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIssueCertificate handles POST /dnszone/{id}/certificate/issue.
-// NOTE: This is a stub implementation. It returns a mock certificate response with
-// realistic certificate fields (CN, ThumbPrint, DateCreated, DateExpires) but does
-// not actually generate or validate certificates. The Certificate field contains
-// placeholder data. For MVP, this stub behavior is sufficient as certificate
-// management is pass-through; when certificate tracking becomes critical, this
-// should be enhanced to track issued certificates and return real certificate data.
+// Like the real API it refuses a zone whose domain is not delegated to
+// bunny.net, which is every zone until SetDelegated says otherwise.
 func (s *Server) handleIssueCertificate(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -873,7 +838,8 @@ func (s *Server) handleIssueCertificate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Parse request body to extract domain
+	// The requested domain is read but not used: the refusal names the zone's
+	// own domain, and what bunny.net checks about the requested one is not known.
 	var req struct {
 		Domain string `json:"Domain"`
 	}
@@ -882,46 +848,30 @@ func (s *Server) handleIssueCertificate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Hold lock for entire operation to avoid TOCTOU race
 	s.state.mu.RLock()
-	_, ok := s.state.zones[id]
-	s.state.mu.RUnlock()
+	defer s.state.mu.RUnlock()
 
+	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
-	// Return mock certificate response with realistic fields
-	now := time.Now().UTC()
-	expiry := now.AddDate(1, 0, 0) // Certificate expires in 1 year
-
-	certResp := CertificateIssueResponse{
-		Status:      1, // 1 = issued
-		Message:     "Certificate issued successfully",
-		Certificate: "-----BEGIN CERTIFICATE-----\nMIIC...\n-----END CERTIFICATE-----", // Placeholder PEM certificate
-		DateCreated: now.Format("2006-01-02T15:04:05.0000000Z"),
-		DateExpires: expiry.Format("2006-01-02T15:04:05.0000000Z"),
-		ThumbPrint:  "AABBCCDD11223344556677889900AABBCCDDEE",
-		CN:          req.Domain, // Common Name is the requested domain
+	if !zone.delegated {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{
+			ErrorKey: "dnszone.certificate_request_failed",
+			Message:  "DNS Zone not pointing at Bunny Nameservers - " + zone.Domain,
+		})
+		return
 	}
 
-	writeJSON(w, http.StatusOK, certResp)
+	// The spec describes no body for success, and it was never measured.
+	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetStatistics handles GET /dnszone/{id}/statistics.
-// LIMITATION: Currently returns hardcoded statistics that do not reflect actual zone activity.
-// The TotalQueriesServed, date-based charts, and query type charts are fixed values.
-// dateFrom/dateTo query parameters are currently ignored.
-//
-// See issue #323 for planned improvements:
-// - Track operation counts per zone
-// - Respect dateFrom/dateTo query parameters
-// - Return realistic values based on actual zone activity
-//
-// For MVP scope: Acceptable as-is since the proxy passes statistics through
-// without modification. This limitation should be revisited when statistics
-// tracking becomes important for testing.
+// handleGetStatistics handles GET /dnszone/{id}/statistics. A zone has no
+// queries, like a new zone at bunny.net, until SetStatistics gives it some.
+// dateFrom and dateTo are ignored.
 func (s *Server) handleGetStatistics(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -930,29 +880,26 @@ func (s *Server) handleGetStatistics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Hold lock for entire operation to avoid TOCTOU race
 	s.state.mu.RLock()
-	_, ok := s.state.zones[id]
-	s.state.mu.RUnlock()
+	defer s.state.mu.RUnlock()
 
+	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, struct {
-		TotalQueriesServed       int64            `json:"TotalQueriesServed"`
-		QueriesServedChart       map[string]int64 `json:"QueriesServedChart"`
-		NormalQueriesServedChart map[string]int64 `json:"NormalQueriesServedChart"`
-		SmartQueriesServedChart  map[string]int64 `json:"SmartQueriesServedChart"`
-		QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
-	}{
-		TotalQueriesServed:       1000,
-		QueriesServedChart:       map[string]int64{"2025-01-01": 500, "2025-01-02": 500},
-		NormalQueriesServedChart: map[string]int64{"2025-01-01": 400, "2025-01-02": 400},
-		SmartQueriesServedChart:  map[string]int64{"2025-01-01": 100, "2025-01-02": 100},
-		QueriesByTypeChart:       map[string]int64{"A": 600, "AAAA": 200, "TXT": 200},
-	})
+	stats := zone.statistics
+	// An empty chart is {}, not null.
+	for _, chart := range []*map[string]int64{
+		&stats.QueriesServedChart, &stats.NormalQueriesServedChart,
+		&stats.SmartQueriesServedChart, &stats.QueriesByTypeChart,
+	} {
+		if *chart == nil {
+			*chart = map[string]int64{}
+		}
+	}
+	writeJSON(w, http.StatusOK, stats)
 }
 
 // handleTriggerScan handles POST /dnszone/records/scan to trigger a DNS scan.
@@ -1022,7 +969,7 @@ func (s *Server) handleGetScanResult(w http.ResponseWriter, r *http.Request) {
 
 	zone, ok := s.state.zones[id]
 	if !ok {
-		s.writeError(w, http.StatusNotFound, "dnszone.zone.not_found", "Id", "The requested DNS zone was not found")
+		writeZoneNotFound(w)
 		return
 	}
 
@@ -1124,5 +1071,26 @@ func (s *Server) writeError(w http.ResponseWriter, status int, errorKey, field, 
 		ErrorKey: errorKey,
 		Field:    field,
 		Message:  message + "\r",
+	})
+}
+
+// writeZoneNotFound writes bunny.net's answer for an unknown zone. Like its
+// other "not found" errors, and unlike its validation errors, the Message has
+// no trailing \r, so it does not use writeError.
+func writeZoneNotFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, ErrorResponse{
+		ErrorKey: "dnsZone.not_found",
+		Field:    "DnsZone",
+		Message:  "The requested Dns Zone was not found",
+	})
+}
+
+// writeRecordNotFound writes bunny.net's answer for an unknown record in a zone
+// that exists. Measured for a delete (API probe).
+func writeRecordNotFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, ErrorResponse{
+		ErrorKey: "dnszone.record.not_found",
+		Field:    "RecordId",
+		Message:  "The requested DNS zone record was not found",
 	})
 }

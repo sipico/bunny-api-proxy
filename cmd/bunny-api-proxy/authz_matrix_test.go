@@ -100,6 +100,9 @@ func newMatrixEnvWithKey(t *testing.T, scopedKey *mockbunny.ScopedKey) *matrixEn
 	otherRecs := []mockbunny.Record{{Type: txtType, Name: "_acme-challenge", Value: "other-txt", TTL: 300}}
 	e.otherZone = mock.AddZoneWithRecords(e.otherZoneDomain, otherRecs)
 	e.otherTXTRecord = otherRecs[0].ID
+	// Delegated to bunny.net, or it refuses a certificate for the zones.
+	mock.SetDelegated(e.allowedZone, true)
+	mock.SetDelegated(e.otherZone, true)
 
 	cfg := &config.Config{
 		LogLevel:          "error",

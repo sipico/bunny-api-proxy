@@ -14,15 +14,25 @@ import (
 )
 
 type recordPage struct {
-	CurrentPage  int  `json:"CurrentPage"`
-	TotalItems   int  `json:"TotalItems"`
-	HasMoreItems bool `json:"HasMoreItems"`
-	Items        []struct {
-		ID    int64  `json:"Id"`
-		Type  int    `json:"Type"`
-		Name  string `json:"Name"`
-		Value string `json:"Value"`
-	} `json:"Items"`
+	CurrentPage  int          `json:"CurrentPage"`
+	TotalItems   int          `json:"TotalItems"`
+	HasMoreItems bool         `json:"HasMoreItems"`
+	Items        []recordItem `json:"Items"`
+}
+
+type recordItem struct {
+	ID    int64  `json:"Id"`
+	Type  int    `json:"Type"`
+	Name  string `json:"Name"`
+	Value string `json:"Value"`
+}
+
+func getJSON(t *testing.T, key, path string, v any) {
+	t.Helper()
+	resp := proxyRequest(t, "GET", path, key, nil)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(v))
 }
 
 func getRecordPage(t *testing.T, key string, zoneID int64, query string) recordPage {
@@ -31,11 +41,8 @@ func getRecordPage(t *testing.T, key string, zoneID int64, query string) recordP
 	if query != "" {
 		path += "?" + query
 	}
-	resp := proxyRequest(t, "GET", path, key, nil)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var page recordPage
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&page))
+	getJSON(t, key, path, &page)
 	return page
 }
 
@@ -71,6 +78,35 @@ func TestE2E_ListRecords_PaginatedPerSpec(t *testing.T) {
 	require.Len(t, all.Items, 8)
 	require.False(t, all.HasMoreItems)
 	require.Equal(t, 1, all.CurrentPage)
+
+	// bunny.net's order: by type, so the A records come first, although they
+	// were added last. Within a type it is the order of creation or of the names:
+	// here both are the same.
+	names := func(records []recordItem) []string {
+		out := make([]string, 0, len(records))
+		for _, r := range records {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	order := []string{"www0", "www1", "_acme0", "_acme1", "_acme2", "_acme3", "_acme4", "_acme5"}
+	require.Equal(t, order, names(all.Items), "record list")
+
+	var single struct {
+		Records []recordItem `json:"Records"`
+	}
+	getJSON(t, adminKey, fmt.Sprintf("/dnszone/%d", zone.ID), &single)
+	require.Equal(t, order, names(single.Records), "zone")
+
+	var list struct {
+		Items []struct {
+			ID      int64        `json:"Id"`
+			Records []recordItem `json:"Records"`
+		} `json:"Items"`
+	}
+	getJSON(t, adminKey, "/dnszone", &list)
+	require.Len(t, list.Items, 1, "the token has one zone")
+	require.Equal(t, order, names(list.Items[0].Records), "zone list")
 
 	p1 := getRecordPage(t, adminKey, zone.ID, "perPage=5")
 	require.Len(t, p1.Items, 5)

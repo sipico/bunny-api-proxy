@@ -3,7 +3,9 @@
 package mockbunny
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +99,14 @@ func (t *MockBunnyTime) UnmarshalJSON(b []byte) error {
 }
 
 // Record represents a DNS record within a zone.
+//
+// Two known differences from the real API are left as they are:
+//   - GeolocationLatitude and GeolocationLongitude are 0 here and 0.0 there,
+//     which is the same number in JSON.
+//   - IPGeoLocationInfo is always null here. bunny.net looks up a public
+//     address in its own database some time after the record was added (the
+//     answer to the add still has null), for example
+//     {"CountryCode":"SE","Country":"Sweden","ASN":0,"OrganizationName":null,"City":null}.
 type Record struct {
 	ID                    int64         `json:"Id"`
 	Type                  int           `json:"Type"` // 0 = A, 1 = AAAA, 2 = CNAME, 3 = TXT, 4 = MX, 5 = Redirect, 6 = Flatten, 7 = PullZone, 8 = SRV, 9 = CAA, 10 = PTR, 11 = Script, 12 = NS, 13 = SVCB, 14 = HTTPS, 15 = TLSA
@@ -144,6 +154,42 @@ type Zone struct {
 	LogAnonymizationType     int           `json:"LogAnonymizationType"` // 0 = OneDigit, 1 = Drop
 	DnsSecEnabled            bool          `json:"DnsSecEnabled"`
 	CertificateKeyType       int           `json:"CertificateKeyType"` // 0 = Ecdsa, 1 = Rsa
+
+	// Not part of the API's zone; see SetDelegated and SetStatistics.
+	// delegated is not NameserversDetected: bunny.net sends that as true for
+	// a new zone too, and still refuses the certificate.
+	delegated  bool
+	statistics ZoneStatistics
+}
+
+// ZoneStatistics is the answer of GET /dnszone/{id}/statistics. The keys of
+// QueriesByTypeChart are DNS's own type numbers ("1" = A, "16" = TXT), not
+// bunny.net's record types; the keys of the other charts are times
+// ("2026-02-08T00:00:00Z").
+type ZoneStatistics struct {
+	TotalQueriesServed       int64            `json:"TotalQueriesServed"`
+	QueriesServedChart       map[string]int64 `json:"QueriesServedChart"`
+	NormalQueriesServedChart map[string]int64 `json:"NormalQueriesServedChart"`
+	SmartQueriesServedChart  map[string]int64 `json:"SmartQueriesServedChart"`
+	QueriesByTypeChart       map[string]int64 `json:"QueriesByTypeChart"`
+}
+
+// insertRecords adds records and keeps the zone in the order in which the real
+// API lists it: by type number (measured for every type the API probe can add).
+// Within a type the order of creation is assumed: in every list measured so far
+// the records had been created in alphabetical order, so it can also be by name.
+func (z *Zone) insertRecords(records ...Record) {
+	z.Records = append(z.Records, records...)
+	slices.SortStableFunc(z.Records, func(a, b Record) int { return cmp.Compare(a.Type, b.Type) })
+}
+
+// recordName returns a record name as the real API stores it: "@", the zone
+// itself, becomes an empty name.
+func recordName(name string) string {
+	if name == "@" {
+		return ""
+	}
+	return name
 }
 
 // ZoneShortTime returns a copy of the zone with timestamps formatted using MockBunnyTimeShort
@@ -258,17 +304,4 @@ type ErrorResponse struct {
 	ErrorKey string `json:"ErrorKey"`
 	Field    string `json:"Field"`
 	Message  string `json:"Message"`
-}
-
-// CertificateIssueResponse represents the response from the certificate issue endpoint.
-// Returns status of the certificate issuance request along with certificate details
-// if the certificate was successfully issued.
-type CertificateIssueResponse struct {
-	Status      int    `json:"Status"`      // 0 = pending, 1 = issued, 2 = failed
-	Message     string `json:"Message"`     // Status message (e.g., "Certificate issued successfully")
-	Certificate string `json:"Certificate"` // The certificate in PEM format (stub data)
-	DateCreated string `json:"DateCreated"` // ISO 8601 timestamp when certificate was created
-	DateExpires string `json:"DateExpires"` // ISO 8601 timestamp when certificate expires
-	ThumbPrint  string `json:"ThumbPrint"`  // Certificate thumbprint/fingerprint
-	CN          string `json:"CN"`          // Common Name from the certificate
 }

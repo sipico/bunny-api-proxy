@@ -87,9 +87,31 @@ func (s *Server) handleAdminCreateRecord(w http.ResponseWriter, r *http.Request)
 		TTL:   req.TTL,
 	})
 	s.state.nextRecordID++
-	zone.Records = append(zone.Records, record)
+	zone.insertRecords(record)
 
 	writeJSON(w, http.StatusCreated, record)
+}
+
+// handleAdminSetDelegated handles POST /admin/zones/{zoneId}/delegated
+// with {"delegated": true} or false, see SetDelegated.
+func (s *Server) handleAdminSetDelegated(w http.ResponseWriter, r *http.Request) {
+	zoneID, err := strconv.ParseInt(chi.URLParam(r, "zoneId"), 10, 64)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "INVALID_ZONE_ID", "zoneId", "Invalid zone ID")
+		return
+	}
+	var req struct {
+		Delegated bool `json:"delegated"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, "INVALID_JSON", "", "Invalid request body")
+		return
+	}
+	if !s.SetDelegated(zoneID, req.Delegated) {
+		s.writeError(w, http.StatusNotFound, "ZONE_NOT_FOUND", "zoneId", "Zone not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleAdminReset handles DELETE /admin/reset
