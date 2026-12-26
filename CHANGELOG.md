@@ -81,6 +81,12 @@ New messages: `authentication failed` (DNS API), `missing admin token`, `permiss
   | `RecordTypes` | `record_types` |
   | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
   | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
+- **The admin API answers a missing, invalid or expired key in JSON**, like all its other errors. **If a client compares the whole answer with the old plain text, change it.** The status codes are the same, and the text is now in `message`:
+
+  | Before (plain text) | Now |
+  |--------|-----|
+  | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
+  | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
 
 ### Documentation
 - **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.
