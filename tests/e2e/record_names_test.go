@@ -50,7 +50,7 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 	added := map[int64]string{} // record ID to the name it must have
 	for i, tc := range []struct {
 		name, stored string // stored "refused": 400
-		allowed      bool   // for a token with a limit to names
+		allowed      bool   // a token with a limit to names may send it, and bunny.net stores it; false if refused
 	}{
 		{"plain", "plain", true}, {"_under.score", "_under.score", true}, {"a.b.c", "a.b.c", true},
 		{"Upper-CASE", "upper-case", true}, // the same name for DNS and for the proxy
@@ -63,6 +63,8 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 		{"-x", "refused", false}, {"_", "refused", false}, {"_-x", "refused", false}, {"-", "refused", false}, {"__", "refused", false},
 		{"__-x", "refused", false}, {"a.-b", "refused", false}, {"a._", "refused", false}, {"a._-b", "refused", false},
 		{"-a.b", "refused", false}, {"_.a", "refused", false},
+		// Spaces and the name of the zone are removed before that check.
+		{"- x", "refused", false}, {"-x." + zone.Domain, "refused", false}, {"_." + zone.Domain + ".", "refused", false},
 		{"x-", "x-", true}, {"x_", "x_", true}, {"x-_", "x-_", true}, {"__x", "__x", true}, {"a.b-", "a.b-", true}, {"a-.b", "a-.b", true},
 		{"*-x", "*-x", false}, {"_*", "_*", false},
 	} {
