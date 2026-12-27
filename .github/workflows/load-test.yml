@@ -92,7 +92,7 @@ jobs:
             jq -r .msg errors.log | sort | uniq -c
             if kill "$(cat proxy.pid)"; then echo "The proxy was still running."; else echo "THE PROXY HAS ENDED."; fi
             sleep 5
-            tail -n 100 stderr.log
+            head -n 100 stderr.log  # Go prints the reason first
           } 2>&1 | tee after.txt
 
       - name: Job summary
