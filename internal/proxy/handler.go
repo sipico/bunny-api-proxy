@@ -114,13 +114,10 @@ func parseID(w http.ResponseWriter, r *http.Request, what string) (int64, bool) 
 	return id, true
 }
 
-// pageBounds returns the slice bounds of a page (from 1) in a list of total
-// items. A page past the end is empty. It compares before it multiplies,
-// because (page-1)*perPage overflows for very large page numbers.
-func pageBounds(page, perPage, total int) (from, to int) {
-	from = total
-	if page-1 <= total/perPage {
-		from = min((page-1)*perPage, total)
+// text returns the text of an optional field, or "".
+func text(field *string) string {
+	if field == nil {
+		return ""
 	}
-	return from, min(from+perPage, total)
+	return *field
 }

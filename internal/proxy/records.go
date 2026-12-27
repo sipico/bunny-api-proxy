@@ -198,14 +198,6 @@ func updatedName(existing *bunny.Record, requested *string) []any {
 	return []any{"name", *requested}
 }
 
-// text returns the text of an optional field, or "".
-func text(field *string) string {
-	if field == nil {
-		return ""
-	}
-	return *field
-}
-
 // HandleAddRecord creates a new DNS record in the specified zone.
 func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 	zoneID, ok := parseID(w, r, "zone")
