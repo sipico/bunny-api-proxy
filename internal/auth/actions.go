@@ -15,257 +15,110 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
-// URL patterns for DNS API endpoints (matching bunny.net API paths)
-var (
-	listZonesPattern         = regexp.MustCompile(`^/dnszone/?$`)
-	getZonePattern           = regexp.MustCompile(`^/dnszone/(\d+)/?$`)
-	updateZonePattern        = regexp.MustCompile(`^/dnszone/(\d+)/?$`)
-	recordsPattern           = regexp.MustCompile(`^/dnszone/(\d+)/records/?$`)
-	updateRecordPattern      = regexp.MustCompile(`^/dnszone/(\d+)/records/(\d+)/?$`)
-	deleteRecordPattern      = regexp.MustCompile(`^/dnszone/(\d+)/records/(\d+)/?$`)
-	checkAvailabilityPattern = regexp.MustCompile(`^/dnszone/checkavailability/?$`)
-	importRecordsPattern     = regexp.MustCompile(`^/dnszone/(\d+)/import/?$`)
-	exportRecordsPattern     = regexp.MustCompile(`^/dnszone/(\d+)/export/?$`)
-	dnssecPattern            = regexp.MustCompile(`^/dnszone/(\d+)/dnssec/?$`)
-	issueCertificatePattern  = regexp.MustCompile(`^/dnszone/(\d+)/certificate/issue/?$`)
-	statisticsPattern        = regexp.MustCompile(`^/dnszone/(\d+)/statistics/?$`)
-	scanTriggerPattern       = regexp.MustCompile(`^/dnszone/records/scan/?$`)
-	scanResultPattern        = regexp.MustCompile(`^/dnszone/(\d+)/records/scan/?$`)
-)
+// routes are the endpoints of the DNS API, with the action that a permission
+// must allow. The paths are those of the router (proxy.NewRouter), which
+// chooses the handler: FuzzParseRequest checks that both always agree.
+var routes = []route{
+	newRoute(http.MethodGet, "/dnszone", ActionListZones),
+	newRoute(http.MethodPost, "/dnszone", ActionCreateZone),
+	newRoute(http.MethodPost, "/dnszone/checkavailability", ActionCheckAvailability),
+	newRoute(http.MethodPost, "/dnszone/records/scan", ActionTriggerDNSScan),
+	newRoute(http.MethodGet, "/dnszone/{zoneID}", ActionGetZone),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}", ActionUpdateZone),
+	newRoute(http.MethodDelete, "/dnszone/{zoneID}", ActionDeleteZone),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}/import", ActionImportRecords),
+	newRoute(http.MethodGet, "/dnszone/{zoneID}/export", ActionExportRecords),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}/dnssec", ActionEnableDNSSEC),
+	newRoute(http.MethodDelete, "/dnszone/{zoneID}/dnssec", ActionDisableDNSSEC),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}/certificate/issue", ActionIssueCertificate),
+	newRoute(http.MethodGet, "/dnszone/{zoneID}/statistics", ActionGetStatistics),
+	newRoute(http.MethodGet, "/dnszone/{zoneID}/records/scan", ActionGetDNSScanResult),
+	newRoute(http.MethodGet, "/dnszone/{zoneID}/records", ActionListRecords),
+	// bunny.net adds records with PUT; POST is for clients of older proxy versions.
+	newRoute(http.MethodPut, "/dnszone/{zoneID}/records", ActionAddRecord),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}/records", ActionAddRecord),
+	newRoute(http.MethodPost, "/dnszone/{zoneID}/records/{recordID}", ActionUpdateRecord),
+	newRoute(http.MethodDelete, "/dnszone/{zoneID}/records/{recordID}", ActionDeleteRecord),
+}
+
+// route is one method and path of the DNS API.
+type route struct {
+	method string
+	path   *regexp.Regexp // its groups are the zone ID and the record ID, if any
+	action Action
+}
+
+// newRoute makes a route from a path as the router has it. An ID is digits
+// only, and the path may end with a slash.
+func newRoute(method, path string, action Action) route {
+	pattern := strings.NewReplacer("{zoneID}", `(\d+)`, "{recordID}", `(\d+)`).Replace(path)
+	return route{method: method, path: regexp.MustCompile("^" + pattern + "/?$"), action: action}
+}
 
 // ParseRequest extracts action, zone ID, record type and record name from an
-// HTTP request.
+// HTTP request. The ID of a record is only checked, not returned: the handler
+// looks that record up in the zone.
 func ParseRequest(r *http.Request) (*Request, error) {
-	path := r.URL.Path
-
-	// GET /dnszone - list zones
-	if r.Method == http.MethodGet && listZonesPattern.MatchString(path) {
-		return &Request{Action: ActionListZones}, nil
-	}
-
-	// GET /dnszone/{id} - get zone
-	if r.Method == http.MethodGet {
-		if matches := getZonePattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
+	for _, route := range routes {
+		if r.Method != route.method {
+			continue
+		}
+		groups := route.path.FindStringSubmatch(r.URL.Path)
+		if groups == nil {
+			continue
+		}
+		req := &Request{Action: route.action}
+		ids := groups[1:]
+		if len(ids) > 0 {
+			var err error
+			if req.ZoneID, err = strconv.ParseInt(ids[0], 10, 64); err != nil {
 				return nil, fmt.Errorf("invalid zone ID: %w", err)
 			}
-			return &Request{Action: ActionGetZone, ZoneID: zoneID}, nil
 		}
-	}
-
-	// GET /dnszone/{id}/records/scan - get DNS scan result (admin only)
-	if r.Method == http.MethodGet {
-		if matches := scanResultPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionGetDNSScanResult, ZoneID: zoneID}, nil
-		}
-	}
-
-	// GET /dnszone/{id}/records - list records
-	if r.Method == http.MethodGet && recordsPattern.MatchString(path) {
-		matches := recordsPattern.FindStringSubmatch(path)
-		zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid zone ID: %w", err)
-		}
-		return &Request{Action: ActionListRecords, ZoneID: zoneID}, nil
-	}
-	// POST /dnszone/checkavailability - check zone availability (admin only)
-	// POST /dnszone/{id}/import - import records (admin only)
-	if r.Method == http.MethodPost {
-		if matches := importRecordsPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionImportRecords, ZoneID: zoneID}, nil
-		}
-	}
-	if r.Method == http.MethodPost && checkAvailabilityPattern.MatchString(path) {
-		return &Request{Action: ActionCheckAvailability}, nil
-	}
-	// POST /dnszone/records/scan - trigger DNS scan (admin only)
-	if r.Method == http.MethodPost {
-		if scanTriggerPattern.MatchString(path) {
-			return &Request{Action: ActionTriggerDNSScan, ZoneID: 0}, nil
-		}
-	}
-	// POST /dnszone - create zone
-	if r.Method == http.MethodPost && listZonesPattern.MatchString(path) {
-		return &Request{Action: ActionCreateZone}, nil
-	}
-
-	// POST /dnszone/{id}/dnssec - enable DNSSEC (admin only)
-	if r.Method == http.MethodPost {
-		if matches := dnssecPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionEnableDNSSEC, ZoneID: zoneID}, nil
-		}
-	}
-
-	// DELETE /dnszone/{id}/dnssec - disable DNSSEC (admin only)
-	if r.Method == http.MethodDelete {
-		if matches := dnssecPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionDisableDNSSEC, ZoneID: zoneID}, nil
-		}
-	}
-
-	// DELETE /dnszone/{id} - delete zone (admin only). getZonePattern is
-	// anchored, so sub-resources like /records/{id} or /dnssec never match.
-	if r.Method == http.MethodDelete {
-		if matches := getZonePattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionDeleteZone, ZoneID: zoneID}, nil
-		}
-	}
-	// POST /dnszone/{id}/certificate/issue - issue wildcard certificate (admin only)
-	if r.Method == http.MethodPost {
-		if matches := issueCertificatePattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionIssueCertificate, ZoneID: zoneID}, nil
-		}
-	}
-	// POST /dnszone/{id} - update zone (admin only, no permission checking needed)
-	if r.Method == http.MethodPost {
-		if matches := updateZonePattern.FindStringSubmatch(path); matches != nil {
-			// Check if this is the update zone pattern (not followed by /records)
-			if !recordsPattern.MatchString(path) {
-				zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-				if err != nil {
-					return nil, fmt.Errorf("invalid zone ID: %w", err)
-				}
-				return &Request{Action: ActionUpdateZone, ZoneID: zoneID}, nil
+		if len(ids) > 1 {
+			if _, err := strconv.ParseInt(ids[1], 10, 64); err != nil {
+				return nil, fmt.Errorf("invalid record ID: %w", err)
 			}
 		}
-	}
-
-	// GET /dnszone/{id}/export - export records (admin only)
-	if r.Method == http.MethodGet {
-		if matches := exportRecordsPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			return &Request{Action: ActionExportRecords, ZoneID: zoneID}, nil
-		}
-		// GET /dnszone/{id}/statistics - query statistics (admin only)
-		if r.Method == http.MethodGet {
-			if matches := statisticsPattern.FindStringSubmatch(path); matches != nil {
-				zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-				if err != nil {
-					return nil, fmt.Errorf("invalid zone ID: %w", err)
-				}
-				return &Request{Action: ActionGetStatistics, ZoneID: zoneID}, nil
+		if route.action == ActionAddRecord || route.action == ActionUpdateRecord {
+			if err := req.readRecord(r); err != nil {
+				return nil, err
 			}
 		}
+		return req, nil
 	}
+	return nil, fmt.Errorf("unrecognized endpoint: %s %s", r.Method, r.URL.Path)
+}
 
-	// PUT /dnszone/{id}/records - add record (bunny.net's method; POST is
-	// accepted too, for clients of older proxy versions)
-	if (r.Method == http.MethodPut || r.Method == http.MethodPost) && recordsPattern.MatchString(path) {
-		matches := recordsPattern.FindStringSubmatch(path)
-		zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid zone ID: %w", err)
-		}
+// readRecord takes the type, the name and the admin-only fields from the body
+// of a request to add or update a record. The handler can read the body again.
+func (req *Request) readRecord(r *http.Request) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read request body: %w", err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 
-		// Read and restore body for later use
-		bodyBytes, bodyErr := io.ReadAll(r.Body)
-		if bodyErr != nil {
-			return nil, fmt.Errorf("failed to read request body: %w", bodyErr)
-		}
-		r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
-		record, err := bunny.ParseRecordRequest(bodyBytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse request body: %w", err)
-		}
+	record, err := bunny.ParseRecordRequest(body)
+	if err != nil {
+		return fmt.Errorf("failed to parse request body: %w", err)
+	}
+	accepted := comparedByHandler
+	if req.Action == ActionAddRecord {
 		if record.Type == nil {
 			// The spec does not say which type bunny.net would choose, so
 			// there is nothing to check.
-			return nil, errors.New(`missing "Type"`)
+			return errors.New(`missing "Type"`)
 		}
-		return &Request{
-			Action:          ActionAddRecord,
-			ZoneID:          zoneID,
-			RecordType:      MapRecordTypeToString(*record.Type),
-			RecordName:      record.Name,
-			AdminOnlyFields: adminOnlyRecordFields(record, sameAsNewRecord(record)),
-		}, nil
+		accepted = sameAsNewRecord(record)
 	}
-
-	// POST /dnszone/{id}/records/{rid} - update record
-	if r.Method == http.MethodPost {
-		if matches := updateRecordPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			recordID, err := strconv.ParseInt(matches[2], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid record ID: %w", err)
-			}
-			_ = recordID // recordID is parsed but not currently used in Request
-
-			// Read and restore body for later use
-			bodyBytes, bodyErr := io.ReadAll(r.Body)
-			if bodyErr != nil {
-				return nil, fmt.Errorf("failed to read request body: %w", bodyErr)
-			}
-			r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
-			record, err := bunny.ParseRecordRequest(bodyBytes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to parse request body: %w", err)
-			}
-			req := &Request{
-				Action:          ActionUpdateRecord,
-				ZoneID:          zoneID,
-				NoRecordType:    record.Type == nil,
-				RecordName:      record.Name,
-				AdminOnlyFields: adminOnlyRecordFields(record, comparedByHandler),
-			}
-			if record.Type != nil {
-				req.RecordType = MapRecordTypeToString(*record.Type)
-			}
-			return req, nil
-		}
+	if record.Type != nil {
+		req.RecordType = MapRecordTypeToString(*record.Type)
 	}
-
-	// DELETE /dnszone/{id}/records/{rid} - delete record
-	if r.Method == http.MethodDelete {
-		if matches := deleteRecordPattern.FindStringSubmatch(path); matches != nil {
-			zoneID, err := strconv.ParseInt(matches[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid zone ID: %w", err)
-			}
-			recordID, err := strconv.ParseInt(matches[2], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid record ID: %w", err)
-			}
-			_ = recordID // recordID is parsed but not currently used in Request
-			return &Request{Action: ActionDeleteRecord, ZoneID: zoneID}, nil
-		}
-	}
-
-	return nil, fmt.Errorf("unrecognized endpoint: %s %s", r.Method, path)
+	req.NoRecordType = record.Type == nil
+	req.RecordName = record.Name
+	req.AdminOnlyFields = adminOnlyRecordFields(record, accepted)
+	return nil
 }
 
 // adminOnlyRecordFields returns the names of the fields in a request to add or
