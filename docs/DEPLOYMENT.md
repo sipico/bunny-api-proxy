@@ -928,7 +928,7 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 1Gi
+      storage: 1Gi  # at least the size of the old claim: 10Gi in the manifest from an older version of this guide
 EOF
 
 kubectl patch deployment bunny-api-proxy -p \
@@ -1056,9 +1056,9 @@ kubectl rollout status deployment/bunny-api-proxy
 
 Also change `image` in your own manifest (`deployment.yaml`) to this version. Otherwise the next `kubectl apply` goes back to the old one.
 
-To go back, run the same `kubectl set image` command with the old version, or with the whole `ghcr.io/sipico/bunny-api-proxy@sha256:...` that you saved. Change your manifest too.
+To go back, use the same `kubectl set image` command with the old version, or with the whole `ghcr.io/sipico/bunny-api-proxy@sha256:...` that you saved. Change your manifest too.
 
-If the upgrade [migrated the database](#database-migrations), first [save the list of tokens and permissions](#recovery-procedure). Then [restore the backup](#recovery-procedure):
+**If the upgrade [migrated the database](#database-migrations), do not run it yet.** First [save the list of tokens and permissions](#recovery-procedure). Then [restore the backup](#recovery-procedure):
 
 - **From a backup file:** run `kubectl set image` in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`.
 - **From a volume snapshot:** stop the proxy first. Otherwise the new version starts on the restored database and migrates it again.
