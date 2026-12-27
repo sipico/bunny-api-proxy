@@ -859,7 +859,17 @@ The proxy also writes an automatic backup before every schema migration (see [Da
 
 ### Recovery Procedure
 
-Stop the proxy first. The restored file must belong to the user that runs the proxy. `proxy.db-wal` and `proxy.db-shm` next to the database must go, or SQLite applies them to the restored file. The commands remove them only after the backup is copied, because they can hold your newest tokens.
+**A restore also undoes what you took away.** Tokens and permissions are again as they were when the backup was made:
+- A token that you deleted after the backup works again, also if you deleted it because it leaked.
+- A permission that you removed or made smaller after the backup is back as it was.
+- A token that you created after the backup is gone. To manage tokens, you need an admin token that is in the backup. If you no longer have one, see [If Admin Token is Lost](#if-admin-token-is-lost).
+
+So do this:
+1. **Before you stop the proxy,** save the answers of `GET /admin/api/tokens` and, for each scoped token, of `GET /admin/api/tokens/{id}`. If the proxy no longer works, look in its log for `token deleted` and `permission deleted` instead (level `INFO`). `docker rm` also deletes the log.
+2. Restore the backup with the steps below.
+3. **At once after the start,** delete those tokens again and [correct those permissions](API.md#post-adminapitokens). They work from the moment the proxy starts. If you have no old answers, check every token in the list. Releases up to 2026.12.1 use other names for the fields of a permission, such as `ZoneID` for `zone_id`.
+
+Stop the proxy before you restore. The restored file must belong to the user that runs the proxy. `proxy.db-wal` and `proxy.db-shm` next to the database must go, or SQLite applies them to the restored file. The commands remove them only after the backup is copied, because they can hold your newest tokens.
 
 **Docker (also with Docker Compose),** with the backup in the current directory. Stop the container, but do not remove it (no `docker compose down`): the second command finds the volume through it.
 ```bash
@@ -927,7 +937,7 @@ kubectl patch deployment bunny-api-proxy -p \
 
 Also change `claimName` in `deployment.yaml` to the new claim. Otherwise the next `kubectl apply` goes back to the old one.
 
-**Then** check that it works: `curl http://localhost:8080/ready`
+**Then** check that it works: `curl http://localhost:8080/ready`, and delete or correct again what the restore brought back (step 3 at the start of this section).
 
 ### If Admin Token is Lost
 
@@ -983,7 +993,9 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
-**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. Tokens created after the upgrade are not in the backup.
+**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. **Before you stop the proxy, [save the list of tokens and permissions](#recovery-procedure).** [Restore the backup](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. **Tokens that you deleted after the upgrade work again,** and permissions that you made smaller are back as they were: [change both again](#recovery-procedure). Tokens created after the upgrade are not in the backup.
+
+**2026.12.1 and older have no limit to record names.** They ignore the field `record_names` without an error, and the token then has access to all names. If you do not want that, delete the permission. After you upgrade again, add it with the limit.
 
 ### Docker Upgrade
 
@@ -1004,7 +1016,7 @@ docker logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
 
-To go back, use the same steps with the older version instead of `latest`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) between `docker stop` and `docker rm`, and do not start the container again in between.
+If the upgrade [migrated the database](#database-migrations), first [save the list of tokens and permissions](#recovery-procedure). To go back, use the same steps with the older version instead of `latest`. If the database was migrated, [restore the backup](#recovery-procedure) between `docker stop` and `docker rm`, and do not start the container again in between.
 
 ### Docker Compose Upgrade
 
@@ -1022,7 +1034,7 @@ docker compose logs bunny-api-proxy
 curl http://localhost:8080/ready
 ```
 
-To go back, run `docker compose stop`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure), but leave out the last command, `docker start`. Then set the older version as `image` and run `docker compose up -d`.
+If the upgrade [migrated the database](#database-migrations), first [save the list of tokens and permissions](#recovery-procedure). To go back, run `docker compose stop`. If the database was migrated, [restore the backup](#recovery-procedure), but leave out the last command, `docker start`. Then set the older version as `image` and run `docker compose up -d`.
 
 ### Kubernetes Upgrade
 
@@ -1050,13 +1062,13 @@ sudo journalctl -u bunny-api-proxy -n 50
 curl http://localhost:8080/ready
 ```
 
-To go back, stop the proxy and put the old binary back:
+If the upgrade [migrated the database](#database-migrations), first [save the list of tokens and permissions](#recovery-procedure). To go back, stop the proxy and put the old binary back:
 ```bash
 sudo systemctl stop bunny-api-proxy
 sudo mv /usr/local/bin/bunny-api-proxy.old /usr/local/bin/bunny-api-proxy
 ```
 
-If the upgrade [migrated the database](#database-migrations), now [restore the backup](#recovery-procedure). The automatic one is `/var/lib/bunny-api-proxy/proxy.db.v<old version>-backup-<time>`. Otherwise only start the proxy: `sudo systemctl start bunny-api-proxy`.
+If the database was migrated, now [restore the backup](#recovery-procedure). The automatic one is `/var/lib/bunny-api-proxy/proxy.db.v<old version>-backup-<time>`. Otherwise only start the proxy: `sudo systemctl start bunny-api-proxy`.
 
 ### Upgrade Checklist
 

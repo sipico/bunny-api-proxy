@@ -101,6 +101,7 @@ New messages: `bunny.net key used for something other than the first setup`, `au
 
 ### Documentation
 - **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.
+- **Restoring a backup, also to go back to an older release, makes deleted tokens work again.** [DEPLOYMENT.md](docs/DEPLOYMENT.md#recovery-procedure) now says so, and what to do.
 
 ## Release 2026.12.1
 
