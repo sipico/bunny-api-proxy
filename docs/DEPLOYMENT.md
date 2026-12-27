@@ -492,7 +492,7 @@ printf 'bunny.net API key: ' && \
 
 [`secret.yaml.example`](../examples/kubernetes/secret.yaml.example) shows other ways, such as an external secret manager.
 
-**4. Start the proxy:**
+**4. Start the proxy.** First put a fixed version in `deployment.yaml`: change `latest` in the line `image:` to the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases). Then you always know which version runs, and can [go back](#kubernetes-upgrade) to it.
 
 ```bash
 kubectl apply -f examples/kubernetes/pvc.yaml
@@ -928,7 +928,7 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 1Gi
+      storage: 1Gi  # at least the size of the old claim: 10Gi in the manifest from an older version of this guide
 EOF
 
 kubectl patch deployment bunny-api-proxy -p \
@@ -1038,13 +1038,37 @@ If the upgrade [migrated the database](#database-migrations), first [save the li
 
 ### Kubernetes Upgrade
 
+You need the old version if you want to go back. If your `image` is `latest`, the tag does not tell you. Then save the answer of this command before you upgrade:
+
+```bash
+kubectl get pod -l app=bunny-api-proxy \
+  -o jsonpath='{.items[0].status.containerStatuses[0].imageID}{"\n"}'
+# ghcr.io/sipico/bunny-api-proxy@sha256:...
+```
+
+Upgrade:
+
 ```bash
 kubectl set image deployment/bunny-api-proxy \
   bunny-api-proxy=ghcr.io/sipico/bunny-api-proxy:<version>
 kubectl rollout status deployment/bunny-api-proxy
 ```
 
-To go back, run `kubectl rollout undo deployment/bunny-api-proxy`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) and run this command in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`.
+Also change `image` in your own manifest (`deployment.yaml`) to this version. Otherwise the next `kubectl apply` goes back to the old one.
+
+To go back, use the same `kubectl set image` command with the old version, or with the whole `ghcr.io/sipico/bunny-api-proxy@sha256:...` that you saved. Change your manifest too.
+
+**If the upgrade [migrated the database](#database-migrations), do not run it yet.** First [save the list of tokens and permissions](#recovery-procedure). Then [restore the backup](#recovery-procedure):
+
+- **From a backup file:** run `kubectl set image` in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`.
+- **From a volume snapshot:** stop the proxy first. Otherwise the new version starts on the restored database and migrates it again.
+  ```bash
+  kubectl scale deployment bunny-api-proxy --replicas=0
+  kubectl wait --for=delete --timeout=2m pod -l app=bunny-api-proxy
+  ```
+  Then do the steps for the snapshot, run `kubectl set image`, and last `kubectl scale deployment bunny-api-proxy --replicas=1`.
+
+**Do not use `kubectl rollout undo` if the old `image` was `latest`:** it goes back to the tag `latest`, not to the old version. If the node no longer has the old image, it downloads the newest one, and the new version runs again without an error.
 
 ### systemd Upgrade
 
