@@ -318,139 +318,25 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-
-	if req.Name == "" {
-		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Token name is required")
+	if !validateTokenFields(w, &req) || !h.mayCreateToken(w, r, req.IsAdmin) {
 		return
-	}
-
-	// Expiry is only supported for scoped tokens. If the last admin token
-	// expired, nobody could manage tokens anymore: the master key stays
-	// locked while any admin token exists (issue #400, option C).
-	if req.ExpiresAt != nil && req.IsAdmin {
-		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"expires_at is only supported for scoped tokens",
-			"Omit expires_at for admin tokens; revoke them by deleting them instead.")
-		return
-	}
-
-	// Not ignored: a limit that has no effect must not look like one.
-	if req.RecordNames != nil && req.IsAdmin {
-		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"record_names is only supported for scoped tokens", "Admin tokens have full access.")
-		return
-	}
-
-	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
-		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"expires_at must be in the future",
-			"Omit expires_at for a token that never expires.")
-		return
-	}
-
-	// Check bootstrap state
-	if h.bootstrap != nil {
-		state, err := h.bootstrap.GetState(ctx)
-		if err != nil {
-			h.internalError(w, r, err, "failed to get bootstrap state", "Failed to check bootstrap state")
-			return
-		}
-
-		// During UNCONFIGURED state
-		if state == auth.StateUnconfigured {
-			// Only admin tokens can be created during bootstrap
-			if !req.IsAdmin {
-				WriteErrorWithHint(w, http.StatusUnprocessableEntity, ErrCodeNoAdminTokenExists,
-					"No admin token exists. Create an admin token first.",
-					"During bootstrap, you must create an admin token (is_admin: true) first.")
-				return
-			}
-		} else {
-			// System is CONFIGURED - master key is locked out
-			// Master key lockout is enforced by TokenAuthMiddleware, but the
-			// first admin token can be created after it let this request through
-			if auth.IsMasterKeyFromContext(ctx) {
-				h.refuseMasterKey(w, r)
-				return
-			}
-			// Only admin tokens can manage tokens
-			if !auth.IsAdminFromContext(ctx) {
-				WriteError(w, http.StatusForbidden, ErrCodeAdminRequired, "Admin token required to manage tokens")
-				return
-			}
-		}
-	}
-
-	// Validate permissions for scoped tokens
-	if !req.IsAdmin {
-		if len(req.Zones) == 0 {
-			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one zone")
-			return
-		}
-		for _, id := range req.Zones {
-			if id <= 0 {
-				WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Zone IDs must be greater than 0")
-				return
-			}
-		}
-		if len(req.Actions) == 0 {
-			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one action")
-			return
-		}
-		if len(req.RecordTypes) == 0 {
-			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one record type")
-			return
-		}
-		if !validatePermissionValues(w, req.Actions, req.RecordTypes, req.RecordNames) {
-			return
-		}
-		seen := make(map[int64]bool, len(req.Zones))
-		for _, id := range req.Zones {
-			if seen[id] {
-				WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-					fmt.Sprintf("Zone %d is in the list more than once", id), "List each zone once.")
-				return
-			}
-			seen[id] = true
-		}
 	}
 
 	var warnings []string
 	if !req.IsAdmin {
+		if !validateTokenPermissions(w, &req) {
+			return
+		}
 		warnings = h.zoneWarnings(ctx, req.Zones, req.RecordNames)
 	}
 
-	// Generate secure token
 	plainToken := generateRandomKey(64) // 64 hex chars = 32 bytes = 256 bits
 
-	// Hash the token for storage
-	hash := sha256.Sum256([]byte(plainToken))
-	keyHash := hex.EncodeToString(hash[:])
-
-	// Create the token with all its permissions, or nothing
 	changeCtx, ok := h.changeContext(w, r)
 	if !ok {
 		return
 	}
-	var token *storage.Token
-	var err error
-	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
-		// Bootstrap: only one admin token can be created with the master key
-		token, err = h.storage.CreateFirstAdminToken(changeCtx, req.Name, keyHash)
-	} else {
-		var perms []*storage.Permission
-		if !req.IsAdmin {
-			for _, zoneID := range req.Zones {
-				perms = append(perms, &storage.Permission{
-					ZoneID:         zoneID,
-					AllowedActions: req.Actions,
-					RecordTypes:    req.RecordTypes,
-					RecordNames:    req.RecordNames,
-				})
-			}
-		}
-		token, err = h.storage.CreateTokenWithPermissions(changeCtx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
-	}
+	token, err := h.storeToken(changeCtx, &req, plainToken)
 	if err != nil {
 		if errors.Is(err, storage.ErrAdminExists) { // created by another request in the meantime
 			h.refuseMasterKey(w, r)
@@ -476,6 +362,142 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		RecordNames: req.RecordNames,
 		Warnings:    warnings,
 	})
+}
+
+// validateTokenFields checks the name of a new token, and the fields that only
+// a scoped token can have. It writes a 400 response and returns false if one is
+// wrong.
+func validateTokenFields(w http.ResponseWriter, req *CreateUnifiedTokenRequest) bool {
+	if req.Name == "" {
+		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Token name is required")
+		return false
+	}
+
+	// Expiry is only supported for scoped tokens. If the last admin token
+	// expired, nobody could manage tokens anymore: the master key stays
+	// locked while any admin token exists (issue #400, option C).
+	if req.ExpiresAt != nil && req.IsAdmin {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"expires_at is only supported for scoped tokens",
+			"Omit expires_at for admin tokens; revoke them by deleting them instead.")
+		return false
+	}
+
+	// Not ignored: a limit that has no effect must not look like one.
+	if req.RecordNames != nil && req.IsAdmin {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"record_names is only supported for scoped tokens", "Admin tokens have full access.")
+		return false
+	}
+
+	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
+		WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"expires_at must be in the future",
+			"Omit expires_at for a token that never expires.")
+		return false
+	}
+
+	return true
+}
+
+// mayCreateToken checks if the caller may create a token of this kind. It
+// writes the error response and returns false if not.
+func (h *Handler) mayCreateToken(w http.ResponseWriter, r *http.Request, isAdmin bool) bool {
+	if h.bootstrap == nil {
+		return true
+	}
+	state, err := h.bootstrap.GetState(r.Context())
+	if err != nil {
+		h.internalError(w, r, err, "failed to get bootstrap state", "Failed to check bootstrap state")
+		return false
+	}
+
+	if state == auth.StateUnconfigured {
+		// Only admin tokens can be created during bootstrap
+		if !isAdmin {
+			WriteErrorWithHint(w, http.StatusUnprocessableEntity, ErrCodeNoAdminTokenExists,
+				"No admin token exists. Create an admin token first.",
+				"During bootstrap, you must create an admin token (is_admin: true) first.")
+			return false
+		}
+		return true
+	}
+
+	// System is CONFIGURED - master key is locked out
+	// Master key lockout is enforced by TokenAuthMiddleware, but the
+	// first admin token can be created after it let this request through
+	if auth.IsMasterKeyFromContext(r.Context()) {
+		h.refuseMasterKey(w, r)
+		return false
+	}
+	// Only admin tokens can manage tokens
+	if !auth.IsAdminFromContext(r.Context()) {
+		WriteError(w, http.StatusForbidden, ErrCodeAdminRequired, "Admin token required to manage tokens")
+		return false
+	}
+	return true
+}
+
+// validateTokenPermissions checks the zones, actions, record types and record
+// names of a new scoped token. It writes a 400 response and returns false if
+// one is missing or wrong.
+func validateTokenPermissions(w http.ResponseWriter, req *CreateUnifiedTokenRequest) bool {
+	if len(req.Zones) == 0 {
+		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one zone")
+		return false
+	}
+	for _, id := range req.Zones {
+		if id <= 0 {
+			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Zone IDs must be greater than 0")
+			return false
+		}
+	}
+	if len(req.Actions) == 0 {
+		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one action")
+		return false
+	}
+	if len(req.RecordTypes) == 0 {
+		WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Scoped tokens require at least one record type")
+		return false
+	}
+	if !validatePermissionValues(w, req.Actions, req.RecordTypes, req.RecordNames) {
+		return false
+	}
+	seen := make(map[int64]bool, len(req.Zones))
+	for _, id := range req.Zones {
+		if seen[id] {
+			WriteErrorWithHint(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				fmt.Sprintf("Zone %d is in the list more than once", id), "List each zone once.")
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+// storeToken stores the hash of a new token with all its permissions, or
+// nothing. The context is the one of changeContext.
+func (h *Handler) storeToken(ctx context.Context, req *CreateUnifiedTokenRequest, plainToken string) (*storage.Token, error) {
+	hash := sha256.Sum256([]byte(plainToken))
+	keyHash := hex.EncodeToString(hash[:])
+
+	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
+		// Bootstrap: only one admin token can be created with the master key
+		return h.storage.CreateFirstAdminToken(ctx, req.Name, keyHash)
+	}
+
+	var perms []*storage.Permission
+	if !req.IsAdmin {
+		for _, zoneID := range req.Zones {
+			perms = append(perms, &storage.Permission{
+				ZoneID:         zoneID,
+				AllowedActions: req.Actions,
+				RecordTypes:    req.RecordTypes,
+				RecordNames:    req.RecordNames,
+			})
+		}
+	}
+	return h.storage.CreateTokenWithPermissions(ctx, req.Name, req.IsAdmin, keyHash, req.ExpiresAt, perms)
 }
 
 // UnifiedTokenDetailResponse includes token details and permissions.
