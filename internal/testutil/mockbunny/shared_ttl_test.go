@@ -84,6 +84,11 @@ func TestMeasured_SharedTTL(t *testing.T) {
 	add(`{"Type":0,"Name":"gone","Value":"192.0.2.2","Ttl":600}`)
 	check("after a delete", "gone", 600)
 
+	// 0, for a record that was added without a TTL, is shared too.
+	add(`{"Type":0,"Name":"zero","Value":"192.0.2.1"}`)
+	add(`{"Type":0,"Name":"zero","Value":"192.0.2.2","Ttl":600}`)
+	check("no TTL", "zero", 0, 0)
+
 	add(`{"Type":0,"Name":"import","Value":"192.0.2.1","Ttl":300}`)
 	call(t, s, "POST", fmt.Sprintf("/dnszone/%d/import", zone), "import 600 IN A 192.0.2.2\nimport 900 IN AAAA 2001:db8::1")
 	check("import", "import", 300, 300, 300)

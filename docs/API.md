@@ -488,7 +488,7 @@ Names are relative to the zone, as in bunny.net's `Name`:
 - **Check that the answer has your `record_names`.** Releases up to 2026.12.1 do not have this limit and ignore the field: the token can then use all names.
 - The type **and** the name must be allowed. A token has one permission per zone, so "`TXT` for `_acme-challenge` and `A` for `home`" needs two tokens.
 - Upper and lower case are the same. Only letters (a-z), digits, `-`, `_` and dots are possible. Write other letters in punycode (`xn--...`).
-- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. There is [one exception](SECURITY.md#permission-checking): bunny.net can refuse a new record because a hidden one has the same name. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
+- Every other record looks like one that does not exist: it is not in the lists and not counted, and changing or deleting it gets `404`. There are [two exceptions](SECURITY.md#permission-checking): bunny.net can refuse a new record because a hidden one has the same name, and `A` and `AAAA` records with the same name share one TTL. A new record with a name that is not allowed gets `403`, and so does an update with such a name in the body (bunny.net would [ignore the name](#post-dnszonezoneidrecordsrecordid)).
 - **Send names relative to the zone.** bunny.net stores some spellings as another name: it removes the zone (`www.example.com` becomes `www`), a dot at the end and all spaces. So a token with a limit gets `403` for them.
 - Adding a record costs one more request to bunny.net, to read the zone.
 
@@ -671,9 +671,7 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 - `Name` - Subdomain name (e.g., "www" or "_acme-challenge"), relative to the zone; `@` is the zone itself. bunny.net stores it in lower case, without spaces, without a dot at the end and without the name of the zone (measured). The answer has the stored name
 - `Value` - Record value (IP address, domain, text, etc.)
 
-**Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
-
-**`A` and `AAAA` records with the same name share one TTL** (measured). A new one gets the TTL that is already there, whatever you send, and the answer shows it. An update of the TTL changes it for all of them, also if the token may use only one of the two types. Other types have their own TTL (not measured: `Redirect`, `PullZone`, `Script`, `SVCB`, `HTTPS`).
+**Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`, if there is no [shared TTL](#shared-ttl)). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
 
 **Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them with a value that would change something gets `400`, and nothing is changed:
 
@@ -712,6 +710,10 @@ curl -X PUT http://localhost:8080/dnszone/123456/records \
 
 `Type` is bunny.net's record type number (3 = TXT; see `DnsRecordTypes` in the [OpenAPI spec](bunny-api-official-docs/openapi-v3.json)). A name like `"TXT"` is rejected with `400`.
 
+#### Shared TTL
+
+`A` and `AAAA` records with the same name share one TTL (measured). A new one gets the TTL that is already there, whatever you send, and the answer shows it. An update of the TTL changes it for all of them, also if the token may use only one of the two types. Other types have their own TTL (not measured: `Redirect`, `PullZone`, `Script`, `SVCB`, `HTTPS`).
+
 See [Official Documentation](bunny-api-official-docs/dnszone-add-record.md) for complete request/response schema.
 
 ---
@@ -723,7 +725,7 @@ Update an existing DNS record, like bunny.net's endpoint of the same path.
 **Authentication:** AccessKey required
 **Permissions Required:** `update_record` action. Both the record type in the request body, if there is one, and the type of the existing record must be among the token's record types (a TXT-only token cannot change an A record). An update cannot change the type or the name of a record. With a limit to [names](#record-names), the name in the body, if there is one, and the name of the existing record must be allowed too
 **Path Parameters:** `zoneID` - The zone ID, `recordID` - The record ID
-**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Value`, so a disabled record stays disabled. This was measured, but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
+**Body:** the same fields as adding a record (`Type`, `Name`, `Value`, `Ttl`, `Priority`, ...), with the same rules. An `Id` in the body is ignored; the one in the path counts. To be sure, send every field that must keep its value, above all `Comment`: **bunny.net erases the comment of a record if the update leaves it out**. It keeps the other fields in the list of optional fields above, and `Value`, so a disabled record stays disabled. This was measured, but bunny.net does not document it. It keeps `AutoSslIssuance` too (measured for a TXT record); the other fields for admin tokens are not measured. The proxy adds no fields. A scoped token can send the fields for admin tokens only with the values that the record has, and bunny.net gets the update without them (see the table above). A new `Ttl` of an `A` or `AAAA` record also changes other records, see [shared TTL](#shared-ttl). If it is important that such a record keeps special values in them, update it with an admin token, which sends them.
 
 **An update cannot change the name of a record.** bunny.net answers `204` for another `Name` in the body, also for an invalid one, but the record keeps its name and gets the other new values. This was measured, but bunny.net does not document it. The proxy sends the name on as it is. To rename a record, add a new one and delete the old one.
 
