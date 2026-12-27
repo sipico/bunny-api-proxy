@@ -65,7 +65,7 @@ make setup
 
 This installs [lefthook](https://github.com/evilmartians/lefthook) hooks that automatically:
 - Format Go code with `gofmt` before each commit
-- Run `golangci-lint` on staged files
+- Run `golangci-lint` on the whole module, and report new problems only
 - Validate `go.mod` and `go.sum` are tidy
 - Run full tests and linting before push
 
