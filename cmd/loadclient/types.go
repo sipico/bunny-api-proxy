@@ -52,7 +52,7 @@ func (p limits) token(z *zone) map[string]any {
 // seeds are the records of every type that each zone has from the start: two of
 // each, one of them with a name that starts with "dev.".
 func seeds() []record {
-	var all []record
+	all := make([]record, 0, 2*len(recordTypes))
 	for typ := range recordTypes {
 		for _, prefix := range []string{"", "dev."} {
 			all = append(all, record{Type: typ, Name: fmt.Sprintf("%sseed%d", prefix, typ), Value: "192.0.2.1", TTL: 300})
