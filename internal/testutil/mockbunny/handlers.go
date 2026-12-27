@@ -534,6 +534,7 @@ func (s *Server) handleDeleteZone(w http.ResponseWriter, r *http.Request) {
 
 	// Delete zone
 	delete(s.state.zones, id)
+	delete(s.state.scans, id)
 
 	// Return 204 No Content on success
 	w.WriteHeader(http.StatusNoContent)

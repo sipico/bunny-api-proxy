@@ -1,0 +1,97 @@
+name: Load test
+
+# Puts load on the proxy for hours, with mockbunny behind it, and checks every
+# answer: finds slow leaks, and mistakes that need many clients at once. All
+# runs on this runner; nothing goes to bunny.net, and no key is needed.
+# See "Load Test" in ARCHITECTURE.md.
+#
+# Started by hand: Actions -> Load test -> Run workflow. GitHub stops a job
+# after 6 hours, so more than 5h30m is not possible.
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: How long, for example 30m or 5h
+        default: 5h
+      interval:
+        description: Time between two lines of the report
+        default: 5m
+      workers:
+        description: Number of clients at the same time
+        default: '64'
+      rate:
+        description: Requests per second, 0 is as fast as possible
+        default: '0'
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    name: Load test
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Build
+        run: |
+          mkdir load
+          go build -o load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
+
+      - name: Start mockbunny and the proxy
+        working-directory: load
+        env:
+          BUNNY_API_KEY: load-test-key  # not a real key
+          BUNNY_API_URL: http://127.0.0.1:8081
+          DATABASE_PATH: proxy.db
+          PORT: '8081'
+        # The proxy writes its normal log, but only the errors are kept: the
+        # rest would fill the disk. "bunny.net 503" in the load test is an error too.
+        run: |
+          ./mockbunny > mockbunny.log 2>&1 & echo $! > mockbunny.pid
+          ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log & echo $! > proxy.pid
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/ready
+
+      - name: Load
+        working-directory: load
+        env:
+          DURATION: ${{ inputs.duration }}
+          INTERVAL: ${{ inputs.interval }}
+          WORKERS: ${{ inputs.workers }}
+          RATE: ${{ inputs.rate }}
+        shell: bash  # with pipefail, for the exit code of the load client
+        run: |
+          ./loadclient -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -rate "$RATE" 2>&1 | tee report.txt
+
+      - name: State after the load
+        if: always()
+        working-directory: load
+        run: |
+          sleep 90  # longer than the 60 seconds after which the proxy closes unused connections
+          {
+            echo "After 90 seconds without load:"
+            curl -s http://127.0.0.1:9090/metrics | grep -E '^(go_goroutines|process_open_fds|process_resident_memory_bytes|go_memstats_heap_inuse_bytes) '
+            echo "Memory of mockbunny: $(ps -o rss= -p "$(cat mockbunny.pid)") KB"
+            ls -l proxy.db*
+            echo "Errors in the log of the proxy, by message:"
+            jq -r .msg errors.log | sort | uniq -c
+            kill "$(cat proxy.pid)" && echo "The proxy was still running."
+            sleep 5
+            cat stderr.log
+          } 2>&1 | tee after.txt
+
+      - name: Job summary
+        if: always()
+        working-directory: load
+        run: |
+          { echo '```'; cat report.txt after.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

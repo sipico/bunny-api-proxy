@@ -55,7 +55,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.key, "key", "load-test-key", "BUNNY_API_KEY of the proxy and mockbunny; never a real key")
 	fs.BoolVar(&o.direct, "direct", false, "send the DNS requests to mockbunny, without the proxy")
 	fs.IntVar(&o.workers, "workers", 32, "number of clients at the same time")
-	fs.IntVar(&o.zones, "zones", 32, "number of zones, at most 1000")
+	fs.IntVar(&o.zones, "zones", 32, "number of zones, from 2 to 1000")
 	fs.IntVar(&o.records, "records", 20, "number of records in each zone that the scoped tokens may not see")
 	fs.Float64Var(&o.rate, "rate", 0, "requests per second of all clients together; 0 is as fast as possible")
 	fs.DurationVar(&o.duration, "duration", time.Minute, "how long")
@@ -63,8 +63,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if o.workers < 1 || o.zones < 1 || o.zones > maxZones || o.records < 0 || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
-		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -zones, -duration and -interval must be above 0, -records and -rate not below 0, -zones at most", maxZones) //nolint:errcheck // nothing to do if stderr fails
+	if o.workers < 1 || o.zones < 2 || o.zones > maxZones || o.records < 0 || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
+		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -duration and -interval must be above 0, -records and -rate not below 0, -zones from 2 to", maxZones) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
 	if o.workers > o.zones*maxPerZone {
@@ -106,9 +106,11 @@ type load struct {
 	stats  *stats
 	ticket chan struct{} // one per request with -rate, else nil
 
-	prefix string // of the domains of this run
-	admin  string // admin token
-	zone   []zone
+	run     string // random, part of all domains of this run
+	admin   string // admin token
+	limited zone   // mockbunny answers 429
+	failing zone   // mockbunny answers 503
+	zone    []zone
 }
 
 // drive runs the clients for the duration, and writes a line per interval.
@@ -123,6 +125,11 @@ func (l *load) drive(ctx context.Context) {
 		// Enough for 20 ms, because sellTickets does not run exactly on time
 		l.ticket = make(chan struct{}, l.workers+int(l.rate/50))
 		wg.Go(func() { l.sellTickets(ctx) })
+	}
+	if !l.direct {
+		// What takes seconds and would hold up a client
+		wg.Go(func() { repeat(ctx, l.failingReads) })
+		wg.Go(func() { repeat(ctx, l.troubles) })
 	}
 	for id := range l.workers {
 		wg.Go(func() {

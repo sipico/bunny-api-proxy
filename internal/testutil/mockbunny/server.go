@@ -101,6 +101,7 @@ func New() *Server {
 		r.Post("/zones", server.handleAdminCreateZone)
 		r.Post("/zones/{zoneId}/records", server.handleAdminCreateRecord)
 		r.Post("/zones/{zoneId}/delegated", server.handleAdminSetDelegated)
+		r.Post("/zones/{zoneId}/failure", server.handleAdminSetZoneFailure)
 		r.Delete("/reset", server.handleAdminReset)
 		r.Get("/state", server.handleAdminState)
 	})
@@ -188,6 +189,21 @@ func (s *Server) SetDelegated(id int64, delegated bool) bool {
 	zone, ok := s.state.zones[id]
 	if ok {
 		zone.delegated = delegated
+	}
+	return ok
+}
+
+// SetZoneFailure makes every request for this zone fail with the given status,
+// for example 429 or 503, until it is called again with 0. Other zones still
+// work, so it can be used while other clients are busy. It reports whether the
+// zone exists. This method is thread-safe.
+func (s *Server) SetZoneFailure(id int64, status int) bool {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+
+	zone, ok := s.state.zones[id]
+	if ok {
+		zone.failStatus = status
 	}
 	return ok
 }

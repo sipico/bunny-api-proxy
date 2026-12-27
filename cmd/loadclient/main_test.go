@@ -116,13 +116,24 @@ func runClient(t *testing.T, args ...string) (code int, output string) {
 func TestRun_AllAnswersRight(t *testing.T) {
 	mock := startMock(t)
 	proxy, metrics := startProxy(t, mock)
-	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics)
+	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "9s")
 	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
 		t.Fatalf("exit code %d, output:\n%s", code, out)
 	}
 	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record", "list after delete",
 		"refused: other type", "refused: other zone", "refused: unknown key", "refused: deleted token",
-		"admin: list zones", "admin: create token", "new token", "admin: delete token", "client leaves early"} {
+		"client leaves early", "health and ready", "refused: no key", "refused: admin API", "refused: admin only",
+		"refused: broken JSON", "refused: no value", "refused: unknown field", "refused: ID not a number", "refused: too large",
+		"not found: zone", "not found: record", "not found: hidden record", "not found: token", "not found: deleted zone",
+		"admin: create token", "new token", "whoami", "admin: token details", "admin: list tokens", "admin: delete token",
+		"refused: no permission yet", "admin: add permission", "new permission", "refused: second permission",
+		"admin: delete permission", "refused: deleted permission", "reduced token", "refused: reduced token",
+		"token before it expires", "refused: expired token",
+		"admin: create admin token", "admin: list zones", "refused: deleted admin token",
+		"admin: check availability", "admin: create zone", "refused: zone exists", "admin: update zone", "admin: get zone", "admin: delete zone",
+		"admin: add record", "admin: update record", "admin: delete record", "admin: import", "admin: export",
+		"admin: DNSSEC", "admin: statistics", "admin: scan", "admin: scan result", "refused: certificate",
+		"bunny.net 429", "bunny.net 503: change", "bunny.net 503: read"} {
 		if !strings.Contains(out, "\n"+step+" ") {
 			t.Errorf("no step %q in the report", step)
 		}
@@ -205,7 +216,7 @@ func TestRun_FindsMistakes(t *testing.T) {
 		want    []string
 	}{
 		{"every token reads a zone as the admin", func(r *http.Request, admin string) {
-			if r.Method == http.MethodGet && isZone.MatchString(r.URL.Path) {
+			if r.Method == http.MethodGet && r.Header.Get("AccessKey") != "" && isZone.MatchString(r.URL.Path) {
 				r.Header.Set("AccessKey", admin)
 			}
 		}, nil, []string{"get zone: LEAK: the token sees another record"}},
@@ -231,6 +242,17 @@ func TestRun_FindsMistakes(t *testing.T) {
 				r.URL.RawQuery = "search=nothing"
 			}
 		}, nil, []string{"admin: list zones: wrong number of zones"}},
+		{"a deleted permission still works", func(r *http.Request, admin string) {
+			if r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/permissions/") {
+				r.Method, r.URL.Path = http.MethodGet, "/health"
+			}
+		}, func(resp *http.Response) {
+			if resp.Request.URL.Path == "/health" && resp.Request.Header.Get("AccessKey") != "" {
+				resp.StatusCode = http.StatusNoContent
+				resp.Body = http.NoBody
+				resp.Header.Del("Content-Length")
+			}
+		}, []string{"refused: deleted permission: status 200 instead of 403"}},
 		{"errors do not hide a leak", func(r *http.Request, admin string) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/records") && r.Method == http.MethodPut:
@@ -271,6 +293,7 @@ func TestRun_CannotStart(t *testing.T) {
 	for name, args := range map[string][]string{
 		"unknown flag": {"-nonsense"},
 		"no clients":   {"-workers", "0"},
+		"one zone":     {"-zones", "1"},
 		"many zones":   {"-zones", "1001"},
 		"many clients": {"-zones", "2", "-workers", "1001"},
 		"no mockbunny": {"-mock", "http://127.0.0.1:1"},
@@ -336,7 +359,8 @@ func TestProxyState_NoMetrics(t *testing.T) {
 func TestStats_Begin(t *testing.T) {
 	s := newStats(io.Discard)
 	s.begin()
-	s.add("step", time.Millisecond, nil)
+	s.add("slow step", time.Minute, nil, true)
+	s.add("step", time.Millisecond, nil, false)
 	if h, seconds := s.interval(); h.count != 1 || seconds > 60 {
 		t.Errorf("%d requests in %v seconds", h.count, seconds)
 	}

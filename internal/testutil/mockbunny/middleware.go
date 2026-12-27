@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -121,6 +122,21 @@ func VaryAcceptEncodingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// zoneFailure returns the status with which requests for the zone in the path
+// fail, or 0. The caller holds the lock.
+func (st *State) zoneFailure(path string) int {
+	rest, _ := strings.CutPrefix(path, "/dnszone/")
+	id, _, _ := strings.Cut(rest, "/")
+	zoneID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return 0
+	}
+	if zone := st.zones[zoneID]; zone != nil {
+		return zone.failStatus
+	}
+	return 0
+}
+
 // FailureInjectionMiddleware creates a middleware that applies configured failure injection rules.
 // It handles: error injection, latency injection, rate limiting, and malformed responses.
 // Admin endpoints are excluded from failure injection to allow control of the mock server.
@@ -182,6 +198,17 @@ func FailureInjectionMiddleware(state *State) func(http.Handler) http.Handler {
 				// Return intentionally invalid JSON
 				//nolint:errcheck
 				w.Write([]byte(`{invalid json`))
+				return
+			}
+
+			// Check for a zone that fails
+			if status := state.zoneFailure(r.URL.Path); status != 0 {
+				state.mu.Unlock()
+				key := "injected_error"
+				if status == http.StatusTooManyRequests {
+					key = "rate_limit"
+				}
+				writeJSON(w, status, ErrorResponse{ErrorKey: key, Message: "This zone fails"})
 				return
 			}
 

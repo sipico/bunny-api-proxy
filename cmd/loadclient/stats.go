@@ -96,10 +96,11 @@ func (s *stats) printfLocked(format string, args ...any) {
 	}
 }
 
-// add counts a request, and what was wrong with its answer, if anything. It
+// add counts a request, and what was wrong with its answer, if anything. A slow
+// one takes seconds by design, so it is not in the times per interval. add
 // shows the first problem of each kind at once: a long run may be ended before
 // its report.
-func (s *stats) add(step string, d time.Duration, problem error) {
+func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if problem != nil {
@@ -120,7 +121,9 @@ func (s *stats) add(step string, d time.Duration, problem error) {
 		s.steps[step] = h
 	}
 	h.add(d)
-	s.recent.add(d)
+	if !slow {
+		s.recent.add(d)
+	}
 }
 
 // interval returns the right answers since its last call, and that time in
