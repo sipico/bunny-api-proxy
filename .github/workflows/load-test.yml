@@ -68,7 +68,7 @@ jobs:
         # the proxy trusts the certificates in that file, and still checks them.
         run: |
           TLS_CERT_FILE=cert.pem ./mockbunny > mockbunny.log 2>&1 & echo $! > mockbunny.pid
-          version=$(curl -sf --retry 20 --retry-delay 1 --retry-all-errors --cacert cert.pem -o /dev/null -w '%{http_version}' https://127.0.0.1:8081/admin/state)
+          version=$(curl -sf --retry 20 --retry-delay 1 --retry-all-errors --cacert cert.pem -o /dev/null -w '%{http_version}' https://127.0.0.1:8081/admin/state) || { cat mockbunny.log; exit 1; }
           echo "mockbunny answers with HTTP/$version"
           [ "$version" = 2 ]
           SSL_CERT_FILE=cert.pem ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log & echo $! > proxy.pid

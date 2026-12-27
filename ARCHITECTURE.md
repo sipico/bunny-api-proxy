@@ -144,11 +144,9 @@ export BUNNY_API_KEY=load-test-key
 rm -f /tmp/load/proxy.db*  # the load client needs a new database
 PORT=8081 TLS_CERT_FILE=/tmp/load/cert.pem /tmp/load/mockbunny & MOCK=$!
 sleep 1  # mockbunny makes the certificate
-export SSL_CERT_FILE=/tmp/load/cert.pem  # for the proxy and the load client
-BUNNY_API_URL=https://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
+SSL_CERT_FILE=/tmp/load/cert.pem BUNNY_API_URL=https://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
 sleep 2
-/tmp/load/loadclient -mock https://127.0.0.1:8081 -duration 1m
-unset SSL_CERT_FILE
+SSL_CERT_FILE=/tmp/load/cert.pem /tmp/load/loadclient -mock https://127.0.0.1:8081 -duration 1m
 kill $PROXY $MOCK
 ```
 

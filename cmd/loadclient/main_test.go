@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -155,6 +156,9 @@ func TestRun_AllAnswersRight(t *testing.T) {
 // With TLS, the proxy uses HTTP/2, as with the real bunny.net. It needs no
 // setting of its own: SSL_CERT_FILE is one of Go's.
 func TestRun_HTTP2(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Go does not use SSL_CERT_FILE on every system")
+	}
 	t.Setenv("BUNNY_API_KEY", testKey)
 	mock := mockbunny.New()
 	t.Cleanup(mock.Close)
