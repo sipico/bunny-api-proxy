@@ -65,19 +65,15 @@ func writeBodyError(w http.ResponseWriter, err error, message string) {
 
 // WriteErrorWithHint writes a JSON error response with an optional hint for resolving the error.
 func WriteErrorWithHint(w http.ResponseWriter, status int, code, message, hint string) {
+	writeJSON(w, status, APIError{Error: code, Message: message, Hint: hint})
+}
+
+// writeJSON writes a JSON answer. If that fails, the client is gone: the
+// status has been sent already, so there is nothing left to do.
+func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	resp := APIError{
-		Error:   code,
-		Message: message,
-		Hint:    hint,
-	}
-	// Encoding errors are not critical since headers are already sent
-	encErr := json.NewEncoder(w).Encode(resp)
-	if encErr != nil {
-		// Response already started, nothing we can do
-		_ = encErr
-	}
+	_ = json.NewEncoder(w).Encode(data) //nolint:errcheck // see above
 }
 
 // internalError logs a failure, with attrs, and answers 500 with message. If

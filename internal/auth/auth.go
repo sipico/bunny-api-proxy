@@ -151,15 +151,8 @@ func ValidRecordTypesList() []string {
 	return slices.Sorted(maps.Keys(ValidRecordTypes))
 }
 
-// Errors for authentication and authorization failures.
-var (
-	// ErrMissingKey indicates no API key was provided.
-	ErrMissingKey = errors.New("auth: missing API key")
-	// ErrInvalidKey indicates the API key is not valid.
-	ErrInvalidKey = errors.New("auth: invalid API key")
-	// ErrForbidden indicates the key lacks required permissions.
-	ErrForbidden = errors.New("auth: permission denied")
-)
+// ErrForbidden indicates the key lacks required permissions.
+var ErrForbidden = errors.New("auth: permission denied")
 
 // Request represents a parsed API request.
 type Request struct {

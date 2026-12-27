@@ -3,7 +3,6 @@ package admin
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -11,14 +10,6 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/logging"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 	"github.com/sipico/bunny-api-proxy/internal/storage"
-)
-
-// Common errors
-var (
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrForbidden    = errors.New("forbidden")
-	ErrNotFound     = errors.New("not found")
-	ErrBadRequest   = errors.New("bad request")
 )
 
 // Handler provides admin endpoints

@@ -195,6 +195,34 @@ func TestRequestLog_ListZones(t *testing.T) {
 	}
 }
 
+// TestRequestLog_Reads: a request that changes no record has a line too, with
+// what it was about and whose token it was.
+func TestRequestLog_Reads(t *testing.T) {
+	t.Setenv("BUNNY_API_KEY", matrixMasterKey)
+	e := newLogEnv(t)
+	zone := fmt.Sprintf("/dnszone/%d", e.allowedZone)
+	for _, tc := range []struct {
+		method, path, body, msg string
+		want                    map[string]any
+	}{
+		{http.MethodGet, zone, "", "get zone", map[string]any{"zone_id": e.allowedZone}},
+		{http.MethodGet, zone + "/records?perPage=5", "", "list records", map[string]any{"zone_id": e.allowedZone, "page": 1}},
+		{http.MethodGet, zone + "/export", "", "export records", map[string]any{"zone_id": e.allowedZone}},
+		{http.MethodGet, zone + "/statistics", "", "get statistics", map[string]any{"zone_id": e.allowedZone}},
+		{http.MethodPost, "/dnszone/records/scan", `{"Domain":"scan.example"}`, "trigger DNS scan", map[string]any{"domain": "scan.example", "zone_id": nil}},
+		{http.MethodPost, "/dnszone/records/scan", fmt.Sprintf(`{"ZoneId":%d}`, e.allowedZone), "trigger DNS scan", map[string]any{"domain": nil, "zone_id": e.allowedZone}},
+		{http.MethodGet, zone + "/records/scan", "", "get DNS scan result", map[string]any{"zone_id": e.allowedZone}},
+		{http.MethodPost, "/dnszone/checkavailability", `{"Name":"free.example"}`, "check zone availability", map[string]any{"name": "free.example", "available": true}},
+	} {
+		status, lines := e.send(t, roleAdmin, tc.method, tc.path, tc.body)
+		if status != http.StatusOK {
+			t.Errorf("%s %s: status %d, want 200", tc.method, tc.path, status)
+		}
+		tc.want["level"], tc.want["token_name"] = "INFO", "matrix-admin"
+		wantLine(t, lines, tc.msg, tc.want)
+	}
+}
+
 // TestRequestLog_Denied: the line says what the token wanted to do.
 func TestRequestLog_Denied(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", matrixMasterKey)

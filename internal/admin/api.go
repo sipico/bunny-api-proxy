@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -78,13 +77,7 @@ func (h *Handler) HandleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 		resp["warning"] = debugLogWarning
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	err := json.NewEncoder(w).Encode(resp)
-	if err != nil {
-		// Encoding errors are not critical for loglevel response
-		_ = err
-	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // formatExpiry formats an optional expiry as RFC 3339 (UTC), or nil if the
@@ -195,13 +188,11 @@ func (h *Handler) logDuplicatePermissions(tokenID int64, perms []*storage.Permis
 }
 
 // generateRandomKey generates a random hex string of the given length.
-// Returns an error if cryptographic randomness is not available.
-func generateRandomKey(length int) (string, error) {
+// crypto/rand never returns an error: without randomness the program ends.
+func generateRandomKey(length int) string {
 	b := make([]byte, length/2)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // =============================================================================
@@ -247,11 +238,7 @@ func (h *Handler) HandleWhoami(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	encErr := json.NewEncoder(w).Encode(resp)
-	if encErr != nil {
-		_ = encErr
-	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // UnifiedTokenResponse represents a token in API responses (never includes key).
@@ -283,11 +270,7 @@ func (h *Handler) HandleListUnifiedTokens(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	encErr := json.NewEncoder(w).Encode(response)
-	if encErr != nil {
-		_ = encErr
-	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // CreateUnifiedTokenRequest is the request body for POST /api/tokens (unified model).
@@ -438,11 +421,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Generate secure token
-	plainToken, err := generateRandomKey(64) // 64 hex chars = 32 bytes = 256 bits
-	if err != nil {
-		h.internalError(w, r, err, "failed to generate secure token", "Failed to generate token")
-		return
-	}
+	plainToken := generateRandomKey(64) // 64 hex chars = 32 bytes = 256 bits
 
 	// Hash the token for storage
 	hash := sha256.Sum256([]byte(plainToken))
@@ -454,6 +433,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var token *storage.Token
+	var err error
 	if req.IsAdmin && auth.IsMasterKeyFromContext(ctx) {
 		// Bootstrap: only one admin token can be created with the master key
 		token, err = h.storage.CreateFirstAdminToken(changeCtx, req.Name, keyHash)
@@ -487,9 +467,7 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 
 	h.log(ctx).Info("token created", "id", token.ID, "name", req.Name, "is_admin", req.IsAdmin)
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	encErr := json.NewEncoder(w).Encode(CreateUnifiedTokenResponse{
+	writeJSON(w, http.StatusCreated, CreateUnifiedTokenResponse{
 		ID:          token.ID,
 		Name:        req.Name,
 		Token:       plainToken, // Return plaintext once
@@ -498,9 +476,6 @@ func (h *Handler) HandleCreateUnifiedToken(w http.ResponseWriter, r *http.Reques
 		RecordNames: req.RecordNames,
 		Warnings:    warnings,
 	})
-	if encErr != nil {
-		_ = encErr
-	}
 }
 
 // UnifiedTokenDetailResponse includes token details and permissions.
@@ -555,11 +530,7 @@ func (h *Handler) HandleGetUnifiedToken(w http.ResponseWriter, r *http.Request) 
 		resp.Warnings = permissionWarnings(perms)
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	encErr := json.NewEncoder(w).Encode(resp)
-	if encErr != nil {
-		_ = encErr
-	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // HandleDeleteUnifiedToken deletes a token with last-admin protection.
@@ -728,14 +699,9 @@ func (h *Handler) HandleAddTokenPermission(w http.ResponseWriter, r *http.Reques
 
 	h.log(ctx).Info("permission added", "target_token_id", tokenID, "permission_id", createdPerm.ID, "zone_id", req.ZoneID)
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
 	resp := newPermissionResponse(createdPerm)
 	resp.Warnings = warnings
-	encErr := json.NewEncoder(w).Encode(resp)
-	if encErr != nil {
-		_ = encErr
-	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // writeDuplicatePermission refuses a second permission for a zone, which

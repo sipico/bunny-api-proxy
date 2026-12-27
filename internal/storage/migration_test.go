@@ -497,6 +497,16 @@ func TestMigrate_RefusesUnsupportedDatabases(t *testing.T) {
 			wantMsg: "pre-release development build",
 		},
 		{
+			name:    "pre-release, only scoped_keys",
+			ddl:     []string{`CREATE TABLE scoped_keys (id INTEGER)`},
+			wantMsg: "pre-release development build",
+		},
+		{
+			name:    "pre-release, only admin_tokens",
+			ddl:     []string{`CREATE TABLE admin_tokens (id INTEGER)`},
+			wantMsg: "pre-release development build",
+		},
+		{
 			name:    "unrelated database",
 			ddl:     []string{`CREATE TABLE something_else (id INTEGER)`},
 			wantMsg: "missing tokens, permissions",

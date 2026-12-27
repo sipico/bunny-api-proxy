@@ -142,8 +142,8 @@ func checkUpstreamRefused(t *testing.T, c matrixCase, key *mockbunny.ScopedKey) 
 		if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 			t.Fatalf("%s: want one log line, got %s", role, logs)
 		}
-		if line["level"] != "ERROR" || fmt.Sprint(line["method"], " ", line["route"]) != c.route ||
-			line["needs_any_of"] != strings.Join(accepted, ", ") || line["error_key"] != "scopedApiKey.forbidden" {
+		if line["level"] != "ERROR" || line["msg"] != "bunny.net refused the proxy's API key" ||
+			fmt.Sprint(line["method"], " ", line["route"]) != c.route || line["needs_any_of"] != strings.Join(accepted, ", ") || line["error_key"] != "scopedApiKey.forbidden" {
 			t.Errorf("%s: log line %v, want route %s and permissions %v", role, line, c.route, accepted)
 		}
 		if zoneID, found := line["zone_id"]; found != (zone != 0) || found && zoneID != float64(zone) {

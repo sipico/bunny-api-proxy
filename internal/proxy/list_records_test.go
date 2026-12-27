@@ -138,6 +138,8 @@ func TestHandleListRecords_Paging(t *testing.T) {
 		wantTotal int
 	}{
 		{"perPage=5", "[1 2 3 4 5]", true, 1, 7},
+		{"page=1&perPage=5", "[1 2 3 4 5]", true, 1, 7}, // the same as without page
+		{"page=1", "[1 2 3 4 5 6 7]", false, 1, 7},
 		{"page=2&perPage=5", "[6 7]", false, 2, 7},
 		{"page=3&perPage=5", "[]", false, 3, 7}, // past the end: empty, not an error
 		{"page=9223372036854775807", "[]", false, math.MaxInt64, 7},
@@ -344,6 +346,7 @@ func TestHandleListRecords_NoLimitOnPages(t *testing.T) {
 		{"admin, last full page", "perPage=5&page=200", nil, "[996 997 998 999 1000]", true, 1001},
 		{"admin, last page", "perPage=5&page=201", nil, "[1001]", false, 1001},
 		{"scoped, first page", "perPage=5", txtOnly, "[1 3 5 7 9]", true, 501},
+		{"scoped, explicit first page", "perPage=5&page=1", txtOnly, "[1 3 5 7 9]", true, 501},
 		{"scoped, last page", "perPage=5&page=101", txtOnly, "[1001]", false, 501},
 		{"scoped, past the end", "perPage=5&page=102", txtOnly, "[]", false, 501},
 	} {

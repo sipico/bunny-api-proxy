@@ -125,3 +125,83 @@ func TestChanges_ClientDisconnects(t *testing.T) {
 		}
 	}
 }
+
+// TestChanges_NoTimeLeft: a request that has run out of time before its change
+// gets an answer that says so, and nothing is changed: the methods of the
+// store that make these changes panic here.
+func TestChanges_NoTimeLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, method, path, body string }{
+		{"create token", http.MethodPost, "/api/tokens", `{"name":"n","zones":[1],"actions":["add_record"],"record_types":["TXT"]}`},
+		{"delete token", http.MethodDelete, "/api/tokens/2", ""},
+		{"add permission", http.MethodPost, "/api/tokens/2/permissions", `{"zone_id":1,"allowed_actions":["add_record"],"record_types":["TXT"]}`},
+		{"delete permission", http.MethodDelete, "/api/tokens/2/permissions/3", ""},
+	} {
+		changed := errors.New("the store was asked to change something")
+		store := &mockstore.MockStorage{
+			GetTokenByHashFunc: func(context.Context, string) (*storage.Token, error) {
+				return &storage.Token{ID: 1, Name: "admin", IsAdmin: true}, nil
+			},
+			HasAnyAdminTokenFunc: func(context.Context) (bool, error) { return true, nil },
+			GetTokenByIDFunc:     func(context.Context, int64) (*storage.Token, error) { return &storage.Token{ID: 2}, nil },
+			CreateTokenWithPermissionsFunc: func(context.Context, string, bool, string, *time.Time, []*storage.Permission) (*storage.Token, error) {
+				panic(changed)
+			},
+			DeleteTokenFunc: func(context.Context, int64) error { panic(changed) },
+			AddPermissionForTokenFunc: func(context.Context, int64, *storage.Permission) (*storage.Permission, error) {
+				panic(changed)
+			},
+			RemovePermissionForTokenFunc: func(context.Context, int64, int64) error { panic(changed) },
+		}
+		var logs bytes.Buffer
+		h := NewHandler(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+		h.SetBootstrapService(auth.NewBootstrapService(store, "master-key"))
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("AccessKey", "some-token")
+		w := httptest.NewRecorder()
+		h.NewRouter().ServeHTTP(w, req)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Nothing was changed.") {
+			t.Errorf("%s: %d %s, want 500 and that nothing was changed", tc.name, w.Code, w.Body.String())
+		}
+		if !strings.Contains(logs.String(), `"level":"ERROR","msg":"no time left for the change"`) {
+			t.Errorf("%s: log %s", tc.name, logs.String())
+		}
+	}
+}
+
+// TestCreateToken_StateUnknown: the authentication worked, but then the proxy
+// cannot find out whether it has been set up. No token is created.
+func TestCreateToken_StateUnknown(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	store := &mockstore.MockStorage{
+		GetTokenByHashFunc: func(context.Context, string) (*storage.Token, error) {
+			return &storage.Token{ID: 1, Name: "admin", IsAdmin: true}, nil
+		},
+		HasAnyAdminTokenFunc: func(context.Context) (bool, error) {
+			if asked++; asked > 1 { // the first time is the authentication
+				return false, errors.New("disk error")
+			}
+			return true, nil
+		},
+		CreateTokenWithPermissionsFunc: func(context.Context, string, bool, string, *time.Time, []*storage.Permission) (*storage.Token, error) {
+			t.Error("a token was created")
+			return nil, errors.New("not expected")
+		},
+	}
+	var logs bytes.Buffer
+	h := NewHandler(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	h.SetBootstrapService(auth.NewBootstrapService(store, "master-key"))
+	req := httptest.NewRequest(http.MethodPost, "/api/tokens", strings.NewReader(`{"name":"n","is_admin":true}`))
+	req.Header.Set("AccessKey", "some-token")
+	w := httptest.NewRecorder()
+	h.NewRouter().ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Failed to check bootstrap state") {
+		t.Errorf("answer %d %s, want 500", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR","msg":"failed to get bootstrap state"`) {
+		t.Errorf("log %s", logs.String())
+	}
+}
