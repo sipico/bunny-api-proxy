@@ -9,7 +9,8 @@ import (
 )
 
 // A and AAAA records with the same name share one TTL; other types and other
-// names do not (CI runs 52035733557 and 52036126462, #571).
+// names do not (CI runs 52035733557 and 52036126462, #571). TestE2E_SharedTTL
+// measures the update of an A without a TTL, and the shared TTL 0.
 func TestMeasured_SharedTTL(t *testing.T) {
 	t.Parallel()
 	s := New()
