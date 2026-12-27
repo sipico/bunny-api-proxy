@@ -161,6 +161,21 @@ type serverComponents struct {
 	metricsRouter    http.Handler
 }
 
+// bunnyTransport returns the transport for the calls to bunny.net. All of them
+// go to one host, for which http.DefaultTransport keeps only 2 unused
+// connections: over HTTP/1.1, a busy proxy would open a new one for most calls
+// (issue #586).
+// This one keeps as many as DefaultTransport does for all hosts together (100).
+func bunnyTransport() http.RoundTripper {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok { // coverage-ignore: only if a test replaces it by another type
+		return http.DefaultTransport
+	}
+	transport = transport.Clone()
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
+	return transport
+}
+
 // initializeComponents sets up all server components with proper error handling
 func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	// 2. Configure structured logging with dynamic level
@@ -206,7 +221,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 
 	// Wire up LoggingTransport to log bunny.net API calls
 	loggingTransport := &bunny.LoggingTransport{
-		Transport: http.DefaultTransport,
+		Transport: bunnyTransport(),
 		Logger:    logger,
 		Prefix:    "BUNNY",
 	}
