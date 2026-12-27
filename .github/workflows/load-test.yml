@@ -57,14 +57,21 @@ jobs:
         working-directory: load
         env:
           BUNNY_API_KEY: load-test-key  # not a real key
-          BUNNY_API_URL: http://127.0.0.1:8081
+          BUNNY_API_URL: https://127.0.0.1:8081
           DATABASE_PATH: proxy.db
           PORT: '8081'
         # The proxy writes its normal log, but only the errors are kept: the
         # rest would fill the disk. "bunny.net 503" in the load test is an error too.
+        #
+        # mockbunny makes a new certificate at each start, so that the proxy uses
+        # HTTP/2, as with the real bunny.net. SSL_CERT_FILE is a setting of Go:
+        # the proxy trusts the certificates in that file, and still checks them.
         run: |
-          ./mockbunny > mockbunny.log 2>&1 & echo $! > mockbunny.pid
-          ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log & echo $! > proxy.pid
+          TLS_CERT_FILE=cert.pem ./mockbunny > mockbunny.log 2>&1 & echo $! > mockbunny.pid
+          version=$(curl -sf --retry 20 --retry-delay 1 --retry-all-errors --cacert cert.pem -o /dev/null -w '%{http_version}' https://127.0.0.1:8081/admin/state)
+          echo "mockbunny answers with HTTP/$version"
+          [ "$version" = 2 ]
+          SSL_CERT_FILE=cert.pem ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log & echo $! > proxy.pid
           curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/ready
           { echo "Before the load:"; bash state.sh; echo; } 2>&1 | tee before.txt
 
@@ -75,9 +82,10 @@ jobs:
           INTERVAL: ${{ inputs.interval }}
           WORKERS: ${{ inputs.workers }}
           RATE: ${{ inputs.rate }}
+          SSL_CERT_FILE: cert.pem
         shell: bash  # with pipefail, for the exit code of the load client
         run: |
-          ./loadclient -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -rate "$RATE" 2>&1 | tee report.txt
+          ./loadclient -mock https://127.0.0.1:8081 -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -rate "$RATE" 2>&1 | tee report.txt
 
       - name: State after the load
         if: always()
