@@ -995,7 +995,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. **Before you stop the proxy, [save the list of tokens and permissions](#recovery-procedure).** [Restore the backup](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. **Tokens that you deleted after the upgrade work again,** and permissions that you made smaller are back as they were: [change both again](#recovery-procedure). Tokens created after the upgrade are not in the backup.
 
-**2026.12.1 and older have no limit to record names.** They ignore the field `record_names` without an error, and the token then has access to all names. If you do not want that, delete the permission or the token until you upgrade again.
+**2026.12.1 and older have no limit to record names.** They ignore the field `record_names` without an error, and the token then has access to all names. If you do not want that, delete the permission. After you upgrade again, add it with the limit.
 
 ### Docker Upgrade
 
