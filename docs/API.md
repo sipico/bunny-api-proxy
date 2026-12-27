@@ -673,6 +673,8 @@ Create a new DNS record in the specified zone. `PUT` is bunny.net's method; `POS
 
 **Optional Fields:** all others of bunny.net's API: `Ttl`, `Priority`, `Weight`, `Port`, `Flags`, `Tag`, `Disabled`, `Comment`, `SmartRoutingType`, `LatencyZone`, `GeolocationLatitude`, `GeolocationLongitude`, and for admin tokens those below. The proxy sends bunny.net the fields that you send and adds none, so bunny.net uses its own default for a field that you leave out (measured for `Ttl`: `0`). `null` is the same as left out. Fields that bunny.net's API does not have are ignored.
 
+**`A` and `AAAA` records with the same name share one TTL** (measured). A new one gets the TTL that is already there, whatever you send, and the answer shows it. An update of the TTL changes it for all of them, also if the token may use only one of the two types. Other types have their own TTL (not measured: `Redirect`, `PullZone`, `Script`, `SVCB`, `HTTPS`).
+
 **Fields for admin tokens only:** `PullZoneId`, `ScriptId`, `EnviromentalVariables` (bunny.net's spelling), `Accelerated`, `AutoSslIssuance` and `MonitorType`. They use or start something outside the record, such as a pull zone or an edge script of the account. A scoped token that sends one of them with a value that would change something gets `400`, and nothing is changed:
 
 ```json

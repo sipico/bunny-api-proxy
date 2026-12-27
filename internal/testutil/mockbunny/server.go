@@ -170,6 +170,7 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		if records[i].Name == "@" {
 			records[i].Name = ""
 		}
+		records[i].useSharedTTL(records[:i])
 	}
 	zone.insertRecords(records...)
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
