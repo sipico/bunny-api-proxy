@@ -121,6 +121,32 @@ func (s *Server) handleAdminSetDelegated(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleAdminSetZoneFailure handles POST /admin/zones/{zoneId}/failure with
+// {"status": 503}, any 4xx or 5xx, or 0 to end it, see SetZoneFailure.
+func (s *Server) handleAdminSetZoneFailure(w http.ResponseWriter, r *http.Request) {
+	zoneID, err := strconv.ParseInt(chi.URLParam(r, "zoneId"), 10, 64)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "INVALID_ZONE_ID", "zoneId", "Invalid zone ID")
+		return
+	}
+	var req struct {
+		Status int `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, "INVALID_JSON", "", "Invalid request body")
+		return
+	}
+	if req.Status != 0 && (req.Status < 400 || req.Status > 599) {
+		s.writeError(w, http.StatusBadRequest, "INVALID_STATUS", "status", "Status must be 0 or from 400 to 599")
+		return
+	}
+	if !s.SetZoneFailure(zoneID, req.Status) {
+		s.writeError(w, http.StatusNotFound, "ZONE_NOT_FOUND", "zoneId", "Zone not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleAdminReset handles DELETE /admin/reset
 // Clears all zones and records, resetting ID counters, scan state, and failure injection state
 func (s *Server) handleAdminReset(w http.ResponseWriter, r *http.Request) {

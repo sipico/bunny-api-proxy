@@ -164,6 +164,7 @@ type Zone struct {
 	// delegated is not NameserversDetected: bunny.net sends that as true for
 	// a new zone too, and still refuses the certificate.
 	delegated  bool
+	failStatus int // see SetZoneFailure
 	statistics ZoneStatistics
 }
 

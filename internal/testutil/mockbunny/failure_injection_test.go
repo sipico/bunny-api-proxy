@@ -351,3 +351,51 @@ func TestFailureInjection_CombinedScenario(t *testing.T) {
 		}
 	}
 }
+
+// TestZoneFailure checks that only the requests for the failing zone fail, and
+// only until the failure ends.
+func TestZoneFailure(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	failing, healthy := s.AddZone("failing.example"), s.AddZone("healthy.example")
+	set := func(zone, body string, want int) {
+		t.Helper()
+		if status, _, answer := call(t, s, "POST", "/admin/zones/"+zone+"/failure", body); status != want {
+			t.Errorf("zone %s, body %s: got %d %q, want %d", zone, body, status, answer, want)
+		}
+	}
+	for _, tt := range []struct{ set, want int }{{503, 503}, {429, 429}, {0, 200}} {
+		want := tt.want
+		set(fmt.Sprint(failing), fmt.Sprintf(`{"status":%d}`, tt.set), http.StatusNoContent)
+		for _, path := range []string{"", "/records"} {
+			if status, _, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d%s", failing, path), ""); status != want {
+				t.Errorf("failing zone%s: got %d %q, want %d", path, status, body, want)
+			}
+		}
+		if status, _, body := call(t, s, "GET", fmt.Sprintf("/dnszone/%d", healthy), ""); status != http.StatusOK {
+			t.Errorf("healthy zone: got %d %q", status, body)
+		}
+	}
+
+	set("abc", `{"status":503}`, http.StatusBadRequest)
+	set(fmt.Sprint(failing), `{`, http.StatusBadRequest)
+	set(fmt.Sprint(failing), `{"status":200}`, http.StatusBadRequest)
+	set("999", `{"status":503}`, http.StatusNotFound)
+}
+
+// TestDeleteZone_DeletesScan checks that a mockbunny that runs for hours does
+// not keep the scans of deleted zones.
+func TestDeleteZone_DeletesScan(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+	id := s.AddZone("example.com")
+	s.StartScan(id)
+	if status, _, body := call(t, s, "DELETE", fmt.Sprintf("/dnszone/%d", id), ""); status != http.StatusNoContent {
+		t.Fatalf("got %d %q", status, body)
+	}
+	if n := len(s.state.scans); n != 0 {
+		t.Errorf("%d scans left", n)
+	}
+}

@@ -21,7 +21,19 @@ type zone struct {
 	id     int64
 	domain string
 	token  string
+	hidden int64 // ID of a record that the token may not see, 0 if there is none
+
+	challenge int64 // ID of a record that the token may see, from the start
+	tokenID   int64
+	other     *zone // another zone, which the tokens may not use
+
+	seeds      []record // one or more of every type
+	typesToken string   // a second token, with other limits
+	limits     limits
 }
+
+// seedValue is the value of all records that are there from the start.
+const seedValue = "192.0.2.1"
 
 // Record types of bunny.net.
 const (
@@ -42,18 +54,24 @@ type request struct {
 	step         string // its name in the report
 	method, path string
 	key          string
-	body         any
+	body         any   // sent as JSON, except a text
 	status       int   // expected
 	answer       any   // decoded from the body, if not nil
 	check        check // of the decoded answer, if not nil
+	slow         bool  // can take seconds, see step and stats.add
 }
+
+// text is a body or an answer that is not JSON.
+type text string
 
 type check func() error
 
 // send sends a request to base and checks the answer.
 func (l *load) send(ctx context.Context, base string, r request) error {
 	var body io.Reader = http.NoBody
-	if r.body != nil {
+	if plain, ok := r.body.(text); ok {
+		body = strings.NewReader(string(plain))
+	} else if r.body != nil {
 		encoded, err := json.Marshal(r.body)
 		if err != nil {
 			return err
@@ -64,7 +82,9 @@ func (l *load) send(ctx context.Context, base string, r request) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("AccessKey", r.key)
+	if r.key != "" {
+		req.Header.Set("AccessKey", r.key)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := l.client.Do(req)
 	if err != nil {
@@ -78,7 +98,9 @@ func (l *load) send(ctx context.Context, base string, r request) error {
 	if resp.StatusCode != r.status {
 		return &wrongAnswer{fmt.Sprintf("status %d instead of %d", resp.StatusCode, r.status), fmt.Sprintf("%.200s", bytes.TrimSpace(answer))}
 	}
-	if r.answer != nil {
+	if plain, ok := r.answer.(*text); ok {
+		*plain = text(answer)
+	} else if r.answer != nil {
 		if err := json.Unmarshal(answer, r.answer); err != nil {
 			return &wrongAnswer{"not the expected JSON", fmt.Sprintf("%v in %.200s", err, answer)}
 		}
@@ -91,33 +113,56 @@ func (l *load) send(ctx context.Context, base string, r request) error {
 
 // setup makes the zones in mockbunny and the tokens in the proxy.
 func (l *load) setup(ctx context.Context) error {
-	l.prefix = "load-" + strings.ToLower(rand.Text()[:8]) + "-"
+	l.run = strings.ToLower(rand.Text()[:8])
 	l.zone = make([]zone, l.zones)
 	for i := range l.zone {
 		z := &l.zone[i]
-		z.domain = fmt.Sprintf("%s%d.example", l.prefix, i)
+		z.domain = fmt.Sprintf("%s%d.example", l.prefix(), i)
 		z.token = l.key // for -direct
-		var made struct {
-			ID int64 `json:"Id"`
+		z.other = &l.zone[(i+1)%len(l.zone)]
+		if err := l.makeZone(ctx, z); err != nil {
+			return err
 		}
-		if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: "/admin/zones",
-			body: map[string]string{"domain": z.domain}, status: http.StatusCreated, answer: &made}); err != nil {
-			return fmt.Errorf("making a zone in mockbunny: %w", err)
+		if l.direct {
+			continue
 		}
-		z.id = made.ID
-		for n := range l.records {
-			if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: fmt.Sprintf("/admin/zones/%d/records", z.id),
-				body: record{Type: typeA, Name: fmt.Sprintf("host%d", n), Value: "192.0.2.1", TTL: 300}, status: http.StatusCreated}); err != nil {
-				return fmt.Errorf("making a record in mockbunny: %w", err)
+		challenge := record{Type: typeTXT, Name: "_acme-challenge.start", Value: seedValue, TTL: 300}
+		if err := l.makeRecord(ctx, z, &challenge); err != nil {
+			return err
+		}
+		z.challenge = challenge.ID
+		z.limits = profiles[i%len(profiles)]
+		z.seeds = seeds()
+		for n := range z.seeds {
+			if err := l.makeRecord(ctx, z, &z.seeds[n]); err != nil {
+				return err
 			}
+		}
+		for n := range l.records {
+			made := record{Type: typeA, Name: fmt.Sprintf("host%d", n), Value: seedValue, TTL: 300}
+			if err := l.makeRecord(ctx, z, &made); err != nil {
+				return err
+			}
+			z.hidden = made.ID
 		}
 	}
 	if l.direct {
 		return nil
 	}
 
+	l.limited.domain, l.failing.domain = "limited-"+l.run+".example", "failing-"+l.run+".example"
+	for z, status := range map[*zone]int{&l.limited: http.StatusTooManyRequests, &l.failing: http.StatusServiceUnavailable} {
+		if err := l.makeZone(ctx, z); err != nil {
+			return err
+		}
+		if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: fmt.Sprintf("/admin/zones/%d/failure", z.id),
+			body: map[string]int{"status": status}, status: http.StatusNoContent}); err != nil {
+			return fmt.Errorf("making a zone of mockbunny fail: %w", err)
+		}
+	}
+
 	var err error
-	if l.admin, err = l.createToken(ctx, l.key, map[string]any{"name": "load-admin", "is_admin": true}); err != nil {
+	if _, l.admin, err = l.createToken(ctx, l.key, map[string]any{"name": "load-admin", "is_admin": true}); err != nil {
 		return fmt.Errorf("creating the admin token (does the proxy have a new database?): %w", err)
 	}
 	for i := range l.zone {
@@ -130,34 +175,50 @@ func (l *load) setup(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("the proxy does not use this mockbunny: %w", err)
 		}
-		if z.token, err = l.createToken(ctx, l.admin, scopedToken(z)); err != nil {
+		if z.tokenID, z.token, err = l.createToken(ctx, l.admin, scopedToken(z)); err != nil {
+			return fmt.Errorf("creating a scoped token: %w", err)
+		}
+		if _, z.typesToken, err = l.createToken(ctx, l.admin, z.limits.token(z)); err != nil {
 			return fmt.Errorf("creating a scoped token: %w", err)
 		}
 	}
 	return nil
 }
 
-func scopedToken(z *zone) map[string]any {
-	return map[string]any{
-		"name": "load-" + z.domain, "is_admin": false, "zones": []int64{z.id},
-		"actions":      []string{"list_zones", "get_zone", "list_records", "add_record", "update_record", "delete_record"},
-		"record_types": []string{"TXT"},
-		"record_names": []string{"_acme-challenge", "_acme-challenge.*"},
+// prefix is that of the domains in load.zone, and of no others.
+func (l *load) prefix() string { return "load-" + l.run + "-" }
+
+// makeZone makes the zone in mockbunny and sets its ID.
+func (l *load) makeZone(ctx context.Context, z *zone) error {
+	var made struct {
+		ID int64 `json:"Id"`
 	}
+	if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: "/admin/zones",
+		body: map[string]string{"domain": z.domain}, status: http.StatusCreated, answer: &made}); err != nil {
+		return fmt.Errorf("making a zone in mockbunny: %w", err)
+	}
+	z.id = made.ID
+	return nil
 }
 
-func (l *load) createToken(ctx context.Context, key string, body any) (string, error) {
-	var made struct {
-		Token string `json:"token"`
+// makeRecord makes the record in mockbunny and sets its ID.
+func (l *load) makeRecord(ctx context.Context, z *zone, r *record) error {
+	if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: fmt.Sprintf("/admin/zones/%d/records", z.id),
+		body: *r, status: http.StatusCreated, answer: r}); err != nil {
+		return fmt.Errorf("making a record in mockbunny: %w", err)
 	}
+	return nil
+}
+
+func (l *load) createToken(ctx context.Context, key string, body any) (int64, string, error) {
+	var made tokenAnswer
 	err := l.send(ctx, l.proxy, request{method: http.MethodPost, path: "/admin/api/tokens", key: key, body: body,
 		status: http.StatusCreated, answer: &made})
-	return made.Token, err
+	return made.ID, made.Token, err
 }
 
-// adminEvery is how many cycles have one with the steps of an admin and a
-// client that leaves: they are rare in real use too.
-const adminEvery = 10
+// othersEvery is how many cycles have one with otherSteps.
+const othersEvery = 20
 
 // cycle does what an ACME client does, and a few things that must be refused.
 // Each of these parts ends at its first wrong answer, but does not stop the
@@ -166,9 +227,9 @@ func (l *load) cycle(ctx context.Context, worker, n int) {
 	z := &l.zone[worker%len(l.zone)]
 	err := l.challenge(ctx, z, worker, n)
 	if !l.direct {
-		err = cmp.Or(err, l.refusals(ctx, z))
-		if n%adminEvery == 0 {
-			err = cmp.Or(err, l.adminSteps(ctx, z))
+		err = cmp.Or(err, l.refusals(ctx, z), l.typeSteps(ctx, z, worker, n), l.routeSteps(ctx, z, worker, n))
+		if (n+worker)%othersEvery == 0 { // not all workers at the same time
+			err = cmp.Or(err, l.otherSteps(ctx, z, worker, n))
 		}
 	}
 	if err != nil && !errors.Is(err, errStopped) && ctx.Err() == nil {
@@ -177,7 +238,7 @@ func (l *load) cycle(ctx context.Context, worker, n int) {
 }
 
 // step sends one request of a cycle and counts it. A request that has started
-// is finished, also after the end of the run.
+// is finished, also after the end of the run; only a slow one is not.
 func (l *load) step(ctx context.Context, r request) error {
 	if err := l.wait(ctx); err != nil {
 		return err
@@ -187,9 +248,26 @@ func (l *load) step(ctx context.Context, r request) error {
 		base = l.mock
 	}
 	start := time.Now()
-	err := l.send(context.WithoutCancel(ctx), base, r)
-	l.stats.add(r.step, time.Since(start), err)
+	sendCtx := context.WithoutCancel(ctx)
+	if r.slow {
+		sendCtx = ctx
+	}
+	err := l.send(sendCtx, base, r)
+	if r.slow && ctx.Err() != nil {
+		return errStopped
+	}
+	l.stats.add(r.step, time.Since(start), err, r.slow)
 	return err
+}
+
+// steps sends requests one after the other, until the first wrong answer.
+func (l *load) steps(ctx context.Context, requests ...request) error {
+	for _, r := range requests {
+		if err := l.step(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // challenge finds the zone, adds a TXT record, reads and changes it, and
@@ -216,7 +294,7 @@ func (l *load) challenge(ctx context.Context, z *zone, worker, n int) error {
 	var list recordList
 	if err := l.step(ctx, request{step: "list records", method: http.MethodGet, path: zonePath + "/records", key: z.token,
 		status: http.StatusOK, answer: &list, check: func() error {
-			return cmp.Or(l.onlyVisible(list.Items), has(list.Items, made.ID, added.Value))
+			return cmp.Or(l.visible(z, list.Items), has(list.Items, made.ID, added.Value))
 		}}); err != nil {
 		return err
 	}
@@ -231,7 +309,7 @@ func (l *load) challenge(ctx context.Context, z *zone, worker, n int) error {
 	var details zoneAnswer
 	if err := l.step(ctx, request{step: "get zone", method: http.MethodGet, path: zonePath, key: z.token,
 		status: http.StatusOK, answer: &details, check: func() error {
-			return cmp.Or(l.onlyVisible(details.Records), has(details.Records, made.ID, changed.Value))
+			return cmp.Or(l.visible(z, details.Records), has(details.Records, made.ID, changed.Value))
 		}}); err != nil {
 		return err
 	}
@@ -245,14 +323,15 @@ func (l *load) challenge(ctx context.Context, z *zone, worker, n int) error {
 			if slices.ContainsFunc(left.Items, func(r record) bool { return r.ID == made.ID }) {
 				return &wrongAnswer{"deleted record is still there", recordPath}
 			}
-			return l.onlyVisible(left.Items)
+			return l.visible(z, left.Items)
 		}})
 }
 
 type zoneAnswer struct {
-	ID      int64 `json:"Id"`
-	Domain  string
-	Records []record
+	ID       int64 `json:"Id"`
+	Domain   string
+	SoaEmail string
+	Records  []record
 }
 
 type zoneList struct{ Items []zoneAnswer }
@@ -269,27 +348,36 @@ func (l *load) onlyZone(zones zoneList, z *zone) error {
 	if len(zones.Items) != 1 {
 		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of 1, %s", len(zones.Items), z.domain)}
 	}
-	return l.onlyVisible(zones.Items[0].Records)
+	return l.visible(z, zones.Items[0].Records)
 }
 
 // allZones checks that an admin sees every zone of this run, with the records
-// that scoped tokens may not see.
+// that were there from the start.
 func (l *load) allZones(zones zoneList) error {
 	if len(zones.Items) != l.zones {
 		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of %d", len(zones.Items), l.zones)}
 	}
 	for _, z := range zones.Items {
-		hidden := 0
+		found := 0
 		for _, r := range z.Records {
-			if r.Type == typeA {
-				hidden++
+			if isSeed(r) || strings.HasPrefix(r.Name, "host") && r.Value == seedValue {
+				found++
 			}
 		}
-		if hidden != l.records {
-			return &wrongAnswer{"wrong number of A records", fmt.Sprintf("%d instead of %d in %s", hidden, l.records, z.Domain)}
+		if expected := l.records + 2*len(recordTypes); found != expected {
+			return &wrongAnswer{"wrong number of records", fmt.Sprintf("%d instead of %d in %s", found, expected, z.Domain)}
 		}
 	}
 	return nil
+}
+
+// visible checks that the first token of the zone sees its own records, with the
+// one that is there from the start, and nothing else.
+func (l *load) visible(z *zone, records []record) error {
+	if l.direct {
+		return nil
+	}
+	return cmp.Or(onlyVisible(records), has(records, z.challenge, seedValue))
 }
 
 // has checks that the record is there with this value.
@@ -305,10 +393,10 @@ func has(records []record, id int64, value string) error {
 	return &wrongAnswer{"record is missing", fmt.Sprint(id)}
 }
 
-// onlyVisible checks that a scoped token sees nothing but its own records.
-func (l *load) onlyVisible(records []record) error {
+// onlyVisible checks that a token for ACME challenges sees nothing else.
+func onlyVisible(records []record) error {
 	for _, r := range records {
-		if !l.direct && (r.Type != typeTXT || !strings.HasPrefix(r.Name, "_acme-challenge")) {
+		if r.Type != typeTXT || !strings.HasPrefix(r.Name, "_acme-challenge") {
 			return &wrongAnswer{"LEAK: the token sees another record", fmt.Sprintf("%q of type %d", r.Name, r.Type)}
 		}
 	}
@@ -317,57 +405,11 @@ func (l *load) onlyVisible(records []record) error {
 
 // refusals sends what a scoped token may not do.
 func (l *load) refusals(ctx context.Context, z *zone) error {
-	// An ID that belongs to no zone if there is only one: also refused.
-	other := l.zone[0].id + l.zone[len(l.zone)-1].id - z.id
-	if other == z.id {
-		other++
-	}
-	for _, r := range []request{
-		{step: "refused: other type", method: http.MethodPut, path: fmt.Sprintf("/dnszone/%d/records", z.id), key: z.token,
+	return l.steps(ctx,
+		request{step: "refused: other type", method: http.MethodPut, path: fmt.Sprintf("/dnszone/%d/records", z.id), key: z.token,
 			body: record{Type: typeA, Name: "www", Value: "192.0.2.1", TTL: 300}, status: http.StatusForbidden},
-		{step: "refused: other zone", method: http.MethodGet, path: fmt.Sprintf("/dnszone/%d", other), key: z.token, status: http.StatusForbidden},
-		{step: "refused: unknown key", method: http.MethodGet, path: "/dnszone", key: "unknown", status: http.StatusUnauthorized},
-	} {
-		if err := l.step(ctx, r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// adminSteps lists all zones, lets a client leave before its answer, and
-// creates, uses and deletes a token.
-func (l *load) adminSteps(ctx context.Context, z *zone) error {
-	var all zoneList
-	if err := l.step(ctx, request{step: "admin: list zones", method: http.MethodGet, path: "/dnszone?search=" + l.prefix, key: l.admin,
-		status: http.StatusOK, answer: &all, check: func() error { return l.allZones(all) }}); err != nil {
-		return err
-	}
-	if err := l.leave(ctx, z); err != nil {
-		return err
-	}
-
-	var made struct {
-		ID    int64  `json:"id"`
-		Token string `json:"token"`
-	}
-	if err := l.step(ctx, request{step: "admin: create token", method: http.MethodPost, path: "/admin/api/tokens", key: l.admin,
-		body: scopedToken(z), status: http.StatusCreated, answer: &made}); err != nil {
-		return err
-	}
-	zonePath := fmt.Sprintf("/dnszone/%d", z.id)
-	var details zoneAnswer
-	for _, r := range []request{
-		{step: "new token", method: http.MethodGet, path: zonePath, key: made.Token, status: http.StatusOK,
-			answer: &details, check: func() error { return l.onlyVisible(details.Records) }},
-		{step: "admin: delete token", method: http.MethodDelete, path: fmt.Sprintf("/admin/api/tokens/%d", made.ID), key: l.admin, status: http.StatusNoContent},
-		{step: "refused: deleted token", method: http.MethodGet, path: zonePath, key: made.Token, status: http.StatusUnauthorized},
-	} {
-		if err := l.step(ctx, r); err != nil {
-			return err
-		}
-	}
-	return nil
+		request{step: "refused: other zone", method: http.MethodGet, path: zonePath(z.other), key: z.token, status: http.StatusForbidden},
+		request{step: "refused: unknown key", method: http.MethodGet, path: "/dnszone", key: "unknown", status: http.StatusUnauthorized})
 }
 
 // leave sends a request and closes the connection after a millisecond. An
@@ -385,6 +427,6 @@ func (l *load) leave(ctx context.Context, z *zone) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = nil
 	}
-	l.stats.add("client leaves early", time.Since(start), err)
+	l.stats.add("client leaves early", time.Since(start), err, false)
 	return err
 }

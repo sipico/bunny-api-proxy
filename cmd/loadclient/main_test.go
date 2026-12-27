@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,13 +117,27 @@ func runClient(t *testing.T, args ...string) (code int, output string) {
 func TestRun_AllAnswersRight(t *testing.T) {
 	mock := startMock(t)
 	proxy, metrics := startProxy(t, mock)
-	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics)
+	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "12s")
 	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
 		t.Fatalf("exit code %d, output:\n%s", code, out)
 	}
 	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record", "list after delete",
 		"refused: other type", "refused: other zone", "refused: unknown key", "refused: deleted token",
-		"admin: list zones", "admin: create token", "new token", "admin: delete token", "client leaves early"} {
+		"client leaves early", "health and ready", "refused: no key", "refused: admin only",
+		"refused: no such route", "refused: slash at the end",
+		"types: add", "types: add with POST", "types: list records", "types: update", "types: get zone", "types: delete",
+		"refused: add other type or name", "refused: change to other type or name", "not found: update other type or name", "not found: delete other type or name",
+		"refused: broken JSON", "refused: no value", "refused: unknown field", "refused: unknown log level", "refused: ID not a number", "refused: too large",
+		"not found: zone", "not found: record", "not found: hidden record", "not found: token", "not found: deleted zone",
+		"admin: create token", "new token", "whoami", "admin: token details", "admin: list tokens", "admin: delete token",
+		"refused: no permission yet", "admin: add permission", "new permission", "refused: second permission",
+		"admin: delete permission", "refused: deleted permission", "reduced token", "refused: reduced token",
+		"token before it expires", "refused: expired token",
+		"admin: create admin token", "admin: list zones", "refused: deleted admin token",
+		"admin: check availability", "admin: create zone", "refused: zone exists", "admin: update zone", "admin: get zone", "admin: delete zone",
+		"admin: add record", "admin: update record", "admin: delete record", "admin: import", "admin: export",
+		"admin: DNSSEC", "admin: statistics", "admin: scan", "admin: scan result", "refused: certificate",
+		"bunny.net 429", "bunny.net 503: change", "bunny.net 503: read"} {
 		if !strings.Contains(out, "\n"+step+" ") {
 			t.Errorf("no step %q in the report", step)
 		}
@@ -195,6 +210,31 @@ func startBroken(t *testing.T, proxy string, rewrite func(r *http.Request, admin
 	return broken.URL
 }
 
+// watcher keeps the output of the load client, and calls stop when it has
+// everything in want.
+type watcher struct {
+	mu   sync.Mutex
+	out  strings.Builder
+	want []string
+	stop func()
+}
+
+func (w *watcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.out.Write(p)
+	if !slices.ContainsFunc(w.want, func(want string) bool { return !strings.Contains(w.out.String(), want) }) {
+		w.stop()
+	}
+	return len(p), nil
+}
+
+func (w *watcher) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.String()
+}
+
 func TestRun_FindsMistakes(t *testing.T) {
 	mock := startMock(t)
 	isZone := regexp.MustCompile(`^/dnszone/\d+$`)
@@ -205,7 +245,7 @@ func TestRun_FindsMistakes(t *testing.T) {
 		want    []string
 	}{
 		{"every token reads a zone as the admin", func(r *http.Request, admin string) {
-			if r.Method == http.MethodGet && isZone.MatchString(r.URL.Path) {
+			if r.Method == http.MethodGet && r.Header.Get("AccessKey") != "" && isZone.MatchString(r.URL.Path) {
 				r.Header.Set("AccessKey", admin)
 			}
 		}, nil, []string{"get zone: LEAK: the token sees another record"}},
@@ -231,6 +271,33 @@ func TestRun_FindsMistakes(t *testing.T) {
 				r.URL.RawQuery = "search=nothing"
 			}
 		}, nil, []string{"admin: list zones: wrong number of zones"}},
+		{"a deleted permission still works", func(r *http.Request, admin string) {
+			if r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/permissions/") {
+				r.Method, r.URL.Path = http.MethodGet, "/health"
+			}
+		}, func(resp *http.Response) {
+			if resp.Request.URL.Path == "/health" && resp.Request.Header.Get("AccessKey") != "" {
+				resp.StatusCode = http.StatusNoContent
+				resp.Body = http.NoBody
+				resp.Header.Del("Content-Length")
+			}
+		}, []string{"refused: deleted permission: status 200 instead of 403"}},
+		{"a token sees no records", nil, func(resp *http.Response) {
+			if resp.Request.Method == http.MethodGet && isZone.MatchString(resp.Request.URL.Path) && resp.StatusCode == http.StatusOK {
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body = io.NopCloser(strings.NewReader(strings.Replace(string(body), `"Records"`, `"NoRecords"`, 1)))
+				resp.ContentLength = -1
+				resp.Header.Del("Content-Length")
+			}
+		}, []string{"new token: record is missing"}},
+		{"a permission without its limit to names", nil, func(resp *http.Response) {
+			if resp.Request.Method == http.MethodGet && resp.Request.URL.Path == "/admin/api/whoami" {
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body = io.NopCloser(strings.NewReader(strings.ReplaceAll(string(body), "record_names", "no_names")))
+				resp.ContentLength = -1
+				resp.Header.Del("Content-Length")
+			}
+		}, []string{"whoami: another permission"}},
 		{"errors do not hide a leak", func(r *http.Request, admin string) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/records") && r.Method == http.MethodPut:
@@ -244,7 +311,13 @@ func TestRun_FindsMistakes(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			proxy, metrics := startProxy(t, mock)
-			code, out := runClient(t, "-proxy", startBroken(t, proxy, tt.rewrite, tt.modify), "-mock", mock, "-metrics", metrics)
+			// Until the mistakes are found: a slow machine needs more time
+			ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+			defer stop()
+			found := &watcher{want: tt.want, stop: stop}
+			code := run(ctx, []string{"-duration", "1m", "-workers", "4", "-zones", "3", "-records", "2",
+				"-proxy", startBroken(t, proxy, tt.rewrite, tt.modify), "-mock", mock, "-metrics", metrics}, found, found)
+			out := found.String()
 			live, report, _ := strings.Cut(out, " wrong answers\n")
 			for _, want := range tt.want {
 				if code != 1 || !regexp.MustCompile(`(?m)^WRONG after \d+ s: `+want).MatchString(live) ||
@@ -271,13 +344,49 @@ func TestRun_CannotStart(t *testing.T) {
 	for name, args := range map[string][]string{
 		"unknown flag": {"-nonsense"},
 		"no clients":   {"-workers", "0"},
+		"one zone":     {"-zones", "1"},
 		"many zones":   {"-zones", "1001"},
+		"many records": {"-records", "401"},
 		"many clients": {"-zones", "2", "-workers", "1001"},
 		"no mockbunny": {"-mock", "http://127.0.0.1:1"},
 		"no proxy":     {"-mock", mock, "-proxy", "http://127.0.0.1:1"},
 	} {
 		if code, out := runClient(t, args...); code != 2 || out == "" {
 			t.Errorf("%s: exit code %d, output %q", name, code, out)
+		}
+	}
+}
+
+// TestLimits checks the client's own idea of what a token may see.
+func TestLimits(t *testing.T) {
+	dev := limits{types: []string{"MX"}, dev: true}
+	for _, tt := range []struct {
+		limits limits
+		record record
+		want   bool
+	}{
+		{dev, record{Type: 4, Name: "dev.x"}, true},
+		{dev, record{Type: 4, Name: "x"}, false},
+		{dev, record{Type: 3, Name: "dev.x"}, false},
+		{limits{types: []string{"MX"}}, record{Type: 4, Name: "x"}, true},
+	} {
+		if got := tt.limits.allow(tt.record); got != tt.want {
+			t.Errorf("%+v allows %+v: %v, want %v", tt.limits, tt.record, got, tt.want)
+		}
+	}
+
+	z := &zone{limits: dev, seeds: []record{{Type: 4, Name: "dev.seed4", Value: seedValue}, {Type: 4, Name: "seed4", Value: seedValue}}}
+	seen, mine := record{ID: 1, Type: 4, Name: "dev.seed4", Value: seedValue}, record{ID: 2, Type: 4, Name: "dev.w", Value: "v"}
+	for want, records := range map[string][]record{
+		"":                                     {seen, mine},
+		"wrong number of records":              {mine},
+		"record is missing":                    {seen},
+		"wrong number of records:":             {{ID: 1, Type: 4, Name: "dev.seed4", Value: "changed"}, mine},
+		"LEAK: the token sees another record":  {seen, mine, {Type: 4, Name: "seed4"}},
+		"LEAK: the token sees another record:": {seen, mine, {Type: 99, Name: "dev.x"}},
+	} {
+		if err := z.sees(records, 2, "v"); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: got %v, want %q", records, err, want)
 		}
 	}
 }
@@ -336,7 +445,8 @@ func TestProxyState_NoMetrics(t *testing.T) {
 func TestStats_Begin(t *testing.T) {
 	s := newStats(io.Discard)
 	s.begin()
-	s.add("step", time.Millisecond, nil)
+	s.add("slow step", time.Minute, nil, true)
+	s.add("step", time.Millisecond, nil, false)
 	if h, seconds := s.interval(); h.count != 1 || seconds > 60 {
 		t.Errorf("%d requests in %v seconds", h.count, seconds)
 	}
