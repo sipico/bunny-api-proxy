@@ -123,6 +123,9 @@ func TestRun_AllAnswersRight(t *testing.T) {
 	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record", "list after delete",
 		"refused: other type", "refused: other zone", "refused: unknown key", "refused: deleted token",
 		"client leaves early", "health and ready", "refused: no key", "refused: admin API", "refused: admin only",
+		"refused: no such route", "refused: slash at the end",
+		"types: add", "types: add with POST", "types: list records", "types: update", "types: get zone", "types: delete",
+		"refused: add other type or name", "not found: update other type or name", "not found: delete other type or name",
 		"refused: broken JSON", "refused: no value", "refused: unknown field", "refused: ID not a number", "refused: too large",
 		"not found: zone", "not found: record", "not found: hidden record", "not found: token", "not found: deleted zone",
 		"admin: create token", "new token", "whoami", "admin: token details", "admin: list tokens", "admin: delete token",
@@ -301,6 +304,39 @@ func TestRun_CannotStart(t *testing.T) {
 	} {
 		if code, out := runClient(t, args...); code != 2 || out == "" {
 			t.Errorf("%s: exit code %d, output %q", name, code, out)
+		}
+	}
+}
+
+// TestLimits checks the client's own idea of what a token may see.
+func TestLimits(t *testing.T) {
+	dev := limits{types: []string{"MX"}, dev: true}
+	for _, tt := range []struct {
+		limits limits
+		record record
+		want   bool
+	}{
+		{dev, record{Type: 4, Name: "dev.x"}, true},
+		{dev, record{Type: 4, Name: "x"}, false},
+		{dev, record{Type: 3, Name: "dev.x"}, false},
+		{limits{types: []string{"MX"}}, record{Type: 4, Name: "x"}, true},
+	} {
+		if got := tt.limits.allow(tt.record); got != tt.want {
+			t.Errorf("%+v allows %+v: %v, want %v", tt.limits, tt.record, got, tt.want)
+		}
+	}
+
+	z := &zone{limits: dev, seeds: []record{{Type: 4, Name: "dev.seed4"}, {Type: 4, Name: "seed4"}}}
+	seen, mine := record{ID: 1, Type: 4, Name: "dev.seed4"}, record{ID: 2, Type: 4, Name: "dev.w", Value: "v"}
+	for want, records := range map[string][]record{
+		"":                                     {seen, mine},
+		"wrong number of records":              {mine},
+		"record is missing":                    {seen},
+		"LEAK: the token sees another record":  {seen, mine, {Type: 4, Name: "seed4"}},
+		"LEAK: the token sees another record:": {seen, mine, {Type: 99, Name: "dev.x"}},
+	} {
+		if err := z.sees(records, 2, "v"); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: got %v, want %q", records, err, want)
 		}
 	}
 }

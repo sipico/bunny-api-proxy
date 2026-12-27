@@ -65,7 +65,6 @@ func (l *load) mistakes(ctx context.Context, z *zone) error {
 	requests := []request{
 		{step: "refused: no key", method: http.MethodGet, path: "/dnszone", status: http.StatusUnauthorized},
 		{step: "refused: admin API", method: http.MethodGet, path: "/admin/api/tokens", key: z.token, status: http.StatusForbidden},
-		{step: "refused: admin only", method: http.MethodGet, path: zonePath(z) + "/export", key: z.token, status: http.StatusForbidden},
 		{step: "refused: broken JSON", method: http.MethodPut, path: records, key: z.token, body: text(`{"Type":3,`), status: http.StatusBadRequest},
 		{step: "refused: no value", method: http.MethodPut, path: records, key: z.token,
 			body: record{Type: typeTXT, Name: "_acme-challenge"}, status: http.StatusBadRequest},

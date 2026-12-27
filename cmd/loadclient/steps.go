@@ -22,7 +22,11 @@ type zone struct {
 	domain string
 	token  string
 	hidden int64 // ID of a record that the token may not see, 0 if there is none
-	other  *zone // another zone, which the token may not use
+	other  *zone // another zone, which the tokens may not use
+
+	seeds      []record // one or more of every type
+	typesToken string   // a second token, with other limits
+	limits     limits
 }
 
 // Record types of bunny.net.
@@ -113,6 +117,18 @@ func (l *load) setup(ctx context.Context) error {
 		if err := l.makeZone(ctx, z); err != nil {
 			return err
 		}
+		if l.direct {
+			continue
+		}
+		z.limits = profiles[i%len(profiles)]
+		z.seeds = seeds()
+		for n := range z.seeds {
+			seed := &z.seeds[n]
+			if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: fmt.Sprintf("/admin/zones/%d/records", z.id),
+				body: *seed, status: http.StatusCreated, answer: seed}); err != nil {
+				return fmt.Errorf("making a record in mockbunny: %w", err)
+			}
+		}
 		for n := range l.records {
 			var made record
 			if err := l.send(ctx, l.mock, request{method: http.MethodPost, path: fmt.Sprintf("/admin/zones/%d/records", z.id),
@@ -155,6 +171,9 @@ func (l *load) setup(ctx context.Context) error {
 		if z.token, err = l.createToken(ctx, l.admin, scopedToken(z)); err != nil {
 			return fmt.Errorf("creating a scoped token: %w", err)
 		}
+		if z.typesToken, err = l.createToken(ctx, l.admin, z.limits.token(z)); err != nil {
+			return fmt.Errorf("creating a scoped token: %w", err)
+		}
 	}
 	return nil
 }
@@ -194,7 +213,7 @@ func (l *load) cycle(ctx context.Context, worker, n int) {
 	z := &l.zone[worker%len(l.zone)]
 	err := l.challenge(ctx, z, worker, n)
 	if !l.direct {
-		err = cmp.Or(err, l.refusals(ctx, z))
+		err = cmp.Or(err, l.refusals(ctx, z), l.typeSteps(ctx, z, worker, n), l.routeSteps(ctx, z, worker, n))
 		if (n+worker)%othersEvery == 0 { // not all workers at the same time
 			err = cmp.Or(err, l.otherSteps(ctx, z, worker, n))
 		}
@@ -319,20 +338,20 @@ func (l *load) onlyZone(zones zoneList, z *zone) error {
 }
 
 // allZones checks that an admin sees every zone of this run, with the records
-// that scoped tokens may not see.
+// that were there from the start.
 func (l *load) allZones(zones zoneList) error {
 	if len(zones.Items) != l.zones {
 		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of %d", len(zones.Items), l.zones)}
 	}
 	for _, z := range zones.Items {
-		hidden := 0
+		found := 0
 		for _, r := range z.Records {
-			if r.Type == typeA {
-				hidden++
+			if isSeed(r) || strings.HasPrefix(r.Name, "host") {
+				found++
 			}
 		}
-		if hidden != l.records {
-			return &wrongAnswer{"wrong number of A records", fmt.Sprintf("%d instead of %d in %s", hidden, l.records, z.Domain)}
+		if expected := l.records + 2*len(recordTypes); found != expected {
+			return &wrongAnswer{"wrong number of records", fmt.Sprintf("%d instead of %d in %s", found, expected, z.Domain)}
 		}
 	}
 	return nil
