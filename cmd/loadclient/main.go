@@ -39,6 +39,7 @@ type options struct {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second Ctrl-C ends it at once
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
@@ -54,7 +55,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.key, "key", "load-test-key", "BUNNY_API_KEY of the proxy and mockbunny; never a real key")
 	fs.BoolVar(&o.direct, "direct", false, "send the DNS requests to mockbunny, without the proxy")
 	fs.IntVar(&o.workers, "workers", 32, "number of clients at the same time")
-	fs.IntVar(&o.zones, "zones", 32, "number of zones")
+	fs.IntVar(&o.zones, "zones", 32, "number of zones, at most 1000")
 	fs.IntVar(&o.records, "records", 20, "number of records in each zone that the scoped tokens may not see")
 	fs.Float64Var(&o.rate, "rate", 0, "requests per second of all clients together; 0 is as fast as possible")
 	fs.DurationVar(&o.duration, "duration", time.Minute, "how long")
@@ -62,13 +63,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if o.workers < 1 || o.zones < 1 || o.records < 0 || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
-		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -zones, -duration and -interval must be above 0, -records and -rate not below 0") //nolint:errcheck // nothing to do if stderr fails
+	if o.workers < 1 || o.zones < 1 || o.zones > maxZones || o.records < 0 || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
+		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -zones, -duration and -interval must be above 0, -records and -rate not below 0, -zones at most", maxZones) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
 
-	l := &load{options: o, stats: newStats(), client: &http.Client{
-		Timeout: time.Minute, // the proxy answers within 30 seconds
+	l := &load{options: o, stats: newStats(stdout), client: &http.Client{
+		Timeout: 35 * time.Second, // the proxy answers within 30
 		Transport: &http.Transport{
 			MaxIdleConns:        o.workers + 1,
 			MaxIdleConnsPerHost: o.workers + 1,
@@ -79,13 +80,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
-	l.drive(ctx, stdout)
-	if err := l.stats.report(stdout); err != nil {
+	l.drive(ctx)
+	if err := l.stats.report(); err != nil {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 1
 	}
 	return 0
 }
+
+// maxZones is what fits in one page of the zone list.
+const maxZones = 1000
 
 // load is one run.
 type load struct {
@@ -94,18 +98,22 @@ type load struct {
 	stats  *stats
 	ticket chan struct{} // one per request with -rate, else nil
 
-	admin string // admin token
-	zone  []zone
+	prefix string // of the domains of this run
+	admin  string // admin token
+	zone   []zone
 }
 
 // drive runs the clients for the duration, and writes a line per interval.
-func (l *load) drive(ctx context.Context, out io.Writer) {
-	ctx, cancel := context.WithTimeout(ctx, l.duration)
+func (l *load) drive(ctx context.Context) {
+	start := time.Now()
+	end := start.Add(l.duration)
+	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 
 	var wg sync.WaitGroup
 	if l.rate > 0 {
-		l.ticket = make(chan struct{}, l.workers)
+		// Enough for 20 ms, because sellTickets does not run exactly on time
+		l.ticket = make(chan struct{}, l.workers+int(l.rate/50))
 		wg.Go(func() { l.sellTickets(ctx) })
 	}
 	for id := range l.workers {
@@ -116,19 +124,20 @@ func (l *load) drive(ctx context.Context, out io.Writer) {
 		})
 	}
 
-	start := time.Now()
-	_, _ = fmt.Fprintf(out, "%8s %8s %8s %8s %8s %6s | %s\n", "seconds", "req/s", "p50 ms", "p99 ms", "max ms", "wrong", proxyHeader) //nolint:errcheck // the summary fails too
+	l.stats.printf("%8s %8s %8s %8s %8s %6s | %s\n", "seconds", "right/s", "p50 ms", "p99 ms", "max ms", "wrong", proxyHeader)
 	ticker := time.NewTicker(l.interval)
 	defer ticker.Stop()
 	line := func() {
 		sample, seconds := l.stats.interval()
-		_, _ = fmt.Fprintf(out, "%8.0f %8.0f %8.1f %8.1f %8.1f %6d | %s\n", time.Since(start).Seconds(), //nolint:errcheck // the summary fails too
+		l.stats.printf("%8.0f %8.0f %8.1f %8.1f %8.1f %6d | %s\n", time.Since(start).Seconds(),
 			float64(sample.count)/seconds, sample.quantile(0.5), sample.quantile(0.99), sample.max, l.stats.wrongCount(), l.proxyState())
 	}
 	for ctx.Err() == nil {
 		select {
 		case <-ticker.C:
-			line()
+			if time.Until(end) > l.interval/2 { // else the last line has it
+				line()
+			}
 		case <-ctx.Done():
 		}
 	}
@@ -138,7 +147,7 @@ func (l *load) drive(ctx context.Context, out io.Writer) {
 
 // sellTickets hands out one ticket per request, at the wanted rate. It catches
 // up after a short delay of its own. If the clients are too slow, it does not
-// save up requests for later: req/s in the report is then below the rate.
+// save up requests for later: right/s in the report is then below the rate.
 func (l *load) sellTickets(ctx context.Context) {
 	start := time.Now()
 	for sold := 0.0; ; {

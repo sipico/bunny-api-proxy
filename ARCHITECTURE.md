@@ -151,6 +151,7 @@ kill $PROXY $MOCK
 
 - `-duration 5h -interval 5m` finds slow leaks: memory, goroutines and open files must not keep growing.
 - `-direct` sends the same DNS requests to mockbunny alone. The proxy sends up to a few requests to mockbunny for each one that it gets, so mockbunny must be several times faster, or it is the limit.
+- Run everything on one Linux machine, as above. Elsewhere, the proxy can run out of ports for connections to mockbunny ([issue 586](https://github.com/sipico/bunny-api-proxy/issues/586)), and answers `502`.
 - The log of the proxy has about 1 KB per request. Do not keep it for a long run.
 
 ## MVP Scope

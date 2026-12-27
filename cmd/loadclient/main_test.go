@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,12 +42,34 @@ func startMock(t *testing.T) string {
 	return server.URL
 }
 
-// startProxy builds the real proxy and starts it in front of mockURL.
+// proxyBinary builds the real proxy, once for all tests.
+var proxyBinary = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("go", "build", "-o", binaryDir, "../bunny-api-proxy").CombinedOutput()
+	if err != nil {
+		err = fmt.Errorf("go build: %w\n%s", err, out)
+	}
+	return filepath.Join(binaryDir, "bunny-api-proxy"), err
+})
+
+var binaryDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "loadclient")
+	if err != nil {
+		panic(err)
+	}
+	binaryDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// startProxy starts the real proxy in front of mockURL.
 func startProxy(t *testing.T, mockURL string) (proxyURL, metricsURL string) {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "bunny-api-proxy")
-	if out, err := exec.Command("go", "build", "-o", binary, "../bunny-api-proxy").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	binary, err := proxyBinary()
+	if err != nil {
+		t.Fatal(err)
 	}
 	addr, metricsAddr := freeAddr(t), freeAddr(t)
 	cmd := exec.Command(binary)
@@ -94,7 +120,7 @@ func TestRun_AllAnswersRight(t *testing.T) {
 	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
 		t.Fatalf("exit code %d, output:\n%s", code, out)
 	}
-	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record",
+	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record", "list after delete",
 		"refused: other type", "refused: other zone", "refused: unknown key", "refused: deleted token",
 		"admin: list zones", "admin: create token", "new token", "admin: delete token", "client leaves early"} {
 		if !strings.Contains(out, "\n"+step+" ") {
@@ -129,25 +155,28 @@ func TestRun_Rate(t *testing.T) {
 	}
 }
 
-// TestRun_FindsLeak puts something between the client and the proxy that lets
-// every token read a zone as the admin, as a bug in the proxy would.
-func TestRun_FindsLeak(t *testing.T) {
-	mock := startMock(t)
-	proxy, metrics := startProxy(t, mock)
+// startBroken starts something between the client and the proxy that makes
+// mistakes, as a bug in the proxy would. rewrite can change a request, given
+// the token of the admin; modify can change an answer.
+func startBroken(t *testing.T, proxy string, rewrite func(r *http.Request, admin string), modify func(*http.Response)) string {
+	t.Helper()
 	target, err := url.Parse(proxy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var admin atomic.Value
 	admin.Store("")
-	forward := &httputil.ReverseProxy{
+	broken := httptest.NewServer(&httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
-			if token, _ := admin.Load().(string); token != "" && r.In.Method == http.MethodGet && strings.HasPrefix(r.In.URL.Path, "/dnszone/") {
-				r.Out.Header.Set("AccessKey", token)
+			if token, _ := admin.Load().(string); token != "" && rewrite != nil {
+				rewrite(r.Out, token)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if modify != nil {
+				modify(resp)
+			}
 			if resp.Request.URL.Path != "/admin/api/tokens" || admin.Load() != "" {
 				return nil
 			}
@@ -160,13 +189,70 @@ func TestRun_FindsLeak(t *testing.T) {
 			admin.Store(made.Token)
 			return err
 		},
-	}
-	broken := httptest.NewServer(forward)
+		ErrorLog: log.New(io.Discard, "", 0), // clients that leave early
+	})
 	t.Cleanup(broken.Close)
+	return broken.URL
+}
 
-	code, out := runClient(t, "-proxy", broken.URL, "-mock", mock, "-metrics", metrics)
-	if code != 1 || !strings.Contains(out, `LEAK: the token sees the record "host`) {
-		t.Errorf("exit code %d, output:\n%s", code, out)
+func TestRun_FindsMistakes(t *testing.T) {
+	mock := startMock(t)
+	isZone := regexp.MustCompile(`^/dnszone/\d+$`)
+	for _, tt := range []struct {
+		name    string
+		rewrite func(r *http.Request, admin string)
+		modify  func(*http.Response)
+		want    []string
+	}{
+		{"every token reads a zone as the admin", func(r *http.Request, admin string) {
+			if r.Method == http.MethodGet && isZone.MatchString(r.URL.Path) {
+				r.Header.Set("AccessKey", admin)
+			}
+		}, nil, []string{"get zone: LEAK: the token sees another record"}},
+		{"every token lists the zones as the admin", func(r *http.Request, admin string) {
+			if r.URL.Path == "/dnszone" {
+				r.URL.RawQuery = ""
+				r.Header.Set("AccessKey", admin)
+			}
+		}, nil, []string{"find zone: LEAK: the token sees another zone"}},
+		{"a delete does nothing", func(r *http.Request, _ string) {
+			if r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/records/") {
+				r.Method, r.URL.Path = http.MethodGet, "/health"
+			}
+		}, func(resp *http.Response) {
+			if resp.Request.URL.Path == "/health" {
+				resp.StatusCode = http.StatusNoContent
+				resp.Body = http.NoBody
+				resp.Header.Del("Content-Length")
+			}
+		}, []string{"list after delete: deleted record is still there"}},
+		{"the admin sees no zones", func(r *http.Request, admin string) {
+			if r.URL.Path == "/dnszone" && r.Header.Get("AccessKey") == admin {
+				r.URL.RawQuery = "search=nothing"
+			}
+		}, nil, []string{"admin: list zones: wrong number of zones"}},
+		{"errors do not hide a leak", func(r *http.Request, admin string) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/records") && r.Method == http.MethodPut:
+				if rand.IntN(2) == 0 {
+					r.URL.Path = "/nothing"
+				}
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/records"):
+				r.Header.Set("AccessKey", admin)
+			}
+		}, nil, []string{"add record: status 400 instead of 201", "list records: LEAK: the token sees another record"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy, metrics := startProxy(t, mock)
+			code, out := runClient(t, "-proxy", startBroken(t, proxy, tt.rewrite, tt.modify), "-mock", mock, "-metrics", metrics)
+			live, report, _ := strings.Cut(out, " wrong answers\n")
+			for _, want := range tt.want {
+				if code != 1 || !regexp.MustCompile(`(?m)^WRONG after \d+ s: `+want).MatchString(live) ||
+					!regexp.MustCompile(`(?m)^ +\d+  `+want+`$`).MatchString(report) {
+					t.Errorf("exit code %d, want 1 and %q in:\n%s", code, want, out)
+				}
+			}
+		})
 	}
 }
 
@@ -185,6 +271,7 @@ func TestRun_CannotStart(t *testing.T) {
 	for name, args := range map[string][]string{
 		"unknown flag": {"-nonsense"},
 		"no clients":   {"-workers", "0"},
+		"many zones":   {"-zones", "1001"},
 		"no mockbunny": {"-mock", "http://127.0.0.1:1"},
 		"no proxy":     {"-mock", mock, "-proxy", "http://127.0.0.1:1"},
 	} {
@@ -245,7 +332,7 @@ func TestProxyState_NoMetrics(t *testing.T) {
 }
 
 func TestReport_NoRequests(t *testing.T) {
-	if err := newStats().report(io.Discard); err == nil {
+	if err := newStats(io.Discard).report(); err == nil {
 		t.Error("a run without requests counts as good")
 	}
 }

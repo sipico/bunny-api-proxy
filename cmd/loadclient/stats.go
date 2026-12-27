@@ -50,27 +50,61 @@ func (h *histogram) quantile(part float64) float64 {
 	return h.max
 }
 
-// maxExamples is how many different wrong answers the report shows.
-const maxExamples = 10
+// wrongAnswer says what is wrong with an answer. There are only a few kinds,
+// for example "status 502 instead of 200"; the details can be anything.
+type wrongAnswer struct{ kind, details string }
 
-// stats collects the results of all clients.
+func (w *wrongAnswer) Error() string { return w.kind + ": " + w.details }
+
+// stats collects the results of all clients, and writes the report. The times
+// are those of the right answers: an error can come much faster.
 type stats struct {
 	mu       sync.Mutex
+	out      io.Writer
+	writeErr error // the first
 	steps    map[string]*histogram
 	recent   histogram // since the last call of interval
+	start    time.Time
 	since    time.Time
 	wrong    int
-	examples []string
+	problems map[string]int // number of wrong answers per step and kind
 }
 
-func newStats() *stats {
-	return &stats{steps: map[string]*histogram{}, since: time.Now()}
+func newStats(out io.Writer) *stats {
+	now := time.Now()
+	return &stats{out: out, steps: map[string]*histogram{}, problems: map[string]int{}, start: now, since: now}
 }
 
-// add counts a request, and what was wrong with its answer, if anything.
+func (s *stats) printf(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.printfLocked(format, args...)
+}
+
+func (s *stats) printfLocked(format string, args ...any) {
+	if _, err := fmt.Fprintf(s.out, format, args...); err != nil && s.writeErr == nil {
+		s.writeErr = err
+	}
+}
+
+// add counts a request, and what was wrong with its answer, if anything. It
+// shows the first problem of each kind at once: a long run may be ended before
+// its report.
 func (s *stats) add(step string, d time.Duration, problem error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if problem != nil {
+		kind := "no answer"
+		if w, ok := errors.AsType[*wrongAnswer](problem); ok {
+			kind = w.kind
+		}
+		s.wrong++
+		s.problems[step+": "+kind]++
+		if s.problems[step+": "+kind] == 1 {
+			s.printfLocked("WRONG after %.0f s: %s: %v\n", time.Since(s.start).Seconds(), step, problem)
+		}
+		return
+	}
 	h := s.steps[step]
 	if h == nil {
 		h = &histogram{}
@@ -78,15 +112,10 @@ func (s *stats) add(step string, d time.Duration, problem error) {
 	}
 	h.add(d)
 	s.recent.add(d)
-	if problem != nil {
-		s.wrong++
-		if len(s.examples) < maxExamples {
-			s.examples = append(s.examples, step+": "+problem.Error())
-		}
-	}
 }
 
-// interval returns the requests since its last call, and that time in seconds.
+// interval returns the right answers since its last call, and that time in
+// seconds.
 func (s *stats) interval() (h histogram, seconds float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -104,23 +133,22 @@ func (s *stats) wrongCount() int {
 
 // report writes the totals per step. It returns an error if an answer was
 // wrong, or if there was none at all.
-func (s *stats) report(out io.Writer) error {
+func (s *stats) report() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var b strings.Builder
-	total := 0
-	fmt.Fprintf(&b, "\n%-28s %10s %8s %8s %8s\n", "step", "requests", "p50 ms", "p99 ms", "max ms")
+	total := s.wrong
+	s.printfLocked("\n%-28s %10s %8s %8s %8s\n", "step", "right", "p50 ms", "p99 ms", "max ms")
 	for _, step := range slices.Sorted(maps.Keys(s.steps)) {
 		h := s.steps[step]
 		total += h.count
-		fmt.Fprintf(&b, "%-28s %10d %8.1f %8.1f %8.1f\n", step, h.count, h.quantile(0.5), h.quantile(0.99), h.max)
+		s.printfLocked("%-28s %10d %8.1f %8.1f %8.1f\n", step, h.count, h.quantile(0.5), h.quantile(0.99), h.max)
 	}
-	fmt.Fprintf(&b, "\n%d requests, %d wrong answers\n", total, s.wrong)
-	for _, example := range s.examples {
-		fmt.Fprintf(&b, "  %s\n", example)
+	s.printfLocked("\n%d requests, %d wrong answers\n", total, s.wrong)
+	for _, problem := range slices.Sorted(maps.Keys(s.problems)) {
+		s.printfLocked("%10d  %s\n", s.problems[problem], problem)
 	}
-	if _, err := io.WriteString(out, b.String()); err != nil {
-		return err
+	if s.writeErr != nil {
+		return s.writeErr
 	}
 	if total == 0 {
 		return errors.New("no request was sent")
