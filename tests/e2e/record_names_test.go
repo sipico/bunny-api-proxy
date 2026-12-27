@@ -63,8 +63,8 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 		{"-x", "refused", false}, {"_", "refused", false}, {"_-x", "refused", false}, {"-", "refused", false}, {"__", "refused", false},
 		{"__-x", "refused", false}, {"a.-b", "refused", false}, {"a._", "refused", false}, {"a._-b", "refused", false},
 		{"-a.b", "refused", false}, {"_.a", "refused", false},
-		// Spaces and the name of the zone are removed before that check.
-		{"- x", "refused", false}, {"-x." + zone.Domain, "refused", false}, {"_." + zone.Domain + ".", "refused", false},
+		// The same with spaces, which are removed before that check, and with the name of the zone.
+		{" -x", "refused", false}, {"_ ", "refused", false}, {"-x." + zone.Domain, "refused", false}, {"_." + zone.Domain + ".", "refused", false},
 		{"x-", "x-", true}, {"x_", "x_", true}, {"x-_", "x-_", true}, {"__x", "__x", true}, {"a.b-", "a.b-", true}, {"a-.b", "a-.b", true},
 		{"*-x", "*-x", false}, {"_*", "_*", false},
 	} {
