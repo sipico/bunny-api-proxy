@@ -1346,3 +1346,91 @@ func TestTokenResponses_IncludeExpiresAt(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateToken_Refusals sends two series of requests, for an admin token and
+// for a scoped token. In each case the mistake that the case before it reported
+// is corrected, and the later ones are still there. So the order of the checks
+// is tested too. A refused request gets one answer and stores nothing.
+func TestCreateToken_Refusals(t *testing.T) {
+	t.Parallel()
+	const past = `"expires_at":"2001-01-01T00:00:00Z"`
+	master := func(ctx context.Context) context.Context { return auth.WithMasterKey(ctx, true) }
+	scoped := func(ctx context.Context) context.Context {
+		return auth.WithToken(ctx, &storage.Token{ID: 2})
+	}
+	admin := func(ctx context.Context) context.Context { return auth.WithAdmin(ctx, true) }
+
+	tests := []struct {
+		name       string
+		caller     func(context.Context) context.Context
+		configured bool // an admin token exists
+		body       string
+		status     int
+		answer     APIError
+	}{
+		// An admin token.
+		{"admin token without a name", scoped, true, `{"is_admin":true,"record_names":[],` + past + `}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Token name is required"}},
+		{"admin token that expires", scoped, true, `{"name":"n","is_admin":true,"record_names":[],` + past + `}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "expires_at is only supported for scoped tokens", Hint: "Omit expires_at for admin tokens; revoke them by deleting them instead."}},
+		{"admin token with names", scoped, true, `{"name":"n","is_admin":true,"record_names":[]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "record_names is only supported for scoped tokens", Hint: "Admin tokens have full access."}},
+		{"admin token by a scoped token", scoped, true, `{"name":"n","is_admin":true}`,
+			http.StatusForbidden, APIError{Error: ErrCodeAdminRequired, Message: "Admin token required to manage tokens"}},
+
+		// A scoped token. The callers are the ones who may not create it, until
+		// the check of the caller is done.
+		{"no name", master, false, `{` + past + `}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Token name is required"}},
+		{"expiry in the past", master, false, `{"name":"n",` + past + `}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "expires_at must be in the future", Hint: "Omit expires_at for a token that never expires."}},
+		{"scoped token before the first admin", master, false, `{"name":"n"}`,
+			http.StatusUnprocessableEntity, APIError{Error: ErrCodeNoAdminTokenExists, Message: "No admin token exists. Create an admin token first.", Hint: "During bootstrap, you must create an admin token (is_admin: true) first."}},
+		{"by the master key", master, true, `{"name":"n"}`,
+			http.StatusUnauthorized, APIError{Error: ErrCodeInvalidCredentials, Message: "Invalid token"}},
+		{"by a scoped token", scoped, true, `{"name":"n"}`,
+			http.StatusForbidden, APIError{Error: ErrCodeAdminRequired, Message: "Admin token required to manage tokens"}},
+		{"no zones", admin, true, `{"name":"n"}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Scoped tokens require at least one zone"}},
+		{"zone 0", admin, true, `{"name":"n","zones":[1,1,0]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Zone IDs must be greater than 0"}},
+		{"no actions", admin, true, `{"name":"n","zones":[1,1]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Scoped tokens require at least one action"}},
+		{"no record types", admin, true, `{"name":"n","zones":[1,1],"actions":["x"]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Scoped tokens require at least one record type"}},
+		{"wrong action", admin, true, `{"name":"n","zones":[1,1],"actions":["x"],"record_types":["TXT"]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: `Invalid action: "x"`, Hint: "Valid actions are: " + strings.Join(auth.ValidActionsList(), ", ")}},
+		{"zone twice", admin, true, `{"name":"n","zones":[1,1],"actions":["list_records"],"record_types":["TXT"]}`,
+			http.StatusBadRequest, APIError{Error: ErrCodeInvalidRequest, Message: "Zone 1 is in the list more than once", Hint: "List each zone once."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			store := &mockstore.MockStorage{
+				HasAnyAdminTokenFunc: func(context.Context) (bool, error) { return tt.configured, nil },
+				CreateTokenWithPermissionsFunc: func(context.Context, string, bool, string, *time.Time, []*storage.Permission) (*storage.Token, error) {
+					t.Error("the token was stored")
+					return nil, errDatabase
+				},
+				CreateFirstAdminTokenFunc: func(context.Context, string, string) (*storage.Token, error) {
+					t.Error("the admin token was stored")
+					return nil, errDatabase
+				},
+			}
+			h := NewHandler(store, nil, slog.New(slog.DiscardHandler))
+			h.SetBootstrapService(auth.NewBootstrapService(store, "master"))
+
+			req := httptest.NewRequest(http.MethodPost, "/admin/api/tokens", strings.NewReader(tt.body))
+			w := httptest.NewRecorder()
+			h.HandleCreateUnifiedToken(w, req.WithContext(tt.caller(req.Context())))
+
+			var answer APIError
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("not one JSON answer: %v: %s", err, w.Body)
+			}
+			if w.Code != tt.status || answer != tt.answer {
+				t.Errorf("got %d %+v, want %d %+v", w.Code, answer, tt.status, tt.answer)
+			}
+		})
+	}
+}
