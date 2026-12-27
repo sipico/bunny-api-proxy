@@ -148,8 +148,8 @@ func (s *Server) AddZone(domain string) int64 {
 
 // AddZoneWithRecords adds a zone with the given pre-populated records.
 // Returns the zone ID. The records get their IDs in the given order, also in
-// the caller's slice. Their names are not checked or changed, except "@". This
-// method is thread-safe.
+// the caller's slice, and a shared TTL (see useSharedTTL). Their names are not
+// checked or changed, except "@". This method is thread-safe.
 func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 	id := s.AddZone(domain)
 
@@ -170,6 +170,7 @@ func (s *Server) AddZoneWithRecords(domain string, records []Record) int64 {
 		if records[i].Name == "@" {
 			records[i].Name = ""
 		}
+		records[i].useSharedTTL(records[:i])
 	}
 	zone.insertRecords(records...)
 	zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}

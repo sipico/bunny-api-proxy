@@ -92,6 +92,7 @@ func (s *Server) handleAdminCreateRecord(w http.ResponseWriter, r *http.Request)
 		Value: req.Value,
 		TTL:   req.TTL,
 	})
+	record.useSharedTTL(zone.Records)
 	s.state.nextRecordID++
 	zone.insertRecords(record)
 

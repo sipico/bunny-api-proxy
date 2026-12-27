@@ -359,6 +359,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	for i, record := range zone.Records {
 		if record.ID == recordID {
 			req.applyTo(&zone.Records[i])
+			zone.spreadTTL(zone.Records[i])
 
 			// Update zone's DateModified
 			zone.DateModified = MockBunnyTime{Time: time.Now().UTC()}
@@ -436,6 +437,7 @@ func (s *Server) handleAddRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	record := s.newRecord(addRecordRequestInput{Type: typ, Name: name})
 	req.applyTo(&record)
+	record.useSharedTTL(zone.Records)
 	s.state.nextRecordID++
 
 	zone.insertRecords(record)
@@ -718,6 +720,7 @@ func (s *Server) handleImportRecords(w http.ResponseWriter, r *http.Request) {
 
 		// Create record with auto-incrementing ID using shared helper
 		record := s.newRecord(input)
+		record.useSharedTTL(zone.Records)
 		record.LatencyZone = new("DE") // measured, for imported records only
 		s.state.nextRecordID++
 
