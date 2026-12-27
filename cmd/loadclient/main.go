@@ -1,0 +1,192 @@
+// Command loadclient puts load on a proxy that has mockbunny behind it, checks
+// every answer, and shows the memory, goroutines and open files of the proxy.
+//
+//	loadclient -duration 1m                    as fast as 32 clients can
+//	loadclient -duration 1h -rate 500          500 requests per second
+//	loadclient -direct -duration 1m            mockbunny alone: is it the limit?
+//
+// Start mockbunny and the proxy first, both with BUNNY_API_KEY=load-test-key and
+// the proxy with a new database, see "Load Test" in ARCHITECTURE.md.
+//
+// It never puts load on bunny.net: it makes its zones with mockbunny's own test
+// API, and stops if the proxy does not have these zones.
+//
+// Exit codes: 0 all answers were right, 1 some were wrong, 2 it could not run.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// options are the command line flags.
+type options struct {
+	proxy, mock, metrics, key string
+	direct                    bool
+	workers, zones, records   int
+	rate                      float64
+	duration, interval        time.Duration
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second Ctrl-C ends it at once
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var o options
+	fs := flag.NewFlagSet("loadclient", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&o.proxy, "proxy", "http://127.0.0.1:8080", "address of the proxy")
+	fs.StringVar(&o.mock, "mock", "http://127.0.0.1:8081", "address of mockbunny")
+	fs.StringVar(&o.metrics, "metrics", "http://127.0.0.1:9090/metrics", "metrics of the proxy")
+	fs.StringVar(&o.key, "key", "load-test-key", "BUNNY_API_KEY of the proxy and mockbunny; never a real key")
+	fs.BoolVar(&o.direct, "direct", false, "send the DNS requests to mockbunny, without the proxy")
+	fs.IntVar(&o.workers, "workers", 32, "number of clients at the same time")
+	fs.IntVar(&o.zones, "zones", 32, "number of zones, at most 1000")
+	fs.IntVar(&o.records, "records", 20, "number of records in each zone that the scoped tokens may not see")
+	fs.Float64Var(&o.rate, "rate", 0, "requests per second of all clients together; 0 is as fast as possible")
+	fs.DurationVar(&o.duration, "duration", time.Minute, "how long")
+	fs.DurationVar(&o.interval, "interval", 10*time.Second, "time between two lines of the report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if o.workers < 1 || o.zones < 1 || o.zones > maxZones || o.records < 0 || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
+		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -zones, -duration and -interval must be above 0, -records and -rate not below 0, -zones at most", maxZones) //nolint:errcheck // nothing to do if stderr fails
+		return 2
+	}
+	if o.workers > o.zones*maxPerZone {
+		_, _ = fmt.Fprintln(stderr, "loadclient: more than", maxPerZone, "workers per zone") //nolint:errcheck // nothing to do if stderr fails
+		return 2
+	}
+
+	l := &load{options: o, stats: newStats(stdout), client: &http.Client{
+		Timeout: 35 * time.Second, // the proxy answers within 30
+		Transport: &http.Transport{
+			MaxIdleConns:        o.workers + 1,
+			MaxIdleConnsPerHost: o.workers + 1,
+		},
+	}}
+	defer l.client.CloseIdleConnections()
+	if err := l.setup(ctx); err != nil {
+		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
+		return 2
+	}
+	l.drive(ctx)
+	if err := l.stats.report(); err != nil {
+		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
+		return 1
+	}
+	return 0
+}
+
+// What fits in one page of the lists of zones and records. Each worker has one
+// record; half of the page is left for records of cycles that went wrong.
+const (
+	maxZones   = 1000
+	maxPerZone = 500
+)
+
+// load is one run.
+type load struct {
+	options
+	client *http.Client
+	stats  *stats
+	ticket chan struct{} // one per request with -rate, else nil
+
+	prefix string // of the domains of this run
+	admin  string // admin token
+	zone   []zone
+}
+
+// drive runs the clients for the duration, and writes a line per interval.
+func (l *load) drive(ctx context.Context) {
+	start := l.stats.begin()
+	end := start.Add(l.duration)
+	ctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	if l.rate > 0 {
+		// Enough for 20 ms, because sellTickets does not run exactly on time
+		l.ticket = make(chan struct{}, l.workers+int(l.rate/50))
+		wg.Go(func() { l.sellTickets(ctx) })
+	}
+	for id := range l.workers {
+		wg.Go(func() {
+			for n := 0; ctx.Err() == nil; n++ {
+				l.cycle(ctx, id, n)
+			}
+		})
+	}
+
+	l.stats.printf("%8s %8s %8s %8s %8s %6s | %s\n", "seconds", "right/s", "p50 ms", "p99 ms", "max ms", "wrong", proxyHeader)
+	ticker := time.NewTicker(l.interval)
+	defer ticker.Stop()
+	line := func() {
+		sample, seconds := l.stats.interval()
+		l.stats.printf("%8.0f %8.0f %8.1f %8.1f %8.1f %6d | %s\n", time.Since(start).Seconds(),
+			float64(sample.count)/seconds, sample.quantile(0.5), sample.quantile(0.99), sample.max, l.stats.wrongCount(), l.proxyState())
+	}
+	for ctx.Err() == nil {
+		select {
+		case <-ticker.C:
+			if time.Until(end) > l.interval/2 { // else the last line has it
+				line()
+			}
+		case <-ctx.Done():
+		}
+	}
+	wg.Wait()
+	line()
+}
+
+// sellTickets hands out one ticket per request, at the wanted rate. It catches
+// up after a short delay of its own. If the clients are too slow, it does not
+// save up requests for later: right/s in the report is then below the rate.
+func (l *load) sellTickets(ctx context.Context) {
+	start := time.Now()
+	for sold := 0.0; ; {
+		due := time.Since(start).Seconds() * l.rate
+		for ; sold < due; sold++ {
+			select {
+			case l.ticket <- struct{}{}:
+			default: // all clients are busy
+			}
+		}
+		select {
+		case <-time.After(time.Millisecond):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// errStopped means that the run ended before the request was sent.
+var errStopped = errors.New("the run has ended")
+
+// wait returns when the next request may be sent.
+func (l *load) wait(ctx context.Context) error {
+	if l.ticket != nil {
+		select {
+		case <-l.ticket:
+		case <-ctx.Done():
+		}
+	}
+	if ctx.Err() != nil {
+		return errStopped
+	}
+	return nil
+}
