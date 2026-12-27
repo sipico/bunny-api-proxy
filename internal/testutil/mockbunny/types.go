@@ -231,6 +231,9 @@ func (z *Zone) cnameConflict(recordType int, name string) bool {
 // the name of the zone at the end are removed; a name with an empty part is
 // refused ("a..b"); punycode, letters such as u umlaut, and "*" in the middle
 // stay as they are. Assumed: a dot at the start is refused too.
+//
+// A part is refused too if it is only "_", or starts with "-" after any "_"
+// ("-x", "_-x", "a._"): issue #570, measured by TestE2E_RecordNames_Stored.
 func recordName(name, domain string) (stored string, ok bool) {
 	name = strings.ToLower(strings.ReplaceAll(name, " ", ""))
 	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
@@ -240,7 +243,16 @@ func recordName(name, domain string) (stored string, ok bool) {
 	if name == "@" || name == strings.ToLower(domain) {
 		return "", true
 	}
-	return strings.TrimSuffix(name, "."+strings.ToLower(domain)), true
+	stored = strings.TrimSuffix(name, "."+strings.ToLower(domain))
+	if stored == "" {
+		return "", true
+	}
+	for part := range strings.SplitSeq(stored, ".") {
+		if rest := strings.TrimLeft(part, "_"); rest == "" || rest[0] == '-' {
+			return "", false
+		}
+	}
+	return stored, true
 }
 
 // ZoneShortTime returns a copy of the zone with timestamps formatted using MockBunnyTimeShort

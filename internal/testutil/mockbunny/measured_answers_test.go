@@ -479,15 +479,18 @@ func TestMeasured_UpdateKeepsName(t *testing.T) {
 	}
 }
 
-// CI runs 51922731871 and 51928068420.
+// CI runs 51922731871 and 51928068420, and 52023767990 for "-" and "_" (issue
+// #570). The names that are accepted are in TestRecordName.
 func TestMeasured_InvalidName(t *testing.T) {
 	t.Parallel()
 	s := New()
 	defer s.Close()
 	path := fmt.Sprintf("/dnszone/%d/records", s.AddZone("example.com"))
-	if status, _, body := call(t, s, "PUT", path, `{"Type":3,"Name":"a..b","Value":"v"}`); status != http.StatusBadRequest ||
-		body != `{"ErrorKey":"validation_error","Field":"Name","Message":"The domain name is not valid\r"}` {
-		t.Errorf("got %d %q, want 400", status, body)
+	for _, name := range []string{"a..b", "-x", "_", "_-x"} {
+		if status, _, body := call(t, s, "PUT", path, fmt.Sprintf(`{"Type":3,"Name":%q,"Value":"v"}`, name)); status != http.StatusBadRequest ||
+			body != `{"ErrorKey":"validation_error","Field":"Name","Message":"The domain name is not valid\r"}` {
+			t.Errorf("%q: got %d %q, want 400", name, status, body)
+		}
 	}
 }
 
