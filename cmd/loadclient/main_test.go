@@ -272,6 +272,7 @@ func TestRun_CannotStart(t *testing.T) {
 		"unknown flag": {"-nonsense"},
 		"no clients":   {"-workers", "0"},
 		"many zones":   {"-zones", "1001"},
+		"many clients": {"-zones", "2", "-workers", "1001"},
 		"no mockbunny": {"-mock", "http://127.0.0.1:1"},
 		"no proxy":     {"-mock", mock, "-proxy", "http://127.0.0.1:1"},
 	} {
@@ -328,6 +329,16 @@ func TestProxyState_NoMetrics(t *testing.T) {
 		if got := l.proxyState(); !strings.Contains(got, want) {
 			t.Errorf("%s: %q, want %q", url, got, want)
 		}
+	}
+}
+
+// TestStats_Begin checks that the time of the setup does not count.
+func TestStats_Begin(t *testing.T) {
+	s := newStats(io.Discard)
+	s.begin()
+	s.add("step", time.Millisecond, nil)
+	if h, seconds := s.interval(); h.count != 1 || seconds > 60 {
+		t.Errorf("%d requests in %v seconds", h.count, seconds)
 	}
 }
 

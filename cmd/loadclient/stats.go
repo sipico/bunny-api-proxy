@@ -71,8 +71,17 @@ type stats struct {
 }
 
 func newStats(out io.Writer) *stats {
-	now := time.Now()
-	return &stats{out: out, steps: map[string]*histogram{}, problems: map[string]int{}, start: now, since: now}
+	return &stats{out: out, steps: map[string]*histogram{}, problems: map[string]int{}}
+}
+
+// begin starts the clock of the report: after the setup, which takes a while
+// with many zones.
+func (s *stats) begin() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.start = time.Now()
+	s.since = s.start
+	return s.start
 }
 
 func (s *stats) printf(format string, args ...any) {

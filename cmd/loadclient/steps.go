@@ -160,15 +160,16 @@ func (l *load) createToken(ctx context.Context, key string, body any) (string, e
 const adminEvery = 10
 
 // cycle does what an ACME client does, and a few things that must be refused.
-// It ends at the first wrong answer; what it leaves behind harms no other one.
+// Each of these parts ends at its first wrong answer, but does not stop the
+// others. The records and tokens that it leaves behind harm no other cycle.
 func (l *load) cycle(ctx context.Context, worker, n int) {
 	z := &l.zone[worker%len(l.zone)]
 	err := l.challenge(ctx, z, worker, n)
-	if err == nil && !l.direct {
-		err = l.refusals(ctx, z)
-	}
-	if err == nil && !l.direct && n%adminEvery == 0 {
-		err = l.adminSteps(ctx, z)
+	if !l.direct {
+		err = cmp.Or(err, l.refusals(ctx, z))
+		if n%adminEvery == 0 {
+			err = cmp.Or(err, l.adminSteps(ctx, z))
+		}
 	}
 	if err != nil && !errors.Is(err, errStopped) && ctx.Err() == nil {
 		time.Sleep(10 * time.Millisecond) // do not spin if nothing answers

@@ -67,6 +67,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -zones, -duration and -interval must be above 0, -records and -rate not below 0, -zones at most", maxZones) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
+	if o.workers > o.zones*maxPerZone {
+		_, _ = fmt.Fprintln(stderr, "loadclient: more than", maxPerZone, "workers per zone") //nolint:errcheck // nothing to do if stderr fails
+		return 2
+	}
 
 	l := &load{options: o, stats: newStats(stdout), client: &http.Client{
 		Timeout: 35 * time.Second, // the proxy answers within 30
@@ -88,8 +92,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// maxZones is what fits in one page of the zone list.
-const maxZones = 1000
+// What fits in one page of the lists of zones and records. Each worker has one
+// record; half of the page is left for records of cycles that went wrong.
+const (
+	maxZones   = 1000
+	maxPerZone = 500
+)
 
 // load is one run.
 type load struct {
@@ -105,7 +113,7 @@ type load struct {
 
 // drive runs the clients for the duration, and writes a line per interval.
 func (l *load) drive(ctx context.Context) {
-	start := time.Now()
+	start := l.stats.begin()
 	end := start.Add(l.duration)
 	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
