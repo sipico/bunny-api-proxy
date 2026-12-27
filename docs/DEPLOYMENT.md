@@ -861,6 +861,13 @@ The proxy also writes an automatic backup before every schema migration (see [Da
 
 Stop the proxy first. The restored file must belong to the user that runs the proxy. `proxy.db-wal` and `proxy.db-shm` next to the database must go, or SQLite applies them to the restored file. The commands remove them only after the backup is copied, because they can hold your newest tokens.
 
+**A restore also undoes what you took away.** Tokens and permissions are again as they were when the backup was made:
+- A token that you deleted after the backup works again, also if you deleted it because it leaked.
+- A permission that you removed or made smaller after the backup is back as it was.
+- A token that you created after the backup is gone. To manage tokens, you need an admin token that is in the backup.
+
+So before you stop the proxy, save the answers of `GET /admin/api/tokens` and of `GET /admin/api/tokens/{id}` for each scoped token. After the restore, compare them with the new answers, and **delete those tokens and correct those permissions again at once**: they work from the moment the proxy starts. If the old answers are not available, check every token in the list.
+
 **Docker (also with Docker Compose),** with the backup in the current directory. Stop the container, but do not remove it (no `docker compose down`): the second command finds the volume through it.
 ```bash
 docker stop bunny-api-proxy
@@ -927,7 +934,7 @@ kubectl patch deployment bunny-api-proxy -p \
 
 Also change `claimName` in `deployment.yaml` to the new claim. Otherwise the next `kubectl apply` goes back to the old one.
 
-**Then** check that it works: `curl http://localhost:8080/ready`
+**Then** check that it works: `curl http://localhost:8080/ready`, and delete or correct again what the restore brought back (see the start of this section).
 
 ### If Admin Token is Lost
 
@@ -983,7 +990,7 @@ Upgrades are safe and straightforward. The database schema is migrated automatic
 
 **Check the log after upgrading** for `permission contains a record type that no longer exists`. Since this release, record type `SPF` grants nothing (bunny.net calls type 5 `Redirect`); see [API.md](API.md) for what to grant instead.
 
-**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. Tokens created after the upgrade are not in the backup.
+**Rolling back an upgrade:** if the upgrade migrated the database, there is a new file `proxy.db.v<old version>-backup-<time>` next to it. The older release then needs the database from before: that backup or your own. [Restore it](#recovery-procedure) **before** you start the older release, because 2026.02.1 and 2026.02.2 start on the migrated database without a warning. Start the older release only if the restore gave no error. **Tokens that you deleted after the upgrade work again,** and permissions that you made smaller are back as they were: [change both again](#recovery-procedure). Tokens created after the upgrade are not in the backup.
 
 ### Docker Upgrade
 
