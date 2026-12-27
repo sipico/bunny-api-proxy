@@ -17,7 +17,8 @@ import (
 
 // routes are the endpoints of the DNS API, with the action that a permission
 // must allow. The paths are those of the router (proxy.NewRouter), which
-// chooses the handler: FuzzParseRequest checks that both always agree.
+// chooses the handler. FuzzParseRequest checks that a request that reaches a
+// handler never gets the action or the zone of another one here.
 var routes = []route{
 	newRoute(http.MethodGet, "/dnszone", ActionListZones),
 	newRoute(http.MethodPost, "/dnszone", ActionCreateZone),

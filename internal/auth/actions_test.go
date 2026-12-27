@@ -412,3 +412,34 @@ func TestCheckPermission_UpdateWithoutType(t *testing.T) {
 		}
 	}
 }
+
+// TestParseRequest_ErrorTexts checks why a request is refused, and that the IDs
+// are checked before the body is read.
+func TestParseRequest_ErrorTexts(t *testing.T) {
+	t.Parallel()
+	const tooLarge = "9223372036854775808" // one more than an int64 can hold
+	tests := []struct {
+		name, method, path, body, want string
+	}{
+		{"zone ID too large", http.MethodPut, "/dnszone/" + tooLarge + "/records", "not JSON",
+			`invalid zone ID: strconv.ParseInt: parsing "` + tooLarge + `": value out of range`},
+		{"record ID too large", http.MethodPost, "/dnszone/1/records/" + tooLarge, "not JSON",
+			`invalid record ID: strconv.ParseInt: parsing "` + tooLarge + `": value out of range`},
+		{"text before the path", http.MethodGet, "/x/dnszone/1", "",
+			"unrecognized endpoint: GET /x/dnszone/1"},
+		{"text after the path", http.MethodGet, "/dnszone/1/x", "",
+			"unrecognized endpoint: GET /dnszone/1/x"},
+		{"new record without a type", http.MethodPut, "/dnszone/1/records", `{"Name":"a"}`,
+			`missing "Type"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := strings.NewReader(tt.body)
+			_, err := ParseRequest(httptest.NewRequest(tt.method, tt.path, body))
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
