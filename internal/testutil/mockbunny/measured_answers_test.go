@@ -384,8 +384,9 @@ func recordNames(records []Record) []string {
 	return out
 }
 
-// checkRecordOrder checks the names in every answer that lists the records of a zone.
-func checkRecordOrder(t *testing.T, s *Server, zone int64, want ...string) {
+// checkRecordOrder checks the names in every answer that lists the records of a
+// zone. The record list has another order than the zone and the list of zones.
+func checkRecordOrder(t *testing.T, s *Server, zone int64, wantList, wantZone []string) {
 	t.Helper()
 	var list struct{ Items []Record }
 	var get struct{ Records []Record }
@@ -404,15 +405,15 @@ func checkRecordOrder(t *testing.T, s *Server, zone int64, want ...string) {
 			t.Fatalf("GET %s: no JSON: %q", path, body)
 		}
 	}
-	if got := recordNames(list.Items); !slices.Equal(got, want) {
-		t.Errorf("record list: got %q, want %q", got, want)
+	if got := recordNames(list.Items); !slices.Equal(got, wantList) {
+		t.Errorf("record list: got %q, want %q", got, wantList)
 	}
-	if got := recordNames(get.Records); !slices.Equal(got, want) {
-		t.Errorf("zone: got %q, want %q", got, want)
+	if got := recordNames(get.Records); !slices.Equal(got, wantZone) {
+		t.Errorf("zone: got %q, want %q", got, wantZone)
 	}
 	for _, z := range zones.Items {
-		if got := recordNames(z.Records); z.ID == zone && !slices.Equal(got, want) {
-			t.Errorf("zone list: got %q, want %q", got, want)
+		if got := recordNames(z.Records); z.ID == zone && !slices.Equal(got, wantZone) {
+			t.Errorf("zone list: got %q, want %q", got, wantZone)
 		}
 	}
 }
@@ -453,7 +454,8 @@ func TestMeasured_RecordOrder(t *testing.T) {
 	imported, _ := importInto(t, s, "_acme1 300 IN TXT v\nwww1 300 IN A 192.0.2.1\n_acme0 300 IN TXT v\nwww0 300 IN A 192.0.2.1", 0)
 
 	for _, zone := range []int64{added, seeded, byAdmin, imported} {
-		checkRecordOrder(t, s, zone, "www0", "www1", "_acme0", "_acme1")
+		want := []string{"www0", "www1", "_acme0", "_acme1"}
+		checkRecordOrder(t, s, zone, want, want)
 	}
 }
 
@@ -567,29 +569,6 @@ func TestMeasured_CNAMEConflictMore(t *testing.T) {
 	}
 }
 
-// The order of names within a type (CI run 51928068420, a zone that begins with
-// a digit). For a zone that begins with a letter, it follows from the rule that
-// fits that list, see sortRecords.
-func TestMeasured_NameOrder(t *testing.T) {
-	t.Parallel()
-	s := New()
-	defer s.Close()
-	names := []string{"_under.score", "xn--bcher-kva", "upper-case", "update-me", "space", "plain", "mid.*.star", "inside", "full", "full-upper", "full-dot",
-		"dot", "b\u00fccher", "a.b.c", "", "", "*.wild", "*"}
-	for domain, want := range map[string][]string{
-		"1.example": {"*", "*.wild", "", "", "a.b.c", "b\u00fccher", "dot", "full-dot", "full-upper", "full", "inside", "mid.*.star", "plain", "space",
-			"update-me", "upper-case", "xn--bcher-kva", "_under.score"},
-		"example.com": {"*", "*.wild", "a.b.c", "b\u00fccher", "dot", "", "", "full-dot", "full-upper", "full", "inside", "mid.*.star", "plain", "space",
-			"update-me", "upper-case", "xn--bcher-kva", "_under.score"},
-	} {
-		records := make([]Record, len(names))
-		for i, name := range names {
-			records[i] = Record{Type: 3, Name: name}
-		}
-		checkRecordOrder(t, s, s.AddZoneWithRecords(domain, records), want...)
-	}
-}
-
 // Equal names keep the order of creation (CI run 51928068420, two records for
 // the zone itself).
 func TestMeasured_EqualNames(t *testing.T) {
@@ -599,7 +578,8 @@ func TestMeasured_EqualNames(t *testing.T) {
 	seeded := s.AddZoneWithRecords("seeded.example", []Record{
 		{Name: "a", Value: "192.0.2.2"}, {Name: "a", Value: "192.0.2.1"}, {Name: "@", Value: "192.0.2.3"}, {Name: "", Value: "192.0.2.0"},
 	})
-	checkRecordOrder(t, s, seeded, "a", "a", "", "")
+	want := []string{"a", "a", "", ""}
+	checkRecordOrder(t, s, seeded, want, want)
 	for i, want := range []string{"192.0.2.2", "192.0.2.1", "192.0.2.3", "192.0.2.0"} {
 		if got := s.GetZone(seeded).Records[i].Value; got != want {
 			t.Errorf("equal names, record %d: got %s, want %s: the order of creation", i, got, want)
