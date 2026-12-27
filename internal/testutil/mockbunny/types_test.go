@@ -475,7 +475,13 @@ func TestRecordName(t *testing.T) {
 			t.Errorf("recordName(%q) = %q, %v, want %q", name, got, ok, want)
 		}
 	}
-	for _, name := range []string{"a..b", "a..", ".", ".a", ".example.com", "a. .b"} {
+	for _, name := range []string{"x-", "_x", "__x", "_1", "x_", "x-_", "co--op", "co_op", "co*op", "*._x", "a.b-", "*-x"} {
+		if got, ok := recordName(name, "example.com"); got != name || !ok {
+			t.Errorf("recordName(%q) = %q, %v, want it unchanged", name, got, ok)
+		}
+	}
+	for _, name := range []string{"a..b", "a..", ".", ".a", ".example.com", "a. .b",
+		"-x", "_", "_-x", "-", "__", "__-x", "a.-b", "a._", "a._-b", "-a.b", "_.a", "- x", "_.example.com", "-x.example.com."} {
 		if got, ok := recordName(name, "example.com"); ok {
 			t.Errorf("recordName(%q) = %q, want it refused", name, got)
 		}

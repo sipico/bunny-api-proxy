@@ -50,7 +50,7 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 	added := map[int64]string{} // record ID to the name it must have
 	for i, tc := range []struct {
 		name, stored string // stored "refused": 400
-		allowed      bool   // for a token with a limit to names
+		allowed      bool   // a token with a limit to names may send it, and bunny.net stores it; false if refused
 	}{
 		{"plain", "plain", true}, {"_under.score", "_under.score", true}, {"a.b.c", "a.b.c", true},
 		{"Upper-CASE", "upper-case", true}, // the same name for DNS and for the proxy
@@ -59,6 +59,14 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 		{"full-UPPER." + strings.ToUpper(zone.Domain), "full-upper", false}, {zone.Domain, "", false},
 		{" space ", "space", false}, {"in side", "inside", false}, {"b\u00fccher", "b\u00fccher", false},
 		{"mid.*.star", "mid.*.star", false}, {"a..b", "refused", false},
+		// A part may not be only "_", or start with "-" after any "_" (#570).
+		{"-x", "refused", false}, {"_", "refused", false}, {"_-x", "refused", false}, {"-", "refused", false}, {"__", "refused", false},
+		{"__-x", "refused", false}, {"a.-b", "refused", false}, {"a._", "refused", false}, {"a._-b", "refused", false},
+		{"-a.b", "refused", false}, {"_.a", "refused", false},
+		// The same with spaces, which are removed before that check, and with the name of the zone.
+		{" -x", "refused", false}, {"_ ", "refused", false}, {"-x." + zone.Domain, "refused", false}, {"_." + zone.Domain + ".", "refused", false},
+		{"x-", "x-", true}, {"x_", "x_", true}, {"x-_", "x-_", true}, {"__x", "__x", true}, {"a.b-", "a.b-", true}, {"a-.b", "a-.b", true},
+		{"*-x", "*-x", false}, {"_*", "_*", false},
 	} {
 		if tc.allowed {
 			require.True(t, strings.EqualFold(strings.TrimPrefix(tc.name, "@"), tc.stored), "%q: the proxy must refuse this name", tc.name)
@@ -90,6 +98,13 @@ func TestE2E_RecordNames_Stored(t *testing.T) {
 		t.Logf("update with %q: %d, now %+v", tc.name, status, now)
 		assert.Equal(t, value, now.Value, "update with %q changes the value", tc.name)
 		assert.Equal(t, "update-me", now.Name, "update with %q does not change the name", tc.name)
+	}
+
+	// The type of the record makes no difference.
+	for recordType, value := range map[int]string{0: "192.0.2.1", 2: "example.com", 4: "example.com"} {
+		status, answer := sendRecord(t, "PUT", records, env.AdminToken, map[string]any{"Type": recordType, "Name": "_-x", "Value": value, "Ttl": 300})
+		assert.Equal(t, http.StatusBadRequest, status, "type %d: %s", recordType, answer)
+		assert.Contains(t, string(answer), "The domain name is not valid", "type %d", recordType)
 	}
 
 	listed := map[int64]string{}

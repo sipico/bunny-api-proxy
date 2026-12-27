@@ -11,10 +11,10 @@ pre-commit:
       run: gofmt -w {staged_files} && git add {staged_files}
       stage_fixed: true
 
-    # Run linter on staged files
+    # Run linter on the whole module: it cannot check single files of a package
     golangci-lint:
       glob: "*.go"
-      run: golangci-lint run --new-from-rev=HEAD~1 {staged_files}
+      run: golangci-lint run --new-from-rev=HEAD~1
       fail_text: "golangci-lint found issues - fix them before committing"
 
     # Ensure go.mod and go.sum are tidy
