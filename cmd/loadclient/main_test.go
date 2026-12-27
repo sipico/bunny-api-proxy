@@ -1,0 +1,251 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sipico/bunny-api-proxy/internal/testutil/mockbunny"
+)
+
+const testKey = "load-test-key"
+
+// startMock starts a mockbunny that wants testKey.
+func startMock(t *testing.T) string {
+	t.Helper()
+	t.Setenv("BUNNY_API_KEY", testKey)
+	mock := mockbunny.New()
+	t.Cleanup(mock.Close)
+	// As in cmd/mockbunny. mockbunny's own server starts before its routes are
+	// complete, and the race detector does not see that another process, the
+	// proxy, only sends requests later.
+	server := httptest.NewServer(mock.Handler())
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// startProxy builds the real proxy and starts it in front of mockURL.
+func startProxy(t *testing.T, mockURL string) (proxyURL, metricsURL string) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "bunny-api-proxy")
+	if out, err := exec.Command("go", "build", "-o", binary, "../bunny-api-proxy").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	addr, metricsAddr := freeAddr(t), freeAddr(t)
+	cmd := exec.Command(binary)
+	cmd.Env = append(os.Environ(), "BUNNY_API_KEY="+testKey, "BUNNY_API_URL="+mockURL, "LOG_LEVEL=error",
+		"LISTEN_ADDR="+addr, "METRICS_LISTEN_ADDR="+metricsAddr, "DATABASE_PATH="+filepath.Join(t.TempDir(), "proxy.db"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	proxyURL = "http://" + addr
+	for range 100 {
+		if resp, err := http.Get(proxyURL + "/ready"); err == nil {
+			_ = resp.Body.Close()
+			return proxyURL, "http://" + metricsAddr + "/metrics"
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the proxy does not answer")
+	return "", ""
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// runClient runs the load client for a second, unless args say otherwise.
+func runClient(t *testing.T, args ...string) (code int, output string) {
+	t.Helper()
+	var out bytes.Buffer
+	args = append([]string{"-duration", "1s", "-interval", "400ms", "-workers", "4", "-zones", "3", "-records", "2"}, args...)
+	code = run(context.Background(), args, &out, &out)
+	return code, out.String()
+}
+
+func TestRun_AllAnswersRight(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics)
+	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
+		t.Fatalf("exit code %d, output:\n%s", code, out)
+	}
+	for _, step := range []string{"find zone", "add record", "list records", "update record", "get zone", "delete record",
+		"refused: other type", "refused: other zone", "refused: unknown key", "refused: deleted token",
+		"admin: list zones", "admin: create token", "new token", "admin: delete token", "client leaves early"} {
+		if !strings.Contains(out, "\n"+step+" ") {
+			t.Errorf("no step %q in the report", step)
+		}
+	}
+	// Seconds, req/s, three times, wrong answers, and the five columns of the proxy
+	if !regexp.MustCompile(`(?m)^( +[\d.]+){6} \|( +[\d.]+){5}$`).MatchString(out) {
+		t.Errorf("no line with the state of the proxy in:\n%s", out)
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+}
+
+func TestRun_Direct(t *testing.T) {
+	code, out := runClient(t, "-direct", "-mock", startMock(t), "-proxy", "http://127.0.0.1:1")
+	if code != 0 || !strings.Contains(out, "delete record") || strings.Contains(out, "refused") {
+		t.Errorf("exit code %d, output:\n%s", code, out)
+	}
+}
+
+func TestRun_Rate(t *testing.T) {
+	code, out := runClient(t, "-direct", "-mock", startMock(t), "-rate", "50")
+	match := regexp.MustCompile(`(\d+) requests, 0 wrong`).FindStringSubmatch(out)
+	if code != 0 || match == nil {
+		t.Fatalf("exit code %d, output:\n%s", code, out)
+	}
+	// Less is possible on a slow machine, more is not.
+	if n := match[1]; len(n) > 2 || n == "0" || n > "60" && len(n) == 2 {
+		t.Errorf("%s requests in a second, want about 50", n)
+	}
+}
+
+// TestRun_FindsLeak puts something between the client and the proxy that lets
+// every token read a zone as the admin, as a bug in the proxy would.
+func TestRun_FindsLeak(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	target, err := url.Parse(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var admin atomic.Value
+	admin.Store("")
+	forward := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			if token, _ := admin.Load().(string); token != "" && r.In.Method == http.MethodGet && strings.HasPrefix(r.In.URL.Path, "/dnszone/") {
+				r.Out.Header.Set("AccessKey", token)
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.Request.URL.Path != "/admin/api/tokens" || admin.Load() != "" {
+				return nil
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			var made struct{ Token string }
+			if err == nil {
+				err = json.Unmarshal(body, &made)
+			}
+			admin.Store(made.Token)
+			return err
+		},
+	}
+	broken := httptest.NewServer(forward)
+	t.Cleanup(broken.Close)
+
+	code, out := runClient(t, "-proxy", broken.URL, "-mock", mock, "-metrics", metrics)
+	if code != 1 || !strings.Contains(out, `LEAK: the token sees the record "host`) {
+		t.Errorf("exit code %d, output:\n%s", code, out)
+	}
+}
+
+// TestRun_OtherUpstream checks that no load goes to a proxy that uses another
+// server than this mockbunny, such as bunny.net.
+func TestRun_OtherUpstream(t *testing.T) {
+	proxy, metrics := startProxy(t, startMock(t))
+	code, out := runClient(t, "-proxy", proxy, "-mock", startMock(t), "-metrics", metrics)
+	if code != 2 || !strings.Contains(out, "does not use this mockbunny") {
+		t.Errorf("exit code %d, output:\n%s", code, out)
+	}
+}
+
+func TestRun_CannotStart(t *testing.T) {
+	mock := startMock(t)
+	for name, args := range map[string][]string{
+		"unknown flag": {"-nonsense"},
+		"no clients":   {"-workers", "0"},
+		"no mockbunny": {"-mock", "http://127.0.0.1:1"},
+		"no proxy":     {"-mock", mock, "-proxy", "http://127.0.0.1:1"},
+	} {
+		if code, out := runClient(t, args...); code != 2 || out == "" {
+			t.Errorf("%s: exit code %d, output %q", name, code, out)
+		}
+	}
+}
+
+func TestHas(t *testing.T) {
+	records := []record{{ID: 1, Value: "a"}, {ID: 2, Value: "b"}}
+	for _, tt := range []struct {
+		id    int64
+		value string
+		ok    bool
+	}{{2, "b", true}, {2, "a", false}, {3, "a", false}} {
+		if err := has(records, tt.id, tt.value); (err == nil) != tt.ok {
+			t.Errorf("has(%d, %q) = %v", tt.id, tt.value, err)
+		}
+	}
+	if has([]record{{Value: "a"}}, 0, "a") == nil {
+		t.Error("a record without an ID is accepted")
+	}
+}
+
+func TestHistogram(t *testing.T) {
+	var h histogram
+	if h.quantile(0.5) != 0 {
+		t.Error("an empty histogram has a quantile")
+	}
+	for i := range 100 {
+		h.add(time.Duration(i+1) * time.Millisecond)
+	}
+	for part, want := range map[float64]float64{0.5: 50, 0.99: 99, 1: 100} {
+		if got := h.quantile(part); got < want || got > want*1.06 {
+			t.Errorf("quantile(%v) = %v ms, want %v to 5%% more", part, got, want)
+		}
+	}
+	h.add(24 * time.Hour) // above the last bucket
+	if got := h.quantile(1); got != h.max {
+		t.Errorf("quantile(1) = %v, want the maximum %v", got, h.max)
+	}
+}
+
+func TestProxyState_NoMetrics(t *testing.T) {
+	empty := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(empty.Close)
+	for url, want := range map[string]string{
+		empty.URL:            "no process_resident_memory_bytes",
+		"http://127.0.0.1:1": "refused",
+		"::":                 "missing protocol scheme",
+	} {
+		l := &load{metrics: url, client: http.DefaultClient}
+		if got := l.proxyState(); !strings.Contains(got, want) {
+			t.Errorf("%s: %q, want %q", url, got, want)
+		}
+	}
+}
+
+func TestReport_NoRequests(t *testing.T) {
+	if err := newStats().report(io.Discard); err == nil {
+		t.Error("a run without requests counts as good")
+	}
+}

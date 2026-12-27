@@ -70,8 +70,9 @@ This project uses **Calendar Versioning (CalVer)** with the format `YYYY.0M.MICR
 ```
 bunny-api-proxy/
 ├── cmd/
-│   └── bunny-api-proxy/
-│       └── main.go              # Entry point
+│   ├── bunny-api-proxy/
+│   │   └── main.go              # Entry point
+│   └── loadclient/              # Load test, see Testing Strategy
 ├── internal/
 │   ├── proxy/                   # Core proxy logic
 │   ├── auth/                    # Key validation, permissions
@@ -132,6 +133,25 @@ Every push runs:
 - Stateful (create record → exists → delete → gone)
 - Grows as features are added
 - May be extracted to separate project if valuable
+
+### Load Test
+
+`cmd/loadclient` puts load on a proxy with mockbunny behind it, and checks every answer. It is started by hand, never against bunny.net:
+
+```bash
+go build -o /tmp/load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
+export BUNNY_API_KEY=load-test-key
+rm -f /tmp/load/proxy.db*  # the load client needs a new database
+PORT=8081 /tmp/load/mockbunny & MOCK=$!
+BUNNY_API_URL=http://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
+sleep 2
+/tmp/load/loadclient -duration 1m
+kill $PROXY $MOCK
+```
+
+- `-duration 5h -interval 5m` finds slow leaks: memory, goroutines and open files must not keep growing.
+- `-direct` sends the same DNS requests to mockbunny alone. The proxy sends up to a few requests to mockbunny for each one that it gets, so mockbunny must be several times faster, or it is the limit.
+- The log of the proxy has about 1 KB per request. Do not keep it for a long run.
 
 ## MVP Scope
 
