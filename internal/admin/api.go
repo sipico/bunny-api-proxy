@@ -401,7 +401,8 @@ func validateTokenFields(w http.ResponseWriter, req *CreateUnifiedTokenRequest) 
 }
 
 // mayCreateToken checks if the caller may create a token of this kind. It
-// writes the error response and returns false if not.
+// writes the error response and returns false if not. Without a bootstrap
+// service there is no check; the proxy always has one (see main).
 func (h *Handler) mayCreateToken(w http.ResponseWriter, r *http.Request, isAdmin bool) bool {
 	if h.bootstrap == nil {
 		return true
