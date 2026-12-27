@@ -1,0 +1,39 @@
+name: Shared TTL measurement
+
+# Only for this branch: shows which records of the real bunny.net get another
+# TTL when one record changes. See .claude/scripts/shared-ttl.sh. Sends no e-mails.
+
+on:
+  push:
+    branches: [ claude/shared-ttl ]
+    paths: [ .claude/scripts/shared-ttl.sh, .github/workflows/shared-ttl.yml ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-ttl
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Measure
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_TEST_KEY }}
+        run: |
+          set -o pipefail
+          bash .claude/scripts/shared-ttl.sh | tee -a "$GITHUB_STEP_SUMMARY"
