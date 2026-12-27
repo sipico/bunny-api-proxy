@@ -13,13 +13,12 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/storage"
 )
 
-// namedTXTRequest is scopedTXTRequest for a token that may only use the name
-// _acme-challenge.
-func namedTXTRequest(method, path, body string, params map[string]string) *http.Request {
+// namedTXTRequest is scopedTXTRequest for a token that may only use these names.
+func namedTXTRequest(method, path, body string, params map[string]string, names ...string) *http.Request {
 	r := scopedTXTRequest(method, path, strings.NewReader(body), params)
 	return r.WithContext(auth.WithPermissions(r.Context(), []*storage.Permission{{
 		ZoneID: 1, AllowedActions: []string{"add_record", "update_record"}, RecordTypes: []string{"TXT"},
-		RecordNames: []string{"_acme-challenge"},
+		RecordNames: names,
 	}}))
 }
 
@@ -36,6 +35,7 @@ func TestUpdateRecord_Scoped(t *testing.T) {
 		{"allowed", "10", `{"Name":"_acme-challenge","Value":"x"}`, http.StatusNoContent, ""},
 		{"without a name", "10", `{"Value":"x"}`, http.StatusNoContent, ""},
 		{"another name", "10", `{"Name":"www","Value":"x"}`, http.StatusForbidden, "permission denied"},
+		{"allowed, with a subdomain", "10", `{"Name":"_acme-challenge.www"}`, http.StatusNoContent, ""},
 		{"the domain in the name", "10", `{"Name":"_acme-challenge.example.com"}`, http.StatusForbidden, "permission denied"},
 		{"another name, record not in the zone", "99", `{"Name":"www"}`, http.StatusForbidden, "permission denied"},
 		{"record with another name", "12", `{"Value":"x"}`, http.StatusNotFound, "resource not found"},
@@ -59,7 +59,7 @@ func TestUpdateRecord_Scoped(t *testing.T) {
 			}, slog.New(slog.DiscardHandler))
 			w := httptest.NewRecorder()
 			h.HandleUpdateRecord(w, namedTXTRequest(http.MethodPost, "/dnszone/1/records/"+tt.recordID, tt.body,
-				map[string]string{"zoneID": "1", "recordID": tt.recordID}))
+				map[string]string{"zoneID": "1", "recordID": tt.recordID}, "_acme-challenge", "_acme-challenge.*"))
 			if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.answer) {
 				t.Errorf("answer %d %s, want %d %q", w.Code, w.Body, tt.status, tt.answer)
 			}
@@ -84,7 +84,8 @@ func TestAnswerRecord(t *testing.T) {
 	params := map[string]string{"zoneID": "1"}
 	admin := newTestRequest(http.MethodPut, "/dnszone/1/records", nil, params)
 	anyName := scopedTXTRequest(http.MethodPut, "/dnszone/1/records", nil, params)
-	oneName := namedTXTRequest(http.MethodPut, "/dnszone/1/records", "", params)
+	oneName := namedTXTRequest(http.MethodPut, "/dnszone/1/records", "", params, "_acme-challenge")
+	zoneItself := namedTXTRequest(http.MethodPut, "/dnszone/1/records", "", params, "@")
 
 	for _, tt := range []struct {
 		name          string
@@ -101,6 +102,7 @@ func TestAnswerRecord(t *testing.T) {
 		{"another zone", anyName, 2, record(3, new("www")), true, false},
 		{"own name", oneName, 1, record(3, new("_acme-challenge")), false, true},
 		{"another name", oneName, 1, record(3, new("www")), true, false},
+		{"only the zone itself", zoneItself, 1, record(3, nil), false, true},
 		{"the zone itself is another name", oneName, 1, record(3, nil), true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

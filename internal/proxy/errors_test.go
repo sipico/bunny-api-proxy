@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,7 +16,8 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
 )
 
-// TestWriteBunnyError_Answers checks what a client gets for each error. The
+// TestWriteBunnyError_Answers checks what a client gets for each error,
+// except a 403: see refused_key_test.go. The
 // answers with "%s" must say if something may have changed at bunny.net, the
 // others must not.
 func TestWriteBunnyError_Answers(t *testing.T) {
@@ -33,6 +35,8 @@ func TestWriteBunnyError_Answers(t *testing.T) {
 		{"too many requests", &bunny.RateLimitError{}, http.StatusTooManyRequests,
 			"bunny.net limits the number of requests. Wait before you try again."},
 		{"no answer in time", context.DeadlineExceeded, http.StatusGatewayTimeout, "bunny.net did not answer in time. %s"},
+		{"no answer in time, by the network", &url.Error{Op: "Put", URL: "https://api.bunny.net", Err: os.ErrDeadlineExceeded}, http.StatusGatewayTimeout,
+			"bunny.net did not answer in time. %s"},
 		{"server error", &bunny.ServerError{StatusCode: 503}, http.StatusBadGateway, "bunny.net returned an error (HTTP 503). %s"},
 		{"server error with a text", &bunny.APIError{StatusCode: 500, Message: "secret"}, http.StatusBadGateway,
 			"bunny.net returned an error (HTTP 500). %s"},
@@ -112,9 +116,7 @@ func TestWriteBodyError(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
 	writeBodyError(w, fmt.Errorf("read: %w", &http.MaxBytesError{Limit: 1 << 20}))
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Errorf("too large: status = %d, want 413", w.Code)
-	}
+	checkError(t, w, http.StatusRequestEntityTooLarge, "the request body is larger than 1048576 bytes")
 	w = httptest.NewRecorder()
 	writeBodyError(w, errors.New("secret"))
 	checkError(t, w, http.StatusBadRequest, "invalid request body")
