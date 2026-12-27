@@ -440,6 +440,9 @@ func TestParseRequest_ErrorTexts(t *testing.T) {
 			if err == nil || err.Error() != tt.want {
 				t.Errorf("error = %v, want %s", err, tt.want)
 			}
+			if strings.Contains(tt.want, "ID") && body.Len() != len(tt.body) {
+				t.Error("the body was read before the IDs were checked")
+			}
 		})
 	}
 }
