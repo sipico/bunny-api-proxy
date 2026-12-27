@@ -492,7 +492,7 @@ printf 'bunny.net API key: ' && \
 
 [`secret.yaml.example`](../examples/kubernetes/secret.yaml.example) shows other ways, such as an external secret manager.
 
-**4. Start the proxy:**
+**4. Start the proxy.** First put a fixed version in `deployment.yaml`: change `latest` in the line `image:` to the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases). Then you always know which version runs, and can [go back](#kubernetes-upgrade) to it.
 
 ```bash
 kubectl apply -f examples/kubernetes/pvc.yaml
@@ -1038,13 +1038,19 @@ If the upgrade [migrated the database](#database-migrations), first [save the li
 
 ### Kubernetes Upgrade
 
+You need the old version if you want to go back. If your `image` is `latest`, look it up before you upgrade: it is the `version` in the line `Server starting` in the log, `kubectl logs deployment/bunny-api-proxy`.
+
 ```bash
 kubectl set image deployment/bunny-api-proxy \
   bunny-api-proxy=ghcr.io/sipico/bunny-api-proxy:<version>
 kubectl rollout status deployment/bunny-api-proxy
 ```
 
-To go back, run `kubectl rollout undo deployment/bunny-api-proxy`. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) and run this command in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`.
+Also change `image` in `deployment.yaml` to this version. Otherwise the next `kubectl apply` goes back to the old one.
+
+To go back, run the same `kubectl set image` command with the old version. If the upgrade [migrated the database](#database-migrations), [restore the backup](#recovery-procedure) and run this command in the middle of those steps, just before `kubectl scale deployment bunny-api-proxy --replicas=1`. Change `deployment.yaml` too.
+
+**Do not use `kubectl rollout undo` if the old `image` was `latest`:** it goes back to the tag `latest`, not to the old version. If the node no longer has the old image, it downloads the newest one, and the new version runs again without an error.
 
 ### systemd Upgrade
 
