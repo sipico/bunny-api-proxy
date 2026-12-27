@@ -21,7 +21,8 @@ func TestValidateRecordNames(t *testing.T) {
 	t.Parallel()
 	label := strings.Repeat("a", 63)
 	valid := []string{"_acme-challenge", "_acme-challenge.*", "_ACME-Challenge.WWW", "@", "*", "*.dev", "*.a.dev", "www", "a.b.c", "0", "-", "xn--bcher-kva",
-		label, label + "." + label, label + ".*", strings.TrimSuffix(strings.Repeat(label[1:]+".", 4), ".")}
+		label, label + "." + label, label + ".*", strings.TrimSuffix(strings.Repeat(label[1:]+".", 4), "."),
+		"az", "AZ", "09", strings.Repeat("abc.", 63) + "a"} // the ends of the ranges, and 253 characters
 	if invalid, problem := ValidateRecordNames(valid); problem != "" {
 		t.Errorf("%q is refused: %s", invalid, problem)
 	}
@@ -59,6 +60,7 @@ func TestRecordNames_Match(t *testing.T) {
 		{"*", []string{"*"}, []string{"", "@", "www", "*.dev", "a.b", "**"}},
 		{"*.dev", []string{"*.dev", "*.DEV"}, []string{"dev", "www.dev", "*", "*.www.dev", ".dev"}},
 		{"k", []string{"K"}, []string{"\u212a"}},
+		{"az09.*", []string{"az09.Z", "AZ09.z", "az09.9"}, nil},
 		// Not possible through the API.
 		{"", nil, []string{"", "@", "www"}},
 		{".*", nil, []string{"", "@", "www", ".www", "*"}},

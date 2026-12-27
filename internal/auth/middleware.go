@@ -257,11 +257,7 @@ func extractAccessKey(r *http.Request) string {
 func writeJSONError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	err := json.NewEncoder(w).Encode(map[string]string{"error": message})
-	if err != nil {
-		// Encoding errors are not critical for error responses
-		_ = err
-	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message}) //nolint:errcheck // the client is gone
 }
 
 // writeJSONErrorWithCode writes a JSON error response with code and message.
@@ -272,9 +268,5 @@ func writeJSONErrorWithCode(w http.ResponseWriter, status int, code, message str
 		"error":   code,
 		"message": message,
 	}
-	err := json.NewEncoder(w).Encode(resp)
-	if err != nil {
-		// Encoding errors are not critical for error responses
-		_ = err
-	}
+	_ = json.NewEncoder(w).Encode(resp) //nolint:errcheck // the client is gone
 }

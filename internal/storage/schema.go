@@ -125,14 +125,6 @@ type MigrationResult struct {
 	BackupPath string // backup file written before migrating, "" if none
 }
 
-// InitSchema brings the database schema to the current version.
-// It is safe to call repeatedly. It does not write a backup; storage.New
-// does that for file databases.
-func InitSchema(db *sql.DB) error {
-	_, err := migrateDB(context.Background(), db, migrations, "")
-	return err
-}
-
 // migrateDB applies all pending steps in one transaction.
 //
 // When backupBase is set and an existing database (version > 0) needs

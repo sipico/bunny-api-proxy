@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -8,7 +9,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// TestInitSchema verifies that InitSchema creates all required tables and indexes.
+// initSchema brings an open database to the current schema version.
+func initSchema(db *sql.DB) error {
+	_, err := migrateDB(context.Background(), db, migrations, "")
+	return err
+}
+
+// TestInitSchema verifies that initSchema creates all required tables and indexes.
 func TestInitSchema(t *testing.T) {
 	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -17,9 +24,9 @@ func TestInitSchema(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Call InitSchema
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	// Call initSchema
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Verify all tables exist
@@ -46,7 +53,7 @@ func TestInitSchema(t *testing.T) {
 	}
 }
 
-// TestInitSchemaIdempotent verifies that InitSchema can be called multiple times without errors.
+// TestInitSchemaIdempotent verifies that initSchema can be called multiple times without errors.
 func TestInitSchemaIdempotent(t *testing.T) {
 	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -55,10 +62,10 @@ func TestInitSchemaIdempotent(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Call InitSchema multiple times
+	// Call initSchema multiple times
 	for i := range 3 {
-		if err := InitSchema(db); err != nil {
-			t.Fatalf("InitSchema call %d failed: %v", i+1, err)
+		if err := initSchema(db); err != nil {
+			t.Fatalf("initSchema call %d failed: %v", i+1, err)
 		}
 	}
 
@@ -82,8 +89,8 @@ func TestForeignKeyCascadeDelete(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Insert a token
@@ -136,8 +143,8 @@ func TestForeignKeyConstraint(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Try to insert a permission with non-existent token_id
@@ -159,8 +166,8 @@ func TestTokensTableStructure(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Query table info
@@ -206,8 +213,8 @@ func TestPermissionsTableStructure(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Query table info
@@ -244,7 +251,7 @@ func TestPermissionsTableStructure(t *testing.T) {
 	}
 }
 
-// TestInitSchemaWithClosedDB verifies that InitSchema handles database errors.
+// TestInitSchemaWithClosedDB verifies that initSchema handles database errors.
 func TestInitSchemaWithClosedDB(t *testing.T) {
 	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -256,13 +263,13 @@ func TestInitSchemaWithClosedDB(t *testing.T) {
 	db.Close()
 
 	// Try to initialize schema on closed DB
-	err = InitSchema(db)
+	err = initSchema(db)
 	if err == nil {
 		t.Error("expected error for closed database, got nil")
 	}
 }
 
-// TestInitSchemaMultipleCalls verifies that InitSchema maintains consistency.
+// TestInitSchemaMultipleCalls verifies that initSchema maintains consistency.
 func TestInitSchemaMultipleCalls(t *testing.T) {
 	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -272,8 +279,8 @@ func TestInitSchemaMultipleCalls(t *testing.T) {
 	defer db.Close()
 
 	// Initialize schema
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("first InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("first initSchema failed: %v", err)
 	}
 
 	// Insert test data
@@ -284,15 +291,15 @@ func TestInitSchemaMultipleCalls(t *testing.T) {
 
 	tokenID, _ := result.LastInsertId()
 
-	// Call InitSchema again (should be idempotent)
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("second InitSchema failed: %v", err)
+	// Call initSchema again (should be idempotent)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("second initSchema failed: %v", err)
 	}
 
 	// Verify data is still there
 	var name string
 	if err := db.QueryRow("SELECT name FROM tokens WHERE id = ?", tokenID).Scan(&name); err != nil {
-		t.Errorf("data lost after second InitSchema: %v", err)
+		t.Errorf("data lost after second initSchema: %v", err)
 	}
 	if name != "key1" {
 		t.Errorf("data corrupted: expected 'key1', got '%s'", name)
@@ -308,8 +315,8 @@ func TestInitSchemaUniqueConstraints(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Insert first token
@@ -334,8 +341,8 @@ func TestSchemaPermissionsInsert(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Insert a token
@@ -372,8 +379,8 @@ func TestSchemaTokensInsert(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Insert a regular scoped token
@@ -428,8 +435,8 @@ func TestSchemaIndexUsage(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema failed: %v", err)
+	if err := initSchema(db); err != nil {
+		t.Fatalf("initSchema failed: %v", err)
 	}
 
 	// Insert multiple tokens

@@ -1,10 +1,10 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"uuid"
 )
@@ -13,7 +13,7 @@ func TestRequestID_GeneratesUUID(t *testing.T) {
 	t.Parallel()
 	// Test that middleware generates a valid UUID when no header present
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		// Verify ID is a valid UUID
 		_, err := uuid.Parse(id)
@@ -68,7 +68,7 @@ func TestRequestID_PreservesExistingID(t *testing.T) {
 	existingID := "test-request-id-12345"
 
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		if id != existingID {
 			t.Errorf("Expected ID %q, got %q", existingID, id)
@@ -95,7 +95,7 @@ func TestRequestID_UniquePerRequest(t *testing.T) {
 	ids := make(map[string]bool)
 
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 		ids[id] = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -113,35 +113,11 @@ func TestRequestID_UniquePerRequest(t *testing.T) {
 	}
 }
 
-func TestGetRequestID_NoID(t *testing.T) {
-	t.Parallel()
-	// Test GetRequestID with context that has no ID
-	ctx := context.Background()
-	id := GetRequestID(ctx)
-
-	if id != "" {
-		t.Errorf("Expected empty string, got %q", id)
-	}
-}
-
-func TestGetRequestID_WithID(t *testing.T) {
-	t.Parallel()
-	// Test GetRequestID with context that has an ID
-	expectedID := "test-id-123"
-	ctx := context.WithValue(context.Background(), requestIDKey, expectedID)
-
-	id := GetRequestID(ctx)
-
-	if id != expectedID {
-		t.Errorf("Expected %q, got %q", expectedID, id)
-	}
-}
-
 func TestRequestID_EmptyHeader(t *testing.T) {
 	t.Parallel()
 	// Test that empty X-Request-ID header triggers UUID generation
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		// Should generate UUID, not use empty string
 		if id == "" {
@@ -166,13 +142,10 @@ func TestRequestID_EmptyHeader(t *testing.T) {
 func TestRequestID_RejectsOversizedID(t *testing.T) {
 	t.Parallel()
 	// Test that oversized X-Request-ID (>128 chars) is rejected and UUID generated
-	oversizedID := string(make([]byte, 1000))
-	for range 1000 {
-		oversizedID += "a"
-	}
+	oversizedID := strings.Repeat("a", 129)
 
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		// Should generate new UUID, not use oversized ID
 		if id == oversizedID {
@@ -201,7 +174,7 @@ func TestRequestID_RejectsNewlines(t *testing.T) {
 	idWithNewline := "request-id-1234\nmalicious"
 
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		// Should generate new UUID, not use ID with newlines
 		if id == idWithNewline {
@@ -230,7 +203,7 @@ func TestRequestID_RejectsControlCharacters(t *testing.T) {
 	idWithControl := "request-id\x00-with-null"
 
 	middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := GetRequestID(r.Context())
+		id := w.Header().Get("X-Request-ID")
 
 		// Should generate new UUID, not use ID with control chars
 		if id == idWithControl {
@@ -263,12 +236,13 @@ func TestRequestID_AcceptsValidCustomFormats(t *testing.T) {
 		"req-id_123.456",
 		"UPPERCASE-REQUEST-ID",
 		"MixedCase_Request.ID-123",
+		strings.Repeat("a", 128), // the longest one
 	}
 
 	for _, validID := range tests {
 		t.Run(validID, func(t *testing.T) {
 			middleware := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				id := GetRequestID(r.Context())
+				id := w.Header().Get("X-Request-ID")
 
 				// Valid IDs should be preserved
 				if id != validID {

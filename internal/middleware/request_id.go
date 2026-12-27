@@ -2,26 +2,20 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"uuid"
 
 	"github.com/sipico/bunny-api-proxy/internal/logging"
 )
 
-type contextKey string
-
-const requestIDKey contextKey = "request-id"
-
 // RequestID is a middleware that generates a unique request ID for each request.
-// It adds the ID to the request context and includes it in the response headers.
+// It adds the ID to the log lines of the request and to the response headers.
 //
 // If the incoming request already has an X-Request-ID header, it will be used only
 // if it passes validation (length ≤ 128 chars, alphanumeric + dash/underscore/period).
 // Otherwise, a new UUID v4 will be generated.
 //
 // The request ID is:
-// - Stored in the request context (retrievable via GetRequestID)
 // - Added to response headers as X-Request-ID
 // - Added to every log line of the request (see logging.FromContext)
 func RequestID(next http.Handler) http.Handler {
@@ -34,9 +28,8 @@ func RequestID(next http.Handler) http.Handler {
 			id = uuid.NewV4().String()
 		}
 
-		// Store in request context
-		ctx := context.WithValue(r.Context(), requestIDKey, id)
-		r = r.WithContext(logging.With(ctx, "request_id", id))
+		// Add to the log lines of the request
+		r = r.WithContext(logging.With(r.Context(), "request_id", id))
 
 		// Add to response headers
 		w.Header().Set("X-Request-ID", id)
@@ -62,14 +55,4 @@ func isValidRequestID(id string) bool {
 		}
 	}
 	return true
-}
-
-// GetRequestID retrieves the request ID from the context.
-// Returns empty string if no request ID is found.
-func GetRequestID(ctx context.Context) string {
-	id, ok := ctx.Value(requestIDKey).(string)
-	if !ok {
-		return ""
-	}
-	return id
 }

@@ -138,6 +138,8 @@ func TestHandleListRecords_Paging(t *testing.T) {
 		wantTotal int
 	}{
 		{"perPage=5", "[1 2 3 4 5]", true, 1, 7},
+		{"page=1&perPage=5", "[1 2 3 4 5]", true, 1, 7}, // the same as without page
+		{"page=1", "[1 2 3 4 5 6 7]", false, 1, 7},
 		{"page=2&perPage=5", "[6 7]", false, 2, 7},
 		{"page=3&perPage=5", "[]", false, 3, 7}, // past the end: empty, not an error
 		{"page=9223372036854775807", "[]", false, math.MaxInt64, 7},
