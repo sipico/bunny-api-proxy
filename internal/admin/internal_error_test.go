@@ -127,8 +127,8 @@ func TestChanges_ClientDisconnects(t *testing.T) {
 }
 
 // TestChanges_NoTimeLeft: a request that has run out of time before its change
-// gets an answer that says so, and nothing is changed: every method of the
-// store that changes something panics here.
+// gets an answer that says so, and nothing is changed: the methods of the
+// store that make these changes panic here.
 func TestChanges_NoTimeLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, method, path, body string }{

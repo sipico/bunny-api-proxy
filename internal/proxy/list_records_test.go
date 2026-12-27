@@ -346,6 +346,7 @@ func TestHandleListRecords_NoLimitOnPages(t *testing.T) {
 		{"admin, last full page", "perPage=5&page=200", nil, "[996 997 998 999 1000]", true, 1001},
 		{"admin, last page", "perPage=5&page=201", nil, "[1001]", false, 1001},
 		{"scoped, first page", "perPage=5", txtOnly, "[1 3 5 7 9]", true, 501},
+		{"scoped, explicit first page", "perPage=5&page=1", txtOnly, "[1 3 5 7 9]", true, 501},
 		{"scoped, last page", "perPage=5&page=101", txtOnly, "[1001]", false, 501},
 		{"scoped, past the end", "perPage=5&page=102", txtOnly, "[]", false, 501},
 	} {
