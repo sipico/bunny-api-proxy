@@ -55,13 +55,16 @@ func seeds() []record {
 	all := make([]record, 0, 2*len(recordTypes))
 	for typ := range recordTypes {
 		for _, prefix := range []string{"", "dev."} {
-			all = append(all, record{Type: typ, Name: fmt.Sprintf("%sseed%d", prefix, typ), Value: "192.0.2.1", TTL: 300})
+			all = append(all, record{Type: typ, Name: fmt.Sprintf("%sseed%d", prefix, typ), Value: seedValue, TTL: 300})
 		}
 	}
 	return all
 }
 
-func isSeed(r record) bool { return strings.HasPrefix(strings.TrimPrefix(r.Name, "dev."), "seed") }
+// isSeed is false for a seed that has been changed: nobody may do that.
+func isSeed(r record) bool {
+	return strings.HasPrefix(strings.TrimPrefix(r.Name, "dev."), "seed") && r.Value == seedValue
+}
 
 // typeSteps uses the second token of the zone: it adds, reads, changes and
 // deletes a record of a type that the token may use, and tries the same with
@@ -111,8 +114,12 @@ func (l *load) typeSteps(ctx context.Context, z *zone, worker, n int) error {
 			check: func() error { return z.sees(details.Records, made.ID, "192.0.2.3") }},
 	}
 	if len(refused) > 0 {
-		steps = append(steps, request{step: "refused: add other type or name", method: http.MethodPut, path: records, key: z.typesToken,
-			body: refused[turn%len(refused)], status: http.StatusForbidden})
+		other := refused[turn%len(refused)]
+		steps = append(steps,
+			request{step: "refused: add other type or name", method: http.MethodPut, path: records, key: z.typesToken,
+				body: other, status: http.StatusForbidden},
+			request{step: "refused: change to other type or name", method: http.MethodPost, path: recordPath(made.ID), key: z.typesToken,
+				body: other, status: http.StatusForbidden})
 	}
 	if len(hidden) > 0 {
 		other := recordPath(hidden[turn%len(hidden)].ID)
@@ -153,8 +160,8 @@ func (z *zone) sees(records []record, id int64, value string) error {
 // routesPerCycle is how many of the requests of routeSteps a cycle sends.
 const routesPerCycle = 4
 
-// routeSteps sends requests to every route that is for admins only, and with
-// paths and methods that no route has. The permission check must refuse all of
+// routeSteps sends requests to every route that is for admins only, also with
+// the token's own ID, and with paths and methods that no route has. The permission check must refuse all of
 // them, whatever the body.
 func (l *load) routeSteps(ctx context.Context, z *zone, worker, n int) error {
 	zone := zonePath(z)
@@ -164,7 +171,18 @@ func (l *load) routeSteps(ctx context.Context, z *zone, worker, n int) error {
 	noRoute := func(method, path string) request {
 		return request{step: "refused: no such route", method: method, path: path, key: z.token, status: http.StatusBadRequest}
 	}
+	self := adminOnly(http.MethodPost, tokenPath(z.tokenID)+"/permissions")
+	self.body = acmePermission(z.other, zoneActions)
+	second := adminOnly(http.MethodPost, "/admin/api/tokens")
+	second.body = map[string]any{"name": "load-refused", "is_admin": true}
+	logLevel := adminOnly(http.MethodPost, "/admin/api/loglevel")
+	logLevel.body = map[string]string{"level": "debug"}
 	all := []request{
+		self, second, logLevel,
+		adminOnly(http.MethodGet, "/admin/api/tokens"),
+		adminOnly(http.MethodGet, tokenPath(z.tokenID)),
+		adminOnly(http.MethodDelete, tokenPath(z.tokenID)),
+		adminOnly(http.MethodDelete, tokenPath(z.tokenID)+"/permissions/1"),
 		adminOnly(http.MethodPost, "/dnszone"),
 		adminOnly(http.MethodPost, "/dnszone/checkavailability"),
 		adminOnly(http.MethodPost, "/dnszone/records/scan"),

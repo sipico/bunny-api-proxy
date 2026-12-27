@@ -13,27 +13,34 @@ import (
 // zoneActions are the actions of the scoped tokens.
 var zoneActions = []string{"list_zones", "get_zone", "list_records", "add_record", "update_record", "delete_record"}
 
+// scopedToken is the body that creates a token with acmePermission.
 func scopedToken(z *zone) map[string]any {
+	p := acmePermission(z, zoneActions)
 	return map[string]any{
-		"name": "load-" + z.domain, "is_admin": false, "zones": []int64{z.id},
-		"actions": zoneActions, "record_types": []string{"TXT"}, "record_names": []string{"_acme-challenge", "_acme-challenge.*"},
+		"name": "load-" + z.domain, "is_admin": false, "zones": []int64{p.ZoneID},
+		"actions": p.Actions, "record_types": p.Types, "record_names": p.Names,
 	}
 }
 
-// permission is the body that gives a token these actions in a zone, for the
-// same records as scopedToken.
-func permission(z *zone, actions []string) map[string]any {
-	return map[string]any{"zone_id": z.id, "allowed_actions": actions,
-		"record_types": []string{"TXT"}, "record_names": []string{"_acme-challenge", "_acme-challenge.*"}}
+// permission is one in an answer, and the body that adds one.
+type permission struct {
+	ID      int64    `json:"id,omitempty"`
+	ZoneID  int64    `json:"zone_id"`
+	Actions []string `json:"allowed_actions"`
+	Types   []string `json:"record_types"`
+	Names   []string `json:"record_names,omitzero"`
+}
+
+// acmePermission allows these actions in a zone for the TXT records of ACME
+// challenges.
+func acmePermission(z *zone, actions []string) permission {
+	return permission{ZoneID: z.id, Actions: actions, Types: []string{"TXT"}, Names: []string{"_acme-challenge", "_acme-challenge.*"}}
 }
 
 type tokenAnswer struct {
-	ID          int64  `json:"id"`
-	Token       string `json:"token"`
-	Permissions []struct {
-		ID     int64 `json:"id"`
-		ZoneID int64 `json:"zone_id"`
-	} `json:"permissions"`
+	ID          int64        `json:"id"`
+	Token       string       `json:"token"`
+	Permissions []permission `json:"permissions"`
 }
 
 func zonePath(z *zone) string { return fmt.Sprintf("/dnszone/%d", z.id) }
@@ -64,12 +71,13 @@ func (l *load) mistakes(ctx context.Context, z *zone) error {
 	records := zonePath(z) + "/records"
 	requests := []request{
 		{step: "refused: no key", method: http.MethodGet, path: "/dnszone", status: http.StatusUnauthorized},
-		{step: "refused: admin API", method: http.MethodGet, path: "/admin/api/tokens", key: z.token, status: http.StatusForbidden},
 		{step: "refused: broken JSON", method: http.MethodPut, path: records, key: z.token, body: text(`{"Type":3,`), status: http.StatusBadRequest},
 		{step: "refused: no value", method: http.MethodPut, path: records, key: z.token,
 			body: record{Type: typeTXT, Name: "_acme-challenge"}, status: http.StatusBadRequest},
 		{step: "refused: unknown field", method: http.MethodPost, path: "/admin/api/tokens", key: l.admin,
 			body: map[string]any{"name": "load-typo", "is_admn": true}, status: http.StatusBadRequest},
+		{step: "refused: unknown log level", method: http.MethodPost, path: "/admin/api/loglevel", key: l.admin,
+			body: map[string]string{"level": "loud"}, status: http.StatusBadRequest},
 		{step: "refused: ID not a number", method: http.MethodGet, path: "/dnszone/abc", key: l.admin, status: http.StatusBadRequest},
 		{step: "not found: zone", method: http.MethodGet, path: fmt.Sprintf("/dnszone/%d", nothing), key: l.admin, status: http.StatusNotFound},
 		{step: "not found: record", method: http.MethodDelete, path: fmt.Sprintf("%s/%d", records, nothing), key: z.token, status: http.StatusNotFound},
@@ -98,27 +106,29 @@ func (l *load) tokenSteps(ctx context.Context, z *zone) error {
 	readOwn := func(step string) request {
 		var answer zoneAnswer
 		return request{step: step, method: http.MethodGet, path: zonePath(z), key: made.Token, status: http.StatusOK,
-			answer: &answer, check: func() error { return l.onlyVisible(answer.Records) }}
+			answer: &answer, check: func() error { return l.visible(z, answer.Records) }}
 	}
 	readOther := func(step string, status int) request {
 		return request{step: step, method: http.MethodGet, path: zonePath(z.other), key: made.Token, status: status}
 	}
 	permissions := tokenPath(made.ID) + "/permissions"
 
-	var added struct {
-		ID int64 `json:"id"`
+	var added, reduced permission
+	own, extra, readOnly := acmePermission(z, zoneActions), acmePermission(z.other, zoneActions), acmePermission(z, []string{"get_zone"})
+	tokenDetails := func(expected ...permission) request {
+		return request{step: "admin: token details", method: http.MethodGet, path: tokenPath(made.ID), key: l.admin, status: http.StatusOK,
+			answer: &details, check: func() error { return sameToken(details, made.ID, expected...) }}
 	}
 	var other zoneAnswer
 	allowed := readOther("new permission", http.StatusOK)
-	allowed.answer, allowed.check = &other, func() error { return l.onlyVisible(other.Records) }
+	allowed.answer, allowed.check = &other, func() error { return l.visible(z.other, other.Records) }
 	if err := l.steps(ctx,
 		readOwn("new token"),
 		request{step: "whoami", method: http.MethodGet, path: "/admin/api/whoami", key: made.Token, status: http.StatusOK,
 			answer: &whoami, check: func() error {
-				return sameToken(tokenAnswer{ID: whoami.ID, Permissions: whoami.Permissions}, made.ID, z)
+				return sameToken(tokenAnswer{ID: whoami.ID, Permissions: whoami.Permissions}, made.ID, own)
 			}},
-		request{step: "admin: token details", method: http.MethodGet, path: tokenPath(made.ID), key: l.admin, status: http.StatusOK,
-			answer: &details, check: func() error { return sameToken(details, made.ID, z) }},
+		tokenDetails(own),
 		request{step: "admin: list tokens", method: http.MethodGet, path: "/admin/api/tokens", key: l.admin, status: http.StatusOK,
 			answer: &all, check: func() error {
 				if !slices.ContainsFunc(all, func(t tokenAnswer) bool { return t.ID == made.ID }) {
@@ -129,10 +139,11 @@ func (l *load) tokenSteps(ctx context.Context, z *zone) error {
 
 		readOther("refused: no permission yet", http.StatusForbidden),
 		request{step: "admin: add permission", method: http.MethodPost, path: permissions, key: l.admin,
-			body: permission(z.other, zoneActions), status: http.StatusCreated, answer: &added},
+			body: extra, status: http.StatusCreated, answer: &added, check: func() error { return samePermission(added, extra) }},
 		allowed,
+		tokenDetails(own, extra),
 		request{step: "refused: second permission", method: http.MethodPost, path: permissions, key: l.admin,
-			body: permission(z.other, zoneActions), status: http.StatusConflict}); err != nil {
+			body: extra, status: http.StatusConflict}); err != nil {
 		return err
 	}
 	return l.steps(ctx,
@@ -144,7 +155,7 @@ func (l *load) tokenSteps(ctx context.Context, z *zone) error {
 		request{step: "admin: delete permission", method: http.MethodDelete, path: fmt.Sprintf("%s/%d", permissions, details.Permissions[0].ID),
 			key: l.admin, status: http.StatusNoContent},
 		request{step: "admin: add permission", method: http.MethodPost, path: permissions, key: l.admin,
-			body: permission(z, []string{"get_zone"}), status: http.StatusCreated},
+			body: readOnly, status: http.StatusCreated, answer: &reduced, check: func() error { return samePermission(reduced, readOnly) }},
 		readOwn("reduced token"),
 		request{step: "refused: reduced token", method: http.MethodPut, path: zonePath(z) + "/records", key: made.Token,
 			body: record{Type: typeTXT, Name: "_acme-challenge", Value: "reduced", TTL: 120}, status: http.StatusForbidden},
@@ -155,12 +166,23 @@ func (l *load) tokenSteps(ctx context.Context, z *zone) error {
 }
 
 // sameToken checks that the answer is about the token with this ID, and that it
-// has one permission, for this zone.
-func sameToken(t tokenAnswer, id int64, z *zone) error {
-	if t.ID != id || len(t.Permissions) != 1 || t.Permissions[0].ZoneID != z.id {
-		return &wrongAnswer{"another token, or other permissions", fmt.Sprintf("%+v instead of token %d for zone %d", t, id, z.id)}
+// has these permissions, in the order in which it got them.
+func sameToken(t tokenAnswer, id int64, expected ...permission) error {
+	if t.ID != id || len(t.Permissions) != len(expected) {
+		return &wrongAnswer{"another token, or other permissions", fmt.Sprintf("%+v instead of token %d with %+v", t, id, expected)}
+	}
+	for i, p := range t.Permissions {
+		if err := samePermission(p, expected[i]); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func samePermission(got, expected permission) error {
+	return want(got.ID != 0 && got.ZoneID == expected.ZoneID && slices.Equal(got.Actions, expected.Actions) &&
+		slices.Equal(got.Types, expected.Types) && slices.Equal(got.Names, expected.Names),
+		"another permission", fmt.Sprintf("%+v instead of %+v", got, expected))
 }
 
 // adminTokenSteps lists all zones, does the same with a second admin token, and
@@ -217,6 +239,11 @@ func (l *load) zoneSteps(ctx context.Context, domain string) error {
 	recordPath := fmt.Sprintf("%s/records/%d", path, added.ID)
 
 	var imported struct{ RecordsSuccessful int }
+	var signed, unsigned struct{ Enabled *bool }
+	var statistics struct{ TotalQueriesServed *int64 }
+	var scan, result struct {
+		JobID string `json:"JobId"`
+	}
 	var export text
 	return l.steps(ctx,
 		request{step: "admin: update record", method: http.MethodPost, path: recordPath, key: l.admin,
@@ -230,12 +257,20 @@ func (l *load) zoneSteps(ctx context.Context, domain string) error {
 				return want(strings.Contains(string(export), "192.0.2.2") && strings.Contains(string(export), "192.0.2.3"),
 					"a record is missing in the export", string(export))
 			}},
-		request{step: "admin: DNSSEC", method: http.MethodPost, path: path + "/dnssec", key: l.admin, status: http.StatusOK},
-		request{step: "admin: DNSSEC", method: http.MethodDelete, path: path + "/dnssec", key: l.admin, status: http.StatusOK},
-		request{step: "admin: statistics", method: http.MethodGet, path: path + "/statistics", key: l.admin, status: http.StatusOK},
+		request{step: "admin: DNSSEC", method: http.MethodPost, path: path + "/dnssec", key: l.admin, status: http.StatusOK,
+			answer: &signed, check: func() error { return want(signed.Enabled != nil && *signed.Enabled, "DNSSEC is not enabled", domain) }},
+		request{step: "admin: DNSSEC", method: http.MethodDelete, path: path + "/dnssec", key: l.admin, status: http.StatusOK,
+			answer: &unsigned, check: func() error {
+				return want(unsigned.Enabled != nil && !*unsigned.Enabled, "DNSSEC is not disabled", domain)
+			}},
+		request{step: "admin: statistics", method: http.MethodGet, path: path + "/statistics", key: l.admin, status: http.StatusOK,
+			answer: &statistics, check: func() error { return want(statistics.TotalQueriesServed != nil, "no statistics", domain) }},
 		request{step: "admin: scan", method: http.MethodPost, path: "/dnszone/records/scan", key: l.admin,
-			body: map[string]int64{"ZoneId": z.id}, status: http.StatusOK},
-		request{step: "admin: scan result", method: http.MethodGet, path: path + "/records/scan", key: l.admin, status: http.StatusOK},
+			body: map[string]int64{"ZoneId": z.id}, status: http.StatusOK, answer: &scan},
+		request{step: "admin: scan result", method: http.MethodGet, path: path + "/records/scan", key: l.admin, status: http.StatusOK,
+			answer: &result, check: func() error {
+				return want(scan.JobID != "" && result.JobID == scan.JobID, "another scan", fmt.Sprintf("%q instead of %q", result.JobID, scan.JobID))
+			}},
 		// bunny.net refuses it while the domain is not delegated to it
 		request{step: "refused: certificate", method: http.MethodPost, path: path + "/certificate/issue", key: l.admin,
 			body: map[string]string{"Domain": "*." + domain}, status: http.StatusBadRequest},
@@ -299,9 +334,17 @@ func (l *load) expiry(ctx context.Context) error {
 		body: body, status: http.StatusCreated, answer: &made, slow: true}); err != nil {
 		return err
 	}
-	if err := l.step(ctx, request{step: "token before it expires", method: http.MethodGet, path: zonePath(z), key: made.Token,
-		status: http.StatusOK, slow: true}); err != nil {
+	const before = "token before it expires"
+	if err := l.wait(ctx); err != nil {
 		return err
+	}
+	start := time.Now()
+	err := l.send(ctx, l.proxy, request{method: http.MethodGet, path: zonePath(z), key: made.Token, status: http.StatusOK})
+	switch {
+	case ctx.Err() != nil:
+		return errStopped
+	case err == nil || time.Now().Before(expires): // else the computer was too slow, and the token had expired
+		l.stats.add(before, time.Since(start), err, true)
 	}
 	pause(ctx, time.Until(expires)+100*time.Millisecond)
 	return l.steps(ctx,
