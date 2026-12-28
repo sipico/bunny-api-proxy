@@ -324,7 +324,8 @@ func TestRun_StepsNoRecovery(t *testing.T) {
 	proxy, metrics := startProxy(t, mock)
 	var requests atomic.Int64
 	broken := startBroken(t, proxy, func(r *http.Request, _ string) {
-		if requests.Add(1) > 500 {
+		// Only the load searches, the setup does not. The first requests are right.
+		if (requests.Load() > 0 || r.URL.Query().Has("search")) && requests.Add(1) > 20 {
 			r.URL.Host = "127.0.0.1:1" // nothing there: the answer is 502
 		}
 	}, nil)
