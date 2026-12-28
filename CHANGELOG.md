@@ -43,7 +43,7 @@ What you may have to do. The sections below say more.
 ### Added
 - **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [API.md](docs/API.md#record-names).
 - **The setting `MAX_CONNECTIONS`** for the maximum number of connections, see [Speed, memory and limits](#speed-memory-and-limits).
-- **Two example alerts about refused requests**, see [Metrics](#metrics).
+- **Two example alerts about refused requests**, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example).
 - **New documentation:** [which tools work with the proxy](docs/TOOLS.md) and [which machine you need](docs/DEPLOYMENT.md#which-machine-do-you-need).
 
 ### Security
@@ -64,13 +64,13 @@ Extra safety, not known leaks:
 - **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
 - **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
 - **A token is stored with all of its permissions or not at all.** If a client disconnected while it created a token, a token with only some of them, or none, could stay behind. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
-- **A change of a token or permission is not made anymore after its client has got no answer.** With very many requests at the same time, such a change could wait for the database without a limit, also when its client had left, and was then made. Now a change that is not stored yet when its 30 seconds are over gets `503`, and nothing is changed. The same is true if the proxy notices before that moment that the client has disconnected. If the connection breaks at the moment of the change itself, it may still have been made: [API.md](docs/API.md#changes-without-an-answer) says how to check and correct that.
+- **A change of a token or permission is not made anymore after its client has got no answer.** With very many requests at the same time, such a change could wait for the database without a limit, also when its client had left, and was then made. A new token was then stored, but nobody received its value. Now a change that is not stored yet when its 30 seconds are over gets `503`, and nothing is changed. The same is true if the proxy notices before that moment that the client has disconnected. If the connection breaks at the moment of the change itself, it may still have been made: [API.md](docs/API.md#changes-without-an-answer) says how to check and correct that.
 - **`/ready` answers `503` if the proxy cannot read the tokens in its database**, for example because the file is damaged. It said `ok`, while every request with a token failed.
 - **A client that sends its request too slowly is told so.** If the body does not arrive within 15 seconds, the answer is now `400` with `failed to read request body`, also from the admin API. ([#636](https://github.com/sipico/bunny-api-proxy/issues/636), [#638](https://github.com/sipico/bunny-api-proxy/issues/638))
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
 
 ### Speed, memory and limits
-Nothing here changes for a few clients at a time.
+A few ACME clients will not notice the new limits.
 
 **New limits**
 
@@ -79,7 +79,7 @@ Nothing here changes for a few clients at a time.
 | Body of a request with a scoped token | 64 KiB (65,536 bytes). It was 1 MiB, as it still is for admin tokens | `413` |
 | Connections | 2,048 with the `GOMEMLIMIT=200MiB` of the examples. `MAX_CONNECTIONS` changes it. Without both there is no maximum, as before | The connection that has waited longest for a request is closed. If all are busy, new ones get `503`; `/health` and `/ready` still work |
 | Requests that the DNS API works on at the same time | 256, or 200 with `GOMEMLIMIT=200MiB` | The others wait for their turn, and get `503` if their 30 seconds are over before that. The log then says `no time left: too many requests at the same time` (`WARN`) |
-| Large zones that are read at the same time | Fewer with less memory (`GOMEMLIMIT`) | The other requests for large zones wait |
+| Large zones that are read at the same time | Fewer with less memory (`GOMEMLIMIT`) | The other requests for large zones wait, and get `503` if their 30 seconds are over before that |
 
 - **After each such `503`, nothing was changed.** It has a `Retry-After` header, and the client can try again. See [API.md](docs/API.md#too-many-requests-at-the-same-time) and [DEPLOYMENT.md](docs/DEPLOYMENT.md#memory).
 - The same `503` now comes instead of `500` if the time is over before the proxy has looked up the token, for example because the database hangs. The admin API gives the code `timeout`, also if the time is over at a later lookup, or before it starts to change a token or permission.
