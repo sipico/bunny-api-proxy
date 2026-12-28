@@ -133,6 +133,11 @@ func overloaded(problem error) bool {
 	if !ok {
 		return true
 	}
+	// The proxy takes at most 15 seconds to receive a request. If it is too busy to
+	// receive the one that is too large in that time, it does not see that it is.
+	if w.kind == "status 400 instead of 413" {
+		return true
+	}
 	var status int
 	if _, err := fmt.Sscanf(w.kind, "status %d instead of", &status); err != nil {
 		return false

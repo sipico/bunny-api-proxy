@@ -349,6 +349,7 @@ func TestStepList(t *testing.T) {
 func TestOverloaded(t *testing.T) {
 	for kind, expected := range map[string]bool{
 		"status 503 instead of 200": true, "status 504 instead of 200": true, "status 429 instead of 200": true,
+		"status 400 instead of 413": true, "status 400 instead of 200": false, "status 200 instead of 413": false,
 		"status 200 instead of 403": false, "status 404 instead of 204": false, "another zone": false,
 	} {
 		if got := overloaded(&wrongAnswer{kind, ""}); got != expected {
