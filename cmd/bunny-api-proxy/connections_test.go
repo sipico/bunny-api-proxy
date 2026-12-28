@@ -384,8 +384,8 @@ func TestMaxConnections(t *testing.T) {
 		want       int
 	}{
 		{nil, math.MaxInt64, 0},
-		{nil, 100 << 20, 2048},
-		{nil, 200 << 20, 4096},
+		{nil, 100 << 20, 1024},
+		{nil, 200 << 20, 2048},
 		{nil, 1000, 1},
 		{number(10), 200 << 20, 10},
 		{number(0), 200 << 20, 0},

@@ -17,12 +17,14 @@ import (
 )
 
 const (
-	// memoryPerConnection is what the default maximum counts for one connection.
-	// An idle one needs about half of it, the rest is for the requests.
-	memoryPerConnection = 50 << 10
+	// memoryPerConnection is what the default maximum counts for one connection. An
+	// idle one needs about a quarter of it. One with almost 32 KB of headers, of
+	// which the end does not come, needs nearly all.
+	memoryPerConnection = 100 << 10
 	// readBuffer limits what the operating system keeps of a request that the
-	// proxy does not read yet. Without it, that can be megabytes.
-	readBuffer = 32 << 10
+	// proxy does not read yet. Without it, that can be megabytes. GOMEMLIMIT does
+	// not count it, but the memory limit of a container does.
+	readBuffer = 16 << 10
 	// extraConnections are for the health checks if all others are busy. Any
 	// other request on them gets 503.
 	extraConnections = 32

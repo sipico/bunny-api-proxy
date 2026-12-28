@@ -377,10 +377,10 @@ We measured this with the limits of the examples (256 MB and half a processor co
 |---|---|---|
 | 1,024 | 168 MB | 216 MB |
 | 2,048 | 256 MB, at the limit | 207 MB |
-| 4,096 | stopped: out of memory | 215 MB |
+| 4,096, with a higher `MAX_CONNECTIONS` (see below) | stopped: out of memory | 215 MB |
 | 8,192, without a maximum number of connections (see below) | not measured | stopped: out of memory |
 
-`GOMEMLIMIT` is not a hard limit. Each connection needs some memory, so with too many clients the container could still be stopped. For that, the proxy has a **maximum number of connections**: `GOMEMLIMIT` divided by 50 KB, so 4,096 with `200MiB`. The log says it at the start. `MAX_CONNECTIONS` sets another number, or `0` for no maximum. Without both settings there is none. At the maximum:
+`GOMEMLIMIT` is not a hard limit. Each connection needs some memory, so with too many clients the container could still be stopped. For that, the proxy has a **maximum number of connections**: `GOMEMLIMIT` divided by 100 KB, so 2,048 with `200MiB`. The log says it at the start. `MAX_CONNECTIONS` sets another number, or `0` for no maximum. A higher number is fine for normal clients, but not for thousands that send much and slowly. Without both settings there is none. At the maximum:
 
 - For a new connection, the proxy closes the one that has waited longest for its next request. Clients then open a new one when they need it.
 - If all are busy, requests on new connections get `503` with `Retry-After`. `/health` and `/ready` still work, so that the container is not restarted.
