@@ -169,6 +169,21 @@ func (t *LoggingTransport) transport() http.RoundTripper {
 type RetryTransport struct {
 	Transport http.RoundTripper
 	Logger    *slog.Logger
+	// Wait waits before the next attempt, or until the context ends, and then
+	// returns its error. nil does only that.
+	Wait func(context.Context, time.Duration) error
+}
+
+func (t *RetryTransport) wait(ctx context.Context, d time.Duration) error {
+	if t.Wait != nil {
+		return t.Wait(ctx, d)
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // RoundTrip implements http.RoundTripper interface with retry logic.
@@ -224,14 +239,12 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		)
 
 		// Wait with exponential backoff, respecting context cancellation
-		select {
-		case <-time.After(backoff):
-		case <-ctx.Done():
+		if err := t.wait(ctx, backoff); err != nil {
 			logger.Warn("HTTP request cancelled during retry backoff",
 				"method", req.Method,
 				"url", urlForLog(req),
 			)
-			return nil, ctx.Err()
+			return nil, err
 		}
 
 		// Exponential backoff: 1s, 2s, 4s

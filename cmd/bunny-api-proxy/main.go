@@ -233,6 +233,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	retryTransport := &bunny.RetryTransport{
 		Transport: &auth.ChangeGuard{Transport: loggingTransport},
 		Logger:    logger,
+		Wait:      appmiddleware.WaitWithoutTurn,
 	}
 	// Proxied requests bring their own deadline (see the main router). The
 	// client's timeout is for calls without a request: the key check at startup.
