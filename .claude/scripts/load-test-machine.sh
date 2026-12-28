@@ -165,17 +165,20 @@ proxy_state() {
 # The limits are those of the kernel, as Docker sets them. Also a proxy with the
 # whole machine gets such a group: the kernel then counts its memory.
 group=/sys/fs/cgroup/proxy
+settings=()  # of Go, for the proxy
 
 make_group() {
   local cpu=max memory=max  # cpu is microseconds of processor time in each 100000
   case $SIZE in
     "whole machine") ;;
-    "1 core, 5 GB") cpu=100000 memory=5G ;;
-    "1 core, 512 MB") cpu=100000 memory=512M ;;
-    "1/2 core, 256 MB") cpu=50000 memory=256M ;;
-    "1/4 core, 128 MB") cpu=25000 memory=128M ;;
+    "1 core, 5 GB") cpu=100000 memory=5G settings=(GOMEMLIMIT=4000MiB) ;;
+    "1 core, 512 MB") cpu=100000 memory=512M settings=(GOMEMLIMIT=400MiB) ;;
+    "1/2 core, 256 MB") cpu=50000 memory=256M settings=(GOMEMLIMIT=200MiB) ;;
+    "1/4 core, 128 MB") cpu=25000 memory=128M settings=(GOMEMLIMIT=100MiB) ;;
     *) fail "Unknown size of the proxy: $SIZE" ;;
   esac
+  # With a limit of the memory, as "Memory" in docs/DEPLOYMENT.md says
+  if [ "$memory" != max ]; then settings+=(GOGC=400); fi
   sudo mkdir "$group"
   echo "$cpu 100000" | sudo tee "$group/cpu.max" > /dev/null
   echo "$memory" | sudo tee "$group/memory.max" > /dev/null
@@ -184,7 +187,7 @@ make_group() {
 
 group_state() {
   local stopped
-  echo "The proxy had: $(uname -m), $SIZE"
+  echo "The proxy had: $(uname -m), $SIZE${settings[*]:+, ${settings[*]}}"
   echo "Most memory used, with files and connections: $(($(cat $group/memory.peak) / 1024 / 1024)) MB"
   awk '{ v[$1] = $2 } END { if (v["nr_periods"]) printf "The limit of the processor held it back in %.0f%% of the time that it ran\n", 100 * v["nr_throttled"] / v["nr_periods"] }' $group/cpu.stat
   stopped=$(awk '$1 == "oom_kill" { print $2 }' $group/memory.events)
@@ -203,7 +206,8 @@ proxy() {
   (
     pid=$BASHPID
     echo "$pid" | sudo tee "$group/cgroup.procs" > /dev/null
-    BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 exec ./bunny-api-proxy
+    BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 \
+      exec env "${settings[@]}" ./bunny-api-proxy
   ) > >(grep --line-buffered '"level":"ERROR"' > "$logs/errors.log") 2> "$logs/stderr.log" &
   echo $! > proxy.pid
   curl -sf -m 10 --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null "http://$PROXY_IP:8080/ready"
