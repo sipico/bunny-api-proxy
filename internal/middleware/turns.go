@@ -29,8 +29,9 @@ type turnKey struct{}
 
 // turn is the place of one request among those that may work.
 type turn struct {
-	places chan struct{}
-	held   atomic.Bool
+	places  chan struct{}
+	held    atomic.Bool
+	answers answerPlaces
 }
 
 // take waits for a place, or until ctx ends. If a place is free it does not look
@@ -45,6 +46,8 @@ func (t *turn) take(ctx context.Context) error {
 	select {
 	case t.places <- struct{}{}: // Go serves those that wait in their order
 		t.held.Store(true)
+		return nil
+	case <-t.answers.hasLarge: // all others may wait for this request, so it must go on
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -81,11 +84,12 @@ func (t *turn) release() bool {
 // must not stop the others.
 func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	places := make(chan struct{}, n)
-	large := make(chan struct{}, largeBodies)
+	bodies := make(chan struct{}, largeBodies)
+	answers, large := answersAtOnce()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			isLarge := readSmallBody(r)
-			t := &turn{places: places}
+			t := &turn{places: places, answers: newAnswerPlaces(answers, large)}
 			if err := t.take(r.Context()); err != nil {
 				if !ClientGone(w, r, logger, err) {
 					logNoTurn(r, logger)
@@ -97,9 +101,10 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 				return
 			}
 			defer t.release()
+			defer t.answers.done()
 			r = r.WithContext(context.WithValue(r.Context(), turnKey{}, t))
 			if isLarge {
-				body := &largeBody{ReadCloser: r.Body, server: http.NewResponseController(w), request: r, logger: logger, turn: t, places: large}
+				body := &largeBody{ReadCloser: r.Body, server: http.NewResponseController(w), request: r, logger: logger, turn: t, places: bodies}
 				defer body.done()
 				r.Body = body
 			}
