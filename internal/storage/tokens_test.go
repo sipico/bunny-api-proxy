@@ -1187,7 +1187,7 @@ func TestPingDamagedDatabase(t *testing.T) {
 			if err != nil {
 				t.Fatalf("openDB failed: %v", err)
 			}
-			s = &SQLiteStorage{db: db}
+			s = newStorage(db)
 			defer func() { _ = s.Close() }()
 			if err := s.Ping(t.Context()); err == nil {
 				t.Error("expected Ping to fail with a damaged database, got nil")

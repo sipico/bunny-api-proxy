@@ -10,6 +10,16 @@ import (
 // SQLiteStorage keeps tokens and permissions in a SQLite database.
 type SQLiteStorage struct {
 	db *sql.DB
+
+	// Everything that uses db waits in one of these first. Ping has its own, so
+	// that /ready does not wait behind all requests: at most one of them and one
+	// Ping compete for the connection.
+	turns, pings queue
+}
+
+// newStorage returns the storage for a database that is ready to use.
+func newStorage(db *sql.DB) *SQLiteStorage {
+	return &SQLiteStorage{db: db, turns: newQueue(), pings: newQueue()}
 }
 
 // New creates a new SQLiteStorage instance.
@@ -43,9 +53,7 @@ func New(dbPath string) (*SQLiteStorage, error) {
 		return nil, fmt.Errorf("failed to set WAL mode: %w", err)
 	}
 
-	return &SQLiteStorage{
-		db: db,
-	}, nil
+	return newStorage(db), nil
 }
 
 // backupBaseFor returns the path prefix for pre-migration backups, or "" for
