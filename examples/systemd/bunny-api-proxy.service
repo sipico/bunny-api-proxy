@@ -76,8 +76,10 @@ LimitNPROC=512
 # Environment=GOGC=400
 # Environment=GOMEMLIMIT=200MiB
 
-# CPU limits (optional - throttle if needed)
+# CPU limits (optional - uncomment both lines to throttle). Leave GOMAXPROCS out for
+# 100% or more: see "Processor" in docs/DEPLOYMENT.md
 # CPUQuota=50%
+# Environment=GOMAXPROCS=1
 
 # Logging
 StandardOutput=journal
