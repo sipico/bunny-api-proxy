@@ -27,8 +27,9 @@ type BunnyClient interface {
 	// CreateZone creates a new DNS zone.
 	CreateZone(ctx context.Context, domain string) (*bunny.Zone, error)
 
-	// GetZone retrieves a single zone by ID, including all records.
-	GetZone(ctx context.Context, id int64) (*bunny.Zone, error)
+	// GetZoneKeeping retrieves a single zone by ID, with the records for which
+	// keep returns true; nil keeps all. keep may change the record.
+	GetZoneKeeping(ctx context.Context, id int64, keep func(*bunny.Record) bool) (*bunny.Zone, error)
 
 	// ListRecords retrieves one page of a zone's records (GET /dnszone/{id}/records).
 	ListRecords(ctx context.Context, zoneID int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error)

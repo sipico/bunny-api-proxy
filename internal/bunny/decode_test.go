@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -148,4 +149,61 @@ func BenchmarkDecodeAnswer(b *testing.B) {
 			}
 		}
 	})
+}
+
+// TestClient_GetZoneKeeping: a zone with some of its records is the zone of GetZone
+// without the others, also for unusual JSON, and fails for the same answers.
+func TestClient_GetZoneKeeping(t *testing.T) {
+	t.Parallel()
+	const one, two, three = `{"Id":1,"Type":3,"Name":"n","Value":"v"}`, `{"Id":2,"Type":0,"Name":null}`, `{"Id":3,"Type":3,"Comment":"c"}`
+	for name, body := range map[string]string{
+		"complete":             `{"Id":5,"Records":[` + one + `,` + two + `,` + three + `],"Domain":"a.example"}`,
+		"domain first":         `{"Domain":"a.example","Id":5,"Records":[` + two + `,` + three + `]}`,
+		"none to keep":         `{"Id":5,"Records":[` + two + `]}`,
+		"no records":           `{"Id":5,"Records":[]}`,
+		"records are null":     `{"Id":5,"Records":null}`,
+		"no list":              `{"Id":5}`,
+		"record is null":       `{"Id":5,"Records":[` + one + `,null,` + three + `]}`,
+		"fields missing":       `{"Id":5,"Records":[` + one + `,{"Id":4},{"Type":3}]}`,
+		"other capitals":       `{"ID":5,"records":[` + one + `,{"id":6,"TYPE":3}]}`,
+		"list is there twice":  `{"Id":5,"Records":[` + one + `,` + three + `],"Records":[` + three + `]}`,
+		"and in other letters": `{"Id":5,"Records":[` + one + `,` + three + `],"RECORDS":[` + two + `]}`,
+		"zone is null":         `null`,
+		"list is an object":    `{"Id":5,"Records":{}}`,
+		"list is a text":       `{"Id":5,"Records":"x"}`,
+		"record is a text":     `{"Id":5,"Records":[` + one + `,"x"]}`,
+		"record is broken":     `{"Id":5,"Records":[` + one + `,{"Id":]}`,
+		"list is broken":       `{"Id":5,"Records":[` + one + ` ` + three + `]}`,
+		"cut off":              `{"Id":5,"Records":[` + one,
+		"text after it":        `{"Id":5,"Records":[]}]`,
+	} {
+		keep := func(r *Record) bool { return r.Type == 3 }
+		want, wantErr := answerClient(strings.NewReader(body)).GetZone(t.Context(), 5)
+		all, err := answerClient(strings.NewReader(body)).GetZoneKeeping(t.Context(), 5, nil)
+		if !reflect.DeepEqual(all, want) || (err == nil) != (wantErr == nil) {
+			t.Errorf("%s: all records: %+v, %v; want %+v, %v", name, all, err, want, wantErr)
+		}
+		got, err := answerClient(strings.NewReader(body)).GetZoneKeeping(t.Context(), 5, keep)
+		if wantErr != nil {
+			if unreadable := new(UnreadableAnswerError); got != nil || !errors.As(err, &unreadable) {
+				t.Errorf("%s: %+v, error %v, want %v", name, got, err, wantErr)
+			}
+			continue
+		}
+		if want.Records != nil {
+			want.Records = slices.DeleteFunc(want.Records, func(r Record) bool { return !keep(&r) })
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v; want %+v", name, got, err, want)
+		}
+	}
+
+	// keep may change the record
+	got, err := answerClient(strings.NewReader(`{"Id":5,"Records":[`+one+`]}`)).GetZoneKeeping(t.Context(), 5, func(r *Record) bool {
+		r.Weight = 9
+		return true
+	})
+	if err != nil || got.Records[0].Weight != 9 {
+		t.Errorf("changed record: %+v, %v", got, err)
+	}
 }
