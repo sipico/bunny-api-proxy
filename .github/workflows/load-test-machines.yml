@@ -12,6 +12,8 @@ name: Load test, multiple machines
 # GitHub stops a job after 6 hours. Before the load, the load clients make their
 # zones, which takes up to 6 minutes for 1000 zones. So 5h30m is the most.
 #
+# With the input "steps", the run looks for the breaking point of the proxy.
+#
 # The job "Report" says what limited the speed.
 
 on:
@@ -22,13 +24,23 @@ on:
         type: choice
         options: [proxy, mockbunny alone]
         default: proxy
+      processor:
+        description: Processor of the machine with the proxy
+        type: choice
+        options: [x64, ARM]
+        default: x64
+      size:
+        description: How much of its machine the proxy gets
+        type: choice
+        options: [whole machine, '1 core, 5 GB', '1 core, 512 MB', '1/2 core, 256 MB', '1/4 core, 128 MB']
+        default: whole machine
       clients:
         description: Number of machines with the load client
         type: choice
         options: ['1', '2', '3', '4']
         default: '2'
       duration:
-        description: How long, for example 30m or 5h. The time to make the zones comes on top
+        description: How long, for example 30m or 5h; with steps, how long each step takes. The time to make the zones comes on top
         default: 30m
       interval:
         description: Time between two lines of the report
@@ -36,6 +48,9 @@ on:
       workers:
         description: Clients at the same time, on each client machine
         default: '64'
+      steps:
+        description: Finds the breaking point of the proxy, with these numbers of clients one after the other instead of the one above, for example 64,256,1024. Use a duration of about 1m, and an interval of 10s
+        default: ''
       zones:
         description: Zones for each client machine, at least 2. For thousands of clients, 1000 divided by the number of machines
         default: '32'
@@ -64,9 +79,11 @@ jobs:
 
       - name: Build
         run: |
-          mkdir load
-          CGO_ENABLED=0 go build -o load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
-          tar -cf load.tar load  # an artifact does not keep the permission to execute
+          mkdir X64 ARM64  # as in RUNNER_ARCH
+          export CGO_ENABLED=0
+          go build -o X64/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
+          GOARCH=arm64 go build -o ARM64/ ./cmd/bunny-api-proxy
+          tar -cf load.tar X64 ARM64  # an artifact does not keep the permission to execute
 
       - name: Upload the programs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -78,7 +95,8 @@ jobs:
   machine:
     name: Machine ${{ matrix.machine }}
     needs: [build]
-    runs-on: ubuntu-latest
+    # With ARM, two machines are only for the proxy, and one of them is spare
+    runs-on: ${{ inputs.processor == 'ARM' && inputs.target == 'proxy' && matrix.machine <= 2 && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 355
     permissions:
       contents: read
@@ -103,6 +121,7 @@ jobs:
         timeout-minutes: 5
         run: |
           tar -xf load.tar
+          mv "$RUNNER_ARCH" load
           install() { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qqy wireguard-tools nftables iperf3 > /dev/null; }
           install || { sleep 10; install; }
 
@@ -129,6 +148,8 @@ jobs:
         env:
           MACHINE: ${{ matrix.machine }}
           DIRECT: ${{ inputs.target != 'proxy' }}
+          SIZE: ${{ inputs.size }}
+          STEPS: ${{ inputs.steps }}
           DURATION: ${{ inputs.duration }}
           INTERVAL: ${{ inputs.interval }}
           WORKERS: ${{ inputs.workers }}
@@ -182,4 +203,6 @@ jobs:
       - name: What was the limit?
         env:
           RATE: ${{ inputs.rate }}
+          DIRECT: ${{ inputs.target != 'proxy' }}
+          CLIENTS: ${{ inputs.clients }}
         run: python3 .claude/scripts/measure-machine.py report results | tee -a "$GITHUB_STEP_SUMMARY"

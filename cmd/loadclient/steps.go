@@ -208,7 +208,7 @@ func (l *load) makeTokens(ctx context.Context, z *zone) error {
 	var found struct{ Domain string }
 	err := l.send(ctx, l.proxy, request{method: http.MethodGet, path: fmt.Sprintf("/dnszone/%d", z.id), key: l.admin, status: http.StatusOK, answer: &found})
 	if err == nil && found.Domain != z.domain {
-		err = fmt.Errorf("zone %d is %q", z.id, found.Domain)
+		err = &wrongAnswer{"another zone", fmt.Sprintf("%d is %q", z.id, found.Domain)}
 	}
 	if err != nil {
 		return fmt.Errorf("the proxy does not use this mockbunny: %w", err)

@@ -7,6 +7,7 @@ Each machine runs one program, so what else its processor does is nearly all the
 WireGuard tunnel and the network below the program. 100% is all cores together.
 """
 
+import itertools
 import json
 import os
 import pathlib
@@ -111,6 +112,54 @@ def read_client(path):
     return statistics.mean(float(rate) for rate, _ in lines), statistics.median(float(p50) for _, p50 in lines)
 
 
+STEP = ["clients", "right", "speed", "p50", "p99", "max", "failed", "wrong", "memory", "recovered"]
+
+
+def read_steps(path):
+    """Returns the lines "step ..." at the end of a load client with -steps."""
+    lines = re.findall(r"^step (\d.*)$", path.read_text(), re.MULTILINE) if path.exists() else []
+    return [{name: float("inf") if value == "never" else float(value) for name, value in zip(STEP, line.split())} for line in lines]
+
+
+def add_up(all_steps):
+    """Makes one list of steps from those of each client machine."""
+    result = []
+    for lines in itertools.zip_longest(*all_steps):
+        lines = [line for line in lines if line]  # a client machine stops when the proxy does not recover
+        step = {name: max(line[name] for line in lines) for name in STEP}
+        for name in ("clients", "right", "speed", "failed", "wrong"):
+            step[name] = sum(line[name] for line in lines)
+        step["machines"] = len(lines)
+        step["percent"] = 100 * step["failed"] / max(step["right"] + step["failed"], 1)
+        result.append(step)
+    return result
+
+
+def conclude_steps(steps, target, machines, no_memory):
+    """Says in words what the breaking point of the target is, with this number of client machines."""
+    best = max(steps, key=lambda step: step["speed"])
+    text = [f"The most right answers per second were {best['speed']:.0f}, with {best['clients']:.0f} clients."]
+    if wrong := sum(step["wrong"] for step in steps):
+        text.insert(0, f"THERE WERE {wrong:.0f} WRONG ANSWERS THAT DO NOT COME FROM TOO MUCH LOAD.")
+    if any(step["machines"] < machines for step in steps):
+        text.append("Not all client machines did all steps, so there were fewer clients than planned.")
+    if bad := next((step for step in steps if step["failed"] > 0), None):
+        if bad is not steps[0]:
+            last = steps[steps.index(bad) - 1]
+            text.append(f"With up to {last['clients']:.0f} clients, no request failed.")
+        if not (no_memory and bad is steps[-1]):  # else most of it is from after the end
+            text.append(f"With {bad['clients']:.0f} clients, {bad['percent']:.1f}% of the requests failed.")
+    else:
+        text.append(f"No request failed, up to {steps[-1]['clients']:.0f} clients: the breaking point is higher.")
+    if no_memory:
+        text.append(f"With {steps[-1]['clients']:.0f} clients, {target} was stopped for lack of memory.")
+    elif stuck := next((step for step in steps if step["recovered"] == float("inf")), None):
+        text.append(f"After {stuck['clients']:.0f} clients, {target} did not answer normally again in time.")
+    else:
+        text.append(f"After each step, {target} answered normally again within {max(step['recovered'] for step in steps):.1f} seconds.")
+    return " ".join(text)
+
+
 def conclude(machines, limits, clients, delays, missing):
     """Says in words what limited the speed.
 
@@ -147,12 +196,21 @@ def conclude(machines, limits, clients, delays, missing):
 def report(directory):
     """Reads the artifacts load-test-<attempt>-<machine>-<role>."""
     rows, tunnels, machines, limits, missing = [], [], [], [], []
-    clients, delays, mock = {}, {}, None
+    clients, delays, mock, all_steps = {}, {}, None, []
+    group = ""  # group.txt of the proxy
+    target = "mockbunny" if os.environ.get("DIRECT") == "true" else "the proxy"
+    machines_wanted = int(os.environ.get("CLIENTS") or 1)
     for path in sorted(pathlib.Path(directory).glob("load-test-*-*-*"), key=lambda path: path.name.split("-")[3]):
         number, role = path.name.split("-")[3:5]
         name = f"{number}: {NAMES.get(role, role)}"
         if role == "client" and (client := read_client(path / "result.txt")):
             clients[number] = client
+            all_steps.append(read_steps(path / "result.txt"))
+        if role == "proxy":
+            if (path / "group.txt").exists():
+                group = (path / "group.txt").read_text()
+            if (held := re.search(r"held it back in (\d+)%", group)) and int(held[1]) > 50:
+                limits.append("the part of the processor that the proxy got")
         if role == "mock":
             mock = number
         if not (path / "busiest.json").exists():
@@ -161,7 +219,7 @@ def report(directory):
         line = json.loads((path / "busiest.json").read_text())
         machines.append((line["busy"], name))
         rows.append([name] + ["%.0f" % line[column] for column in COLUMNS])
-        if line["busy"] > 90:
+        if line["busy"] > 85:  # the mean of 30 seconds, so it was full for a part of them
             limits.append(f"the processor of machine {name} (of which the tunnel {line['tunnel']:.0f}%)")
         speeds = read_pairs(path / "speeds.txt")  # only the machine that gets the load has it
         if not speeds:
@@ -184,8 +242,21 @@ def report(directory):
             print("|" + "|".join(line) + "|")
         print()
 
+    if steps := add_up(all_steps):
+        print(f"### Breaking point of {target}\n")
+        print(conclude_steps(steps, target, machines_wanted, "LACK OF MEMORY" in group) + "\n")
+        print(group.replace("\n", "\n\n"))
+        table(["Clients", "Right answers per second", "Half of them within, ms", "99% within, ms", "Slowest, ms", "Failed", "Failed %", "Wrong for another reason",
+               "Memory of the proxy, MB", "Normal again after, s"],
+              [["%.0f" % step[name] for name in ("clients", "speed", "p50", "p99", "max", "failed")] + ["%.1f" % step["percent"], "%.0f" % step["wrong"], "%.0f" % step["memory"],
+               "never" if step["recovered"] == float("inf") else "%.1f" % step["recovered"]] for step in steps])
+        print("The times are of the slowest client machine. Memory is that of the program, as far as it could still tell.\n")
+
     print("### What was the limit?\n")
-    print(conclude(machines, limits, clients, delays, missing) + "\n")
+    if "LACK OF MEMORY" in group:
+        print("The proxy ended during the load. After that, the clients only tried to connect, so the numbers below say little.\n")
+    else:
+        print(conclude(machines, limits, clients, delays, missing) + "\n")
     print("The busiest 30 seconds of each machine. 100% is all cores together.\n")
     table(["Machine", "Busy %", "Program %", "Tunnel and network %", "Stolen %", "Busiest core %", "In, Mbit/s", "Out, Mbit/s"], rows)
     print("The tunnel: its speed, measured before the load, and how much of it was used in those 30 seconds, in Mbit/s.\n")

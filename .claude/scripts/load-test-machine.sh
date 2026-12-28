@@ -11,6 +11,10 @@
 # are ready or done, with a request that is in the log of that server. When all
 # are ready, the target has the file "go", and the load starts everywhere.
 #
+# SIZE is how much of its machine the proxy gets. With STEPS, the run looks for
+# the breaking point of the proxy: that it is stopped for lack of memory is then a
+# result, and no failure.
+#
 # Runs in the directory with the programs. For the report it leaves *.txt, *.log
 # and busiest.json, see measure-machine.py.
 set -euo pipefail
@@ -72,7 +76,8 @@ measure_tunnel() {
 
 # wait_for_clients waits until all clients are ready, or done, and collects the
 # addresses from which they come. If a machine or program that the test needs has
-# stopped, it makes the file "failed", and does not wait any longer.
+# stopped, it makes the file "failed", and does not wait any longer. With STEPS,
+# the clients notice themselves that the proxy has ended.
 wait_for_clients() {
   local client machine
   for client in $CLIENTS; do
@@ -80,7 +85,9 @@ wait_for_clients() {
       sleep 2
       ss -Htn state established "( sport = :$target_port )" | awk '{ print $4 }' | sed 's/:[0-9]*$//' >> addresses
       sort -u -o addresses addresses
-      if ! running "$pid_file"; then  # the report has the reason
+      if [ -n "$STEPS" ] && [ "$1" = done ]; then
+        :
+      elif ! running "$pid_file"; then  # the report has the reason
         touch failed
         return
       fi
@@ -155,12 +162,53 @@ proxy_state() {
   ls -l proxy.db* || true
 }
 
+# The limits are those of the kernel, as Docker sets them. Also a proxy with the
+# whole machine gets such a group: the kernel then counts its memory.
+group=/sys/fs/cgroup/proxy
+settings=()  # of Go, for the proxy
+
+make_group() {
+  local cpu=max memory=max  # cpu is microseconds of processor time in each 100000
+  case $SIZE in
+    "whole machine") ;;
+    "1 core, 5 GB") cpu=100000 memory=5G settings=(GOMEMLIMIT=4000MiB) ;;
+    "1 core, 512 MB") cpu=100000 memory=512M settings=(GOMEMLIMIT=400MiB) ;;
+    "1/2 core, 256 MB") cpu=50000 memory=256M settings=(GOMEMLIMIT=200MiB) ;;
+    "1/4 core, 128 MB") cpu=25000 memory=128M settings=(GOMEMLIMIT=100MiB) ;;
+    *) fail "Unknown size of the proxy: $SIZE" ;;
+  esac
+  # With a limit of the memory, as "Memory" in docs/DEPLOYMENT.md says
+  if [ "$memory" != max ]; then settings+=(GOGC=400); fi
+  sudo mkdir "$group"
+  echo "$cpu 100000" | sudo tee "$group/cpu.max" > /dev/null
+  echo "$memory" | sudo tee "$group/memory.max" > /dev/null
+  echo 0 | sudo tee "$group/memory.swap.max" > /dev/null
+}
+
+group_state() {
+  local stopped
+  echo "The proxy had: $(uname -m), $SIZE${settings[*]:+, ${settings[*]}}"
+  echo "Most memory used, with files and connections: $(($(cat $group/memory.peak) / 1024 / 1024)) MB"
+  awk '{ v[$1] = $2 } END { if (v["nr_periods"]) printf "The limit of the processor held it back in %.0f%% of the time that it ran\n", 100 * v["nr_throttled"] / v["nr_periods"] }' $group/cpu.stat
+  stopped=$(awk '$1 == "oom_kill" { print $2 }' $group/memory.events)
+  if [ "$stopped" != 0 ]; then echo "THE PROXY WAS STOPPED FOR LACK OF MEMORY."; fi
+}
+
 proxy() {
+  local logs=. logged
+  # With STEPS, a crash of the proxy is possible, and this log and the results are
+  # public: only a summary goes there
+  if [ -n "$STEPS" ]; then logs=$RUNNER_TEMP; fi
   get "$MOCK" cert.pem
   measure_tunnel "$MOCK" $CLIENTS
   # Only the errors in the log are kept: the rest would fill the disk
-  BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 \
-    ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log &
+  make_group
+  (
+    pid=$BASHPID
+    echo "$pid" | sudo tee "$group/cgroup.procs" > /dev/null
+    BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 \
+      exec env "${settings[@]}" ./bunny-api-proxy
+  ) > >(grep --line-buffered '"level":"ERROR"' > "$logs/errors.log") 2> "$logs/stderr.log" &
   echo $! > proxy.pid
   curl -sf -m 10 --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null "http://$PROXY_IP:8080/ready"
   { echo "Before the load:"; proxy_state; echo; } 2>&1 | tee result.txt
@@ -173,21 +221,40 @@ proxy() {
   mv token share/
   run_load
 
-  [ -e failed ] || sleep 90  # longer than the 60 seconds after which the proxy closes unused connections
+  [ -e failed ] || ! running proxy.pid || sleep 90  # longer than the 60 seconds after which the proxy closes unused connections
   {
     echo "After the load, and 90 seconds without load:"
     proxy_state
     echo "Errors in the log of the proxy, by message:"
-    jq -r .msg errors.log | sort | uniq -c || true  # the last line may be incomplete
-    if kill "$(cat proxy.pid)"; then echo "The proxy was still running."; else echo "THE PROXY HAS ENDED."; touch failed; fi
+    logged=$(jq -r .msg "$logs/errors.log" | sort | uniq -c || true)  # the last line may be incomplete
+    echo "$logged"
+    if [[ "$logged" == *Panic* ]]; then
+      echo "THE PROXY HAD A PANIC."
+      touch panic
+    fi
+    group_state | tee group.txt
+    if kill "$(cat proxy.pid)" 2> /dev/null; then
+      echo "The proxy was still running."
+    else
+      echo "THE PROXY HAS ENDED."
+      if ! grep -q "LACK OF MEMORY" group.txt; then
+        touch failed
+        if [ -n "$STEPS" ]; then echo "Not for lack of memory. The reason is not shown, because this log is public."; fi
+      elif [ -z "$STEPS" ]; then
+        touch failed
+      elif [ -e failed ]; then
+        echo "The memory was not enough for the setup, or another machine stopped too."
+      fi
+    fi
     sleep 5
-    head -n 100 stderr.log  # Go prints the reason first
+    if [ -z "$STEPS" ]; then head -n 100 stderr.log; fi  # Go prints the reason first
   } 2>&1 | tee -a result.txt
   touch share/end  # for mockbunny
   for _ in $(seq 60); do
     grep -q 'GET /end .* 200 ' share.log && break
     sleep 1
   done
+  [ ! -e panic ] || fail "The proxy had a panic while it handled a request"
   [ ! -e failed ] || fail "The proxy or another machine has stopped"
 }
 
@@ -212,8 +279,13 @@ NFT
   else
     options=(-proxy "http://$PROXY_IP:8080" -metrics "http://$PROXY_IP:9090/metrics")
   fi
+  if [ -n "$STEPS" ]; then
+    options+=(-steps "$STEPS")
+  else
+    options+=(-workers "$WORKERS")
+  fi
   ./loadclient "${options[@]}" -mock "https://$MOCK_IP:8081" -key "$(cat token)" -duration "$DURATION" -interval "$INTERVAL" \
-    -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" -start-file start > >(tee result.txt) 2>&1 &
+    -zones "$ZONES" -rate "$RATE" -start-file start > >(tee result.txt) 2>&1 &
   load_pid=$!
   echo "$load_pid" > loadclient.pid
   until grep -qs "The setup is done" result.txt; do
