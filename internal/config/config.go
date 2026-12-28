@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 )
 
 // Config holds all application configuration for API-only mode.
@@ -14,10 +15,12 @@ type Config struct {
 	BunnyAPIURL       string // Optional: Base URL for bunny.net API (empty = use default)
 	BunnyAPIKey       string // Required: bunny.net API key for master authentication
 	MetricsListenAddr string // Metrics listener address (e.g., "localhost:9090")
+	MaxConnections    *int   // Optional: maximum number of connections, 0 is none (nil = as many as fit in GOMEMLIMIT)
 }
 
 // Load parses configuration from environment variables.
-// All configuration options have sensible defaults for ease of deployment.
+// All configuration options have sensible defaults for ease of deployment. It
+// fails if a number is not one.
 func Load() (*Config, error) {
 	logLevel := os.Getenv("LOG_LEVEL")
 	listenAddr := os.Getenv("LISTEN_ADDR")
@@ -43,6 +46,15 @@ func Load() (*Config, error) {
 		metricsListenAddr = "localhost:9090"
 	}
 
+	var maxConnections *int
+	if text := os.Getenv("MAX_CONNECTIONS"); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("MAX_CONNECTIONS must be a number, 0 or higher: %q", text)
+		}
+		maxConnections = &n
+	}
+
 	cfg := &Config{
 		LogLevel:          logLevel,
 		ListenAddr:        listenAddr,
@@ -50,6 +62,7 @@ func Load() (*Config, error) {
 		BunnyAPIURL:       bunnyAPIURL,
 		BunnyAPIKey:       bunnyAPIKey,
 		MetricsListenAddr: metricsListenAddr,
+		MaxConnections:    maxConnections,
 	}
 
 	return cfg, nil
