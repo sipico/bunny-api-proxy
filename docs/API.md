@@ -944,6 +944,8 @@ The admin API answers:
 
 The admin API also answers this if the time is over at a later lookup, or before a change of a token or permission is stored. If you see a `503` without many requests, the database may hang: the proxy's log has a line at level `ERROR` for each one.
 
+Large zones and lists need much memory, so with `GOMEMLIMIT` the DNS API reads fewer of them at the same time: one answer of bunny.net above 64 KB (about 140 records) for each 8 MB, and of these one request with answers above 1 MB for each 80 MB, but at least one of both. Without `GOMEMLIMIT`, that is 640 and 64. The others wait and keep their turn, so very many of them (100 with `GOMEMLIMIT=100MiB`) also let the requests for small zones wait. If their time is over they get `503` with `Retry-After` and `Too many requests for large zones at the same time. Nothing was changed. Try again later.`
+
 If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
 
 ### Upstream API Errors
