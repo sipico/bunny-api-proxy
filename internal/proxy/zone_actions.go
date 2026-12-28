@@ -24,7 +24,7 @@ func (h *Handler) HandleImportRecords(w http.ResponseWriter, r *http.Request) {
 	// Read it first, so that bunny.net gets nothing of a body that is too large
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -132,7 +132,7 @@ func (h *Handler) HandleIssueCertificate(w http.ResponseWriter, r *http.Request)
 		Domain string `json:"Domain"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -175,7 +175,7 @@ func (h *Handler) HandleGetStatistics(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleTriggerScan(w http.ResponseWriter, r *http.Request) {
 	var req bunny.DNSScanRequest
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 	if req.Domain != nil && *req.Domain == "" {

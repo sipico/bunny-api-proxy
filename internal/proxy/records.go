@@ -24,7 +24,7 @@ func readRecordRequest(w http.ResponseWriter, r *http.Request) *bunny.AddRecordR
 			return req
 		}
 	}
-	writeBodyError(w, err)
+	writeBodyError(w, r, err)
 	return nil
 }
 
