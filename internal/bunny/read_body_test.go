@@ -112,11 +112,11 @@ func TestClient_LargeList(t *testing.T) {
 // TestClient_LargeListWaits: the call ends with the error of the function.
 func TestClient_LargeListWaits(t *testing.T) {
 	t.Parallel()
+	full := errors.New("no place")
 	c := answerClient(strings.NewReader(strings.Repeat(" ", 2*wholeAnswer)), WithLargeAnswers(func(context.Context) error {
-		return context.DeadlineExceeded
+		return full
 	}))
-	_, err := c.GetZone(t.Context(), 1)
-	if urlErr := new(url.Error); !errors.As(err, &urlErr) || !urlErr.Timeout() {
-		t.Errorf("error %v (%T), want a *url.Error with the timeout", err, err)
+	if zone, err := c.GetZone(t.Context(), 1); zone != nil || !errors.Is(err, full) {
+		t.Errorf("%v, error %v, want %v", zone, err, full)
 	}
 }

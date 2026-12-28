@@ -61,7 +61,7 @@ func WithHTTPClient(client *http.Client) Option {
 
 // WithLargeAnswers sets a function that the Client calls before it reads more
 // than 1 MB of a list or zone. It can wait until there is enough memory; if it
-// returns an error, the call ends with that.
+// returns an error, the call returns the same.
 func WithLargeAnswers(wait func(context.Context) error) Option {
 	return func(c *Client) {
 		c.waitLarge = wait
@@ -168,7 +168,7 @@ func (c *Client) readInto(req *http.Request, resp *http.Response, v any) error {
 	}
 	if c.waitLarge != nil {
 		if err := c.waitLarge(req.Context()); err != nil {
-			return broken(err)
+			return err
 		}
 	}
 	rest := &answerRest{body: resp.Body, left: MaxResponseSize - wholeAnswer}

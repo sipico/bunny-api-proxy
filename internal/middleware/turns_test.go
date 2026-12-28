@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -128,42 +129,62 @@ func TestTurns_NoTimeLeft(t *testing.T) {
 }
 
 // TestTurns_SlowBody: a client that is slow with its body does not keep a place,
-// but its request needs one for the work after that.
+// but its request needs one for the work after that. A small body is there before
+// the request has its turn.
 func TestTurns_SlowBody(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		done := map[string]time.Duration{}
-		tt := newTurnsTest(1, func(_ http.ResponseWriter, r *http.Request) {
-			body, err := io.ReadAll(r.Body)
-			if err != nil || string(body) != "text" {
-				t.Errorf("%s: body %q, %v", r.URL.Path, body, err)
-			}
-			if n, err := r.Body.Read(make([]byte, 1)); n != 0 || err != io.EOF {
-				t.Errorf("%s: read after the end: %d, %v", r.URL.Path, n, err)
-			}
-			time.Sleep(4 * time.Second)
-			done[r.URL.Path] = time.Since(start) // one at a time
-		})
-		tt.send(t.Context(), "/slow", &slowBody{5 * time.Second, strings.NewReader("text")}, 4)
-		tt.send(t.Context(), "/first", strings.NewReader("text"), 4)
-		tt.send(t.Context(), "/second", strings.NewReader("text"), 4)
-		tt.wg.Wait()
-		// The slow one has its body after 5 seconds, while the second one works
-		for path, want := range map[string]time.Duration{"/first": 4 * time.Second, "/second": 8 * time.Second, "/slow": 12 * time.Second} {
-			if done[path] != want {
-				t.Errorf("%s was done after %v, want %v", path, done[path], want)
-			}
+	for _, text := range []string{"small", strings.Repeat("x", smallBody), strings.Repeat("x", smallBody+1)} {
+		for _, length := range []int64{int64(len(text)), -1} {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				done := map[string]time.Duration{}
+				tt := newTurnsTest(1, func(_ http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					if err != nil || string(body) != text {
+						t.Errorf("%s: body of %d bytes, %v; want %d", r.URL.Path, len(body), err, len(text))
+					}
+					if n, err := r.Body.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+						t.Errorf("%s: read after the end: %d, %v", r.URL.Path, n, err)
+					}
+					time.Sleep(4 * time.Second)
+					done[r.URL.Path] = time.Since(start) // one at a time
+				})
+				tt.send(t.Context(), "/slow", &slowBody{5 * time.Second, strings.NewReader(text)}, length)
+				tt.send(t.Context(), "/first", strings.NewReader(text), length)
+				tt.send(t.Context(), "/second", strings.NewReader(text), length)
+				tt.wg.Wait()
+				// The slow one has its body after 5 seconds, while the second one works
+				for path, want := range map[string]time.Duration{"/first": 4 * time.Second, "/second": 8 * time.Second, "/slow": 12 * time.Second} {
+					if done[path] != want {
+						t.Errorf("%d bytes, %s was done after %v, want %v", len(text), path, done[path], want)
+					}
+				}
+			})
 		}
+	}
+}
+
+// TestTurns_BrokenBody: the handler gets the error of a small body, after what
+// came before it.
+func TestTurns_BrokenBody(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tt := newTurnsTest(1, func(_ http.ResponseWriter, r *http.Request) {
+			if body, err := io.ReadAll(r.Body); string(body) != "te" || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("body %q, error %v", body, err)
+			}
+		})
+		tt.send(t.Context(), "/", io.MultiReader(strings.NewReader("te"), failingReader{io.ErrUnexpectedEOF}), 4)
 	})
 }
 
-// TestTurns_BodyWithoutTurn: the time is over while the request waits for its
-// place after the body, or for a place among the large bodies. The handler gets
-// the error, also if it reads again.
+// TestTurns_BodyWithoutTurn: the time is over, or the client gone, while the
+// request waits for its place after a large body, or for a place among the large
+// bodies. The handler gets the error, also if it reads again.
 func TestTurns_BodyWithoutTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		large := func() io.Reader { return strings.NewReader(strings.Repeat("x", smallBody+1)) }
 		tt := newTurnsTest(largeBodies, func(_ http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/long":
@@ -173,23 +194,38 @@ func TestTurns_BodyWithoutTurn(t *testing.T) {
 				_, _ = io.ReadAll(r.Body) // only its place among the large bodies is needed
 				return
 			}
+			want := context.DeadlineExceeded
+			if r.URL.Path == "/leaves" {
+				want = context.Canceled
+			}
 			for range 2 {
-				if _, err := io.ReadAll(r.Body); !errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("%s: error %v, want the end of the time", r.URL.Path, err)
+				if _, err := io.ReadAll(r.Body); !errors.Is(err, want) {
+					t.Errorf("%s: error %v, want %v", r.URL.Path, err, want)
 				}
 			}
 		})
-		tt.send(t.Context(), "/body", &slowBody{time.Second, strings.NewReader("text")}, 4)
+		logged := func(want int) {
+			t.Helper()
+			tt.wg.Wait()
+			if n := strings.Count(tt.logs.String(), "too many requests at the same time"); n != want {
+				t.Errorf("%d warnings, want %d: %s", n, want, &tt.logs)
+			}
+		}
+		ctx, leave := context.WithCancel(t.Context())
+		tt.send(t.Context(), "/body", &slowBody{time.Second, large()}, smallBody+1)
+		tt.send(ctx, "/leaves", &slowBody{time.Second, large()}, smallBody+1)
 		for range largeBodies {
 			tt.send(t.Context(), "/long", nil, 0)
 		}
-		tt.wg.Wait()
+		time.Sleep(2 * time.Second)
+		leave()
+		logged(1)
 
 		for range largeBodies {
-			tt.send(t.Context(), "/holds", &slowBody{40 * time.Second, strings.NewReader("text")}, -1)
+			tt.send(t.Context(), "/holds", &slowBody{40 * time.Second, large()}, smallBody+1)
 		}
-		tt.send(t.Context(), "/large", strings.NewReader("text"), smallBody+1)
-		tt.wg.Wait()
+		tt.send(t.Context(), "/large", large(), smallBody+1)
+		logged(2)
 	})
 }
 
@@ -217,8 +253,8 @@ func TestTurns_LargeBodies(t *testing.T) {
 			if i%2 == 0 {
 				length = smallBody + 1
 			}
-			tt.send(t.Context(), "/large", strings.NewReader("text"), length)
-			tt.send(t.Context(), "/small", strings.NewReader("text"), smallBody)
+			tt.send(t.Context(), "/large", strings.NewReader(strings.Repeat("x", smallBody+1)), length)
+			tt.send(t.Context(), "/small", strings.NewReader("text"), min(length, 4))
 		}
 		mu.Lock()
 		if inMemory["/large"] != largeBodies || inMemory["/small"] != largeBodies+6 {
@@ -294,7 +330,7 @@ func TestLargeAnswer(t *testing.T) { // not parallel: it changes the memory limi
 			if r.URL.Path != "/small" {
 				for range 2 { // two zones of a list: together one request
 					err := LargeAnswer(r.Context())
-					if late := r.URL.Path == "/late"; late != errors.Is(err, context.DeadlineExceeded) || !late && err != nil {
+					if late := r.URL.Path == "/late"; late != errors.Is(err, ErrLargeAnswers) || !late && err != nil {
 						t.Errorf("%s: error %v", r.URL.Path, err)
 					}
 				}
@@ -357,13 +393,87 @@ func TestLargeAnswer_SameRequest(t *testing.T) { // not parallel: it changes the
 	}
 }
 
-// TestLargeAnswers: how many fit in the memory limit.
-func TestLargeAnswers(t *testing.T) { // not parallel: it changes the memory limit
+// TestLargeAnswer_TooMany: only some may wait, the next one gets an error at once.
+// A request whose client leaves does not wait any longer.
+func TestLargeAnswer_TooMany(t *testing.T) { // not parallel: it changes the memory limit
+	before := debug.SetMemoryLimit(100 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	synctest.Test(t, func(t *testing.T) {
+		var working, refused, left atomic.Int32
+		tt := newTurnsTest(1000, func(_ http.ResponseWriter, r *http.Request) {
+			switch err := LargeAnswer(r.Context()); {
+			case err == nil:
+				working.Add(1)
+				time.Sleep(10 * time.Millisecond)
+			case errors.Is(err, ErrLargeAnswers):
+				refused.Add(1)
+			case errors.Is(err, context.Canceled):
+				left.Add(1)
+			}
+		})
+		ctx, leave := context.WithCancel(t.Context())
+		for range 1 + waitingPerLargeAnswer {
+			tt.send(ctx, "/", nil, 0)
+		}
+		tt.send(t.Context(), "/", nil, 0)
+		if working.Load() != 1 || refused.Load() != 1 {
+			t.Errorf("%d work, %d refused; want 1, 1", working.Load(), refused.Load())
+		}
+		leave()
+		synctest.Wait()
+		if left.Load() != waitingPerLargeAnswer {
+			t.Errorf("%d have left, want %d", left.Load(), waitingPerLargeAnswer)
+		}
+		tt.wg.Wait()
+		for range 1 + waitingPerLargeAnswer {
+			tt.send(t.Context(), "/", nil, 0)
+		}
+		tt.wg.Wait()
+		if working.Load() != 2+waitingPerLargeAnswer || refused.Load() != 1 {
+			t.Errorf("afterwards %d worked, %d refused", working.Load(), refused.Load())
+		}
+	})
+}
+
+// TestLargeAnswer_WithoutPlace: a request that has no place in the queue at that
+// moment, because another read of it waits before it tries again, does not take
+// one that nobody gives back.
+func TestLargeAnswer_WithoutPlace(t *testing.T) { // not parallel: it changes the memory limit
+	before := debug.SetMemoryLimit(100 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	synctest.Test(t, func(t *testing.T) {
+		tt := newTurnsTest(2, func(_ http.ResponseWriter, r *http.Request) {
+			var wg sync.WaitGroup
+			if r.URL.Path == "/two" {
+				wg.Go(func() { _ = WaitWithoutTurn(r.Context(), 10*time.Second) })
+				time.Sleep(time.Second)
+			}
+			if err := LargeAnswer(r.Context()); err != nil {
+				t.Error(err)
+			}
+			time.Sleep(5 * time.Second)
+			wg.Wait()
+		})
+		tt.send(t.Context(), "/one", nil, 0)
+		tt.send(t.Context(), "/two", nil, 0)
+		tt.wg.Wait()
+		start := time.Now()
+		tt.send(t.Context(), "/one", nil, 0)
+		tt.send(t.Context(), "/one", nil, 0)
+		tt.wg.Wait()
+		if since := time.Since(start); since != 10*time.Second {
+			t.Errorf("two more after %v, want 10s", since)
+		}
+	})
+}
+
+// TestNewLargeAnswers: how many fit in the memory limit.
+func TestNewLargeAnswers(t *testing.T) { // not parallel: it changes the memory limit
 	before := debug.SetMemoryLimit(-1)
 	t.Cleanup(func() { debug.SetMemoryLimit(before) })
 	for limit, want := range map[int64]int{math.MaxInt64: 64, 1 << 40: 64, 400 << 20: 5, 200 << 20: 2, 100 << 20: 1, 1 << 20: 1} {
 		debug.SetMemoryLimit(limit)
-		got := largeAnswers()
+		got := cap(newLargeAnswers().places)
 		debug.SetMemoryLimit(before)
 		if got != want {
 			t.Errorf("limit %d: %d, want %d", limit, got, want)
