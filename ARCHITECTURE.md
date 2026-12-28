@@ -163,6 +163,7 @@ kill $PROXY $MOCK
   - GitHub chooses where each runner is, with 1 to about 70 ms between them. Of the machines that it gives, the two closest to each other become mockbunny and the proxy. Compare the speed of two runs only if the report shows about the same delays.
   - Not every runner can be reached, so two spare ones are started. If fewer than three can reach each other, the run stops. Then use "Re-run all jobs", not "Re-run failed jobs": the machines need each other.
   - `TLS_CERT_IPS` is a setting of mockbunny, a list of addresses with commas in between. Its certificate is then also valid for those, and not only for this machine.
+  - The load clients start together: with `-start-file`, a client waits after its setup until that file exists.
   - `-key` is also for an admin token: the proxy takes its master key only until there is one, so the second load client cannot use it.
 - When you start it yourself, run everything on one Linux machine, as above. Elsewhere, the proxy can run out of ports for connections to mockbunny ([issue 586](https://github.com/sipico/bunny-api-proxy/issues/586)), and answers `502`.
 - The log of the proxy has about 1 KB per request. Do not keep it for a long run.

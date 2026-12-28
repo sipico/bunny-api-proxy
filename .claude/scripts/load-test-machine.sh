@@ -8,7 +8,8 @@
 # mockbunny and the target have a small web server (port 8000, only in the
 # tunnel) with what the other machines need. A file is there when the program is
 # ready, so the others wait for it. The clients tell in the same way that they
-# are done, with a request that is in the log of that server.
+# are ready or done, with a request that is in the log of that server. When all
+# are ready, the target has the file "go", and the load starts everywhere.
 #
 # Runs in the directory with the programs. For the report it leaves *.txt, *.log
 # and busiest.json, see measure-machine.py.
@@ -64,16 +65,16 @@ measure_tunnel() {
   done
 }
 
-# wait_for_clients waits until all clients are done, and collects the addresses
-# from which they come. After a failure there is a file "failed".
+# wait_for_clients waits until all clients are ready or done, and collects the
+# addresses from which they come. After a failure there is a file "failed".
 wait_for_clients() {
   local client
   for client in $CLIENTS; do
-    until grep -q "GET /done-$client " share.log; do
-      sleep 5
+    until grep -qE "GET /($1)-$client " share.log; do
+      sleep 2
       ss -Htn state established "( sport = :$target_port )" | awk '{ print $4 }' | sed 's/:[0-9]*$//' >> addresses
       sort -u -o addresses addresses
-      if ! running "$pid_file"; then  # the report below has the reason
+      if ! running "$pid_file"; then  # the report has the reason
         touch failed
         return
       fi
@@ -84,7 +85,25 @@ wait_for_clients() {
       fi
     done
   done
+}
+
+# run_load is the part of the target during the load.
+run_load() {
+  wait_for_clients 'ready|done'  # one that failed is done
+  touch share/go
+  echo "The load starts"
+  watch_machine "$pid_file"
+  wait_for_clients done
+  stop_watching
   echo "Different addresses of clients: $(wc -l < addresses)" | tee -a result.txt
+}
+
+# wait_for_go waits until all clients are ready.
+wait_for_go() {
+  until curl -sf -m 5 -o /dev/null "http://$target_ip:8000/go"; do
+    sleep 1
+    if gone "$target_machine"; then fail "The machine that gets the load does not answer any more"; fi
+  done
 }
 
 start_mockbunny() {
@@ -104,21 +123,19 @@ mock() {
     start_mockbunny
     serve
     echo "$BUNNY_API_KEY" > share/token
-    watch_machine mockbunny.pid
-    wait_for_clients
+    run_load
   else
     start_mockbunny
     serve
-    get "$PROXY_IP" token 200  # the load starts
-    rm token
+    wait_for_go
     watch_machine mockbunny.pid
     until curl -sf -m 5 -o /dev/null "http://$PROXY_IP:8000/end"; do
       sleep 5
       running mockbunny.pid || break
       if gone "$PROXY"; then fail "The machine of the proxy does not answer any more"; fi
     done
+    stop_watching
   fi
-  stop_watching
   if ! running mockbunny.pid; then
     tail -n 50 mockbunny.log
     fail "mockbunny has ended"
@@ -147,9 +164,7 @@ proxy() {
   curl -sf -m 10 -H "AccessKey: $BUNNY_API_KEY" -d '{"name":"load-machines","is_admin":true}' "http://$PROXY_IP:8080/admin/api/tokens" | jq -re .token > token
   serve
   mv token share/
-  watch_machine proxy.pid
-  wait_for_clients
-  stop_watching
+  run_load
 
   [ -e failed ] || sleep 90  # longer than the 60 seconds after which the proxy closes unused connections
   {
@@ -191,9 +206,16 @@ NFT
     options=(-proxy "http://$PROXY_IP:8080" -metrics "http://$PROXY_IP:9090/metrics")
   fi
   ./loadclient "${options[@]}" -mock "https://$MOCK_IP:8081" -key "$(cat token)" -duration "$DURATION" -interval "$INTERVAL" \
-    -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" > >(tee result.txt) 2>&1 &
+    -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" -start-file start > >(tee result.txt) 2>&1 &
   load_pid=$!
   echo "$load_pid" > loadclient.pid
+  until grep -q "The setup is done" result.txt; do
+    running loadclient.pid || fail "The setup of the load client did not work"
+    sleep 1
+  done
+  curl -s -m 5 --retry 5 --retry-all-errors -o /dev/null "http://$target_ip:8000/ready-$MACHINE"
+  wait_for_go
+  touch start
   watch_machine loadclient.pid
   # Do not go on for hours if the target has stopped
   while sleep 30; do

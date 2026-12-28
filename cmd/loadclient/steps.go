@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -115,39 +116,21 @@ func (l *load) send(ctx context.Context, base string, r request) error {
 func (l *load) setup(ctx context.Context) error {
 	l.run = strings.ToLower(rand.Text()[:8])
 	l.zone = make([]zone, l.zones)
-	for i := range l.zone {
+	for i := range l.zone { // one by one: see allZones
 		z := &l.zone[i]
 		z.domain = fmt.Sprintf("%s%d.example", l.prefix(), i)
 		z.token = l.key // for -direct
 		z.other = &l.zone[(i+1)%len(l.zone)]
+		z.limits = profiles[i%len(profiles)]
 		if err := l.makeZone(ctx, z); err != nil {
 			return err
-		}
-		if l.direct {
-			continue
-		}
-		challenge := record{Type: typeTXT, Name: "_acme-challenge.start", Value: seedValue, TTL: 300}
-		if err := l.makeRecord(ctx, z, &challenge); err != nil {
-			return err
-		}
-		z.challenge = challenge.ID
-		z.limits = profiles[i%len(profiles)]
-		z.seeds = seeds()
-		for n := range z.seeds {
-			if err := l.makeRecord(ctx, z, &z.seeds[n]); err != nil {
-				return err
-			}
-		}
-		for n := range l.records {
-			made := record{Type: typeA, Name: fmt.Sprintf("host%d", n), Value: seedValue, TTL: 300}
-			if err := l.makeRecord(ctx, z, &made); err != nil {
-				return err
-			}
-			z.hidden = made.ID
 		}
 	}
 	if l.direct {
 		return nil
+	}
+	if err := l.eachZone(ctx, l.fillZone); err != nil {
+		return err
 	}
 
 	l.limited.domain, l.failing.domain = "limited-"+l.run+".example", "failing-"+l.run+".example"
@@ -165,22 +148,74 @@ func (l *load) setup(ctx context.Context) error {
 	if _, l.admin, err = l.createToken(ctx, l.key, map[string]any{"name": "load-admin", "is_admin": true}); err != nil {
 		return fmt.Errorf("creating the admin token (does the proxy have a new database?): %w", err)
 	}
+	return l.eachZone(ctx, l.makeTokens)
+}
+
+// eachZone calls do for all zones, for several at the same time: on another
+// machine, each request can take 0.1 seconds. It returns the first error.
+func (l *load) eachZone(ctx context.Context, do func(context.Context, *zone) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	next := make(chan *zone)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for z := range next {
+				if err := do(ctx, z); err != nil {
+					cancel(err) // only the first one counts
+				}
+			}
+		})
+	}
 	for i := range l.zone {
-		z := &l.zone[i]
-		var found struct{ Domain string }
-		err := l.send(ctx, l.proxy, request{method: http.MethodGet, path: fmt.Sprintf("/dnszone/%d", z.id), key: l.admin, status: http.StatusOK, answer: &found})
-		if err == nil && found.Domain != z.domain {
-			err = fmt.Errorf("zone %d is %q", z.id, found.Domain)
+		select {
+		case next <- &l.zone[i]:
+		case <-ctx.Done():
 		}
-		if err != nil {
-			return fmt.Errorf("the proxy does not use this mockbunny: %w", err)
+	}
+	close(next)
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// fillZone makes the records that are there from the start.
+func (l *load) fillZone(ctx context.Context, z *zone) error {
+	challenge := record{Type: typeTXT, Name: "_acme-challenge.start", Value: seedValue, TTL: 300}
+	if err := l.makeRecord(ctx, z, &challenge); err != nil {
+		return err
+	}
+	z.challenge = challenge.ID
+	z.seeds = seeds()
+	for n := range z.seeds {
+		if err := l.makeRecord(ctx, z, &z.seeds[n]); err != nil {
+			return err
 		}
-		if z.tokenID, z.token, err = l.createToken(ctx, l.admin, scopedToken(z)); err != nil {
-			return fmt.Errorf("creating a scoped token: %w", err)
+	}
+	for n := range l.records {
+		made := record{Type: typeA, Name: fmt.Sprintf("host%d", n), Value: seedValue, TTL: 300}
+		if err := l.makeRecord(ctx, z, &made); err != nil {
+			return err
 		}
-		if _, z.typesToken, err = l.createToken(ctx, l.admin, z.limits.token(z)); err != nil {
-			return fmt.Errorf("creating a scoped token: %w", err)
-		}
+		z.hidden = made.ID
+	}
+	return nil
+}
+
+// makeTokens checks that the proxy has the zone, and makes its scoped tokens.
+func (l *load) makeTokens(ctx context.Context, z *zone) error {
+	var found struct{ Domain string }
+	err := l.send(ctx, l.proxy, request{method: http.MethodGet, path: fmt.Sprintf("/dnszone/%d", z.id), key: l.admin, status: http.StatusOK, answer: &found})
+	if err == nil && found.Domain != z.domain {
+		err = fmt.Errorf("zone %d is %q", z.id, found.Domain)
+	}
+	if err != nil {
+		return fmt.Errorf("the proxy does not use this mockbunny: %w", err)
+	}
+	if z.tokenID, z.token, err = l.createToken(ctx, l.admin, scopedToken(z)); err != nil {
+		return fmt.Errorf("creating a scoped token: %w", err)
+	}
+	if _, z.typesToken, err = l.createToken(ctx, l.admin, z.limits.token(z)); err != nil {
+		return fmt.Errorf("creating a scoped token: %w", err)
 	}
 	return nil
 }
@@ -360,7 +395,7 @@ func (l *load) allZones(zones zoneList, page int) error {
 		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of %d", len(zones.Items), expected)}
 	}
 	for i, z := range zones.Items {
-		// The setup made the zones one by one, and the list is in the order of their IDs.
+		// The setup makes the zones one by one, and the list is in the order of their IDs.
 		if expected := l.zone[(page-1)*zonesPerPage+i].id; z.ID != expected {
 			return &wrongAnswer{"another zone on the page", fmt.Sprintf("%d instead of %d", z.ID, expected)}
 		}

@@ -32,6 +32,7 @@ import (
 // options are the command line flags.
 type options struct {
 	proxy, mock, metrics, key string
+	startFile                 string
 	direct                    bool
 	workers, zones, records   int
 	rate                      float64
@@ -64,6 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&o.proxyPID, "proxy-pid", 0, "process ID of the proxy, to show its use of the processor")
 	fs.IntVar(&o.mockPID, "mock-pid", 0, "process ID of mockbunny, to show its use of the processor and its memory")
 	fs.DurationVar(&o.interval, "interval", 10*time.Second, "time between two lines of the report")
+	fs.StringVar(&o.startFile, "start-file", "", "after the setup, wait until this file exists: to start several load clients at the same time")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -85,6 +87,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}}
 	defer l.client.CloseIdleConnections()
 	if err := l.setup(ctx); err != nil {
+		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
+		return 2
+	}
+	if err := l.waitForStart(ctx); err != nil {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
@@ -116,6 +122,26 @@ type load struct {
 	limited zone   // mockbunny answers 429
 	failing zone   // mockbunny answers 503
 	zone    []zone
+}
+
+// waitForStart waits until the file of -start-file exists.
+func (l *load) waitForStart(ctx context.Context) error {
+	if l.startFile == "" {
+		return nil
+	}
+	l.stats.printf("The setup is done, waiting for %s\n", l.startFile)
+	for {
+		if _, err := os.Stat(l.startFile); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return errors.New("stopped before the start")
+		}
+	}
 }
 
 // drive runs the clients for the duration, and writes a line per interval.

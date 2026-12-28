@@ -215,6 +215,46 @@ func TestRun_Direct(t *testing.T) {
 	}
 }
 
+// With -start-file, the setup is done before the start, and the load only comes
+// after it.
+func TestRun_StartFile(t *testing.T) {
+	mock := startMock(t)
+	file := filepath.Join(t.TempDir(), "start")
+	args := []string{"-mock", mock, "-direct", "-workers", "2", "-zones", "2", "-duration", "300ms", "-start-file", file}
+	out := &watcher{stop: func() {}}
+	ended := make(chan int, 1)
+	go func() { ended <- run(t.Context(), args, out, out) }()
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(out.String(), "waiting for "+file); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the setup is not done:\n%s", out)
+		}
+	}
+	select {
+	case <-ended:
+		t.Fatalf("it did not wait:\n%s", out)
+	case <-time.After(time.Second):
+	}
+	if strings.Contains(out.String(), "right/s") {
+		t.Errorf("load before the start:\n%s", out)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-ended; code != 0 || !strings.Contains(out.String(), " 0 wrong answers") {
+		t.Errorf("exit code %d:\n%s", code, out)
+	}
+}
+
+func TestRun_StoppedBeforeStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	var out bytes.Buffer
+	args := []string{"-mock", startMock(t), "-direct", "-zones", "2", "-start-file", filepath.Join(t.TempDir(), "never")}
+	if code := run(ctx, args, &out, &out); code != 2 || !strings.Contains(out.String(), "stopped before the start") {
+		t.Errorf("exit code %d:\n%s", code, out.String())
+	}
+}
+
 func TestRun_Rate(t *testing.T) {
 	code, out := runClient(t, "-direct", "-mock", startMock(t), "-rate", "50")
 	match := regexp.MustCompile(`(\d+) requests, 0 wrong`).FindStringSubmatch(out)

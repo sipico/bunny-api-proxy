@@ -9,9 +9,8 @@ name: Load test, multiple machines
 # (those in Amazon's cloud). They stop at once if they are not needed.
 #
 # Started by hand: Actions -> Load test, multiple machines -> Run workflow.
-# GitHub stops a job after 6 hours. Before the load, the load client makes its
-# zones one by one, up to 4 seconds each if the machines are far apart. So with 32
-# zones 5h30m is possible, and with 1000 zones about 4h.
+# GitHub stops a job after 6 hours. Before the load, the load clients make their
+# zones, which takes up to 6 minutes for 1000 zones. So 5h30m is the most.
 #
 # The job "Report" says what limited the speed.
 
