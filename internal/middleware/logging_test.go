@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestHTTPLogging_DebugMode(t *testing.T) {
 		w.Write([]byte(`{"result":"ok"}`))
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test?param=value", nil)
 	req.Header.Set("User-Agent", "test-client")
@@ -66,7 +67,7 @@ func TestHTTPLogging_InfoMode_NoLogs(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -90,7 +91,7 @@ func TestHTTPLogging_MasksHeaders(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	req.Header.Set("Authorization", "Bearer secret-token-xyzzy")
@@ -130,7 +131,7 @@ func TestHTTPLogging_MasksJSONBody(t *testing.T) {
 	})
 
 	allowlist := []string{"id"}
-	middleware := HTTPLogging(logger, allowlist)(handler)
+	middleware := HTTPLogging(logger, allowlist, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("POST", "/test", strings.NewReader(`{"name":"test","password":"secret"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -167,7 +168,7 @@ func TestHTTPLogging_IncludesRequestID(t *testing.T) {
 
 	// Chain RequestID middleware with HTTPLogging to test request ID integration
 	requestIDMiddleware := RequestID(handler)
-	loggingMiddleware := HTTPLogging(logger, nil)(requestIDMiddleware)
+	loggingMiddleware := HTTPLogging(logger, nil, AnswerBodyLate)(requestIDMiddleware)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	req.Header.Set("X-Request-ID", "test-request-id-12345")
@@ -195,7 +196,7 @@ func TestHTTPLogging_RecordsDuration(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -221,7 +222,7 @@ func TestHTTPLogging_CapturesStatusCode(t *testing.T) {
 		w.Write([]byte("created"))
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("POST", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -247,7 +248,7 @@ func TestHTTPLogging_EmptyBody(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("DELETE", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -274,7 +275,7 @@ func TestHTTPLogging_BinaryBody(t *testing.T) {
 		w.Write([]byte{0xFF, 0xFE, 0xFD})
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -300,7 +301,7 @@ func TestHTTPLogging_MultipleHeaders(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	req.Header.Set("Accept", "application/json")
@@ -330,7 +331,7 @@ func TestHTTPLogging_ComplexJSON(t *testing.T) {
 	})
 
 	allowlist := []string{"id"}
-	middleware := HTTPLogging(logger, allowlist)(handler)
+	middleware := HTTPLogging(logger, allowlist, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -356,7 +357,7 @@ func TestHTTPLogging_NoRequestID(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	// Don't set request ID in context
@@ -387,7 +388,7 @@ func TestHTTPLogging_LargeBody(t *testing.T) {
 		w.Write(largeData)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("POST", "/test", bytes.NewReader(largeData))
 	rec := httptest.NewRecorder()
@@ -414,7 +415,7 @@ func TestHTTPLogging_InvalidJSON(t *testing.T) {
 		w.Write([]byte("plain text response"))
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("POST", "/test", strings.NewReader("plain text body"))
 	rec := httptest.NewRecorder()
@@ -443,7 +444,7 @@ func TestHTTPLogging_VeryLowLevel(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -473,7 +474,7 @@ func TestHTTPLogging_RequestBodyRestored(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("POST", "/test", strings.NewReader(expectedBody))
 	rec := httptest.NewRecorder()
@@ -501,7 +502,7 @@ func TestHTTPLogging_ResponseBodyNotDuplicated(t *testing.T) {
 		w.Write([]byte(responseData))
 	})
 
-	middleware := HTTPLogging(logger, nil)(handler)
+	middleware := HTTPLogging(logger, nil, AnswerBodyLate)(handler)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rec := httptest.NewRecorder()
@@ -555,7 +556,7 @@ func TestHTTPLogging_LongBodies(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			var received string
-			handler := HTTPLogging(logger, tc.allowlist)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := HTTPLogging(logger, tc.allowlist, AnswerBodyLate)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, err := io.ReadAll(r.Body)
 				if err != nil {
 					t.Errorf("read body: %v", err)
@@ -594,7 +595,7 @@ func TestHTTPLogging_ReadError(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: level}))
 			w := httptest.NewRecorder()
-			MaxBodySize(limit)(HTTPLogging(logger, []string{"id"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			MaxBodySize(limit)(HTTPLogging(logger, []string{"id"}, AnswerBodyLate)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, err := io.ReadAll(r.Body)
 				if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
 					t.Errorf("limit %d at %v: error %v, want *http.MaxBytesError", limit, level, err)
@@ -609,6 +610,25 @@ func TestHTTPLogging_ReadError(t *testing.T) {
 		if info, debug := answer(slog.LevelInfo), answer(slog.LevelDebug); info != debug {
 			t.Errorf("limit %d: handler sees %q at info, %q at debug", limit, info, debug)
 		}
+	}
+}
+
+// TestHTTPLogging_LateBody: a request whose body does not arrive in time is
+// answered at once, also if the handler would not need the body.
+func TestHTTPLogging_LateBody(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	handler := HTTPLogging(logger, nil, AnswerBodyLate)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the request reached the handler")
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/test", failingReader{os.ErrDeadlineExceeded}))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), BodyNotRead) {
+		t.Errorf("status %d, body %s; want 400, %s", w.Code, w.Body, BodyNotRead)
+	}
+	if got := logs.String(); !strings.Contains(got, "the request body did not arrive in time") || strings.Contains(got, `"level":"ERROR"`) {
+		t.Errorf("log: %s", got)
 	}
 }
 

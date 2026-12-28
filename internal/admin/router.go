@@ -28,7 +28,7 @@ func (h *Handler) NewRouter() chi.Router {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(h.TokenAuthMiddleware)
 		// Headers and bodies, with allowlist: only of authenticated requests
-		r.Use(internalMiddleware.HTTPLogging(h.logger, adminAllowlist))
+		r.Use(internalMiddleware.HTTPLogging(h.logger, adminAllowlist, answerBodyLate))
 
 		// Whoami endpoint - available to any authenticated token
 		r.Get("/whoami", h.HandleWhoami)

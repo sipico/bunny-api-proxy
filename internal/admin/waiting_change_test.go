@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -340,5 +342,20 @@ func TestReadBodyFirst(t *testing.T) {
 		if _, tooLarge := middleware.BodyTooLarge(err); tooLarge != (size > limit) || (!tooLarge && (err != nil || string(got) != body)) {
 			t.Errorf("size %d: got %d bytes, error %v", size, len(got), err)
 		}
+	}
+}
+
+// TestReadBodyFirst_Late: a request whose body does not arrive in time is
+// answered at once.
+func TestReadBodyFirst_Late(t *testing.T) {
+	t.Parallel()
+	h := &Handler{logger: slog.New(slog.DiscardHandler)}
+	handler := h.readBodyFirst(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the request reached the handler")
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", iotest.ErrReader(os.ErrDeadlineExceeded)))
+	if want := `{"error":"invalid_request","message":"failed to read request body"}`; w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("status %d, body %s; want 400, %s", w.Code, w.Body, want)
 	}
 }
