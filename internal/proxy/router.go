@@ -9,6 +9,11 @@ import (
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
+// maxAtOnce is how many requests work at the same time. More do not make the
+// proxy faster: with thousands, it spends most of its time cleaning up memory. If
+// bunny.net needs 0.1 seconds per answer, this still allows 2,500 per second.
+const maxAtOnce = 256
+
 // NewRouter creates a Chi router with all proxy endpoints. The main router
 // sets the request ID and handles panics.
 // The authMiddleware parameter should be auth.Middleware(validator).
@@ -20,6 +25,7 @@ func NewRouter(handler *Handler, authMiddleware func(http.Handler) http.Handler,
 	r := chi.NewRouter()
 
 	// Apply middlewares in order
+	r.Use(middleware.Turns(maxAtOnce, logger))
 	r.Use(middleware.MaxBodySize(1 << 20))   // 1MB limit, before anything reads the body
 	r.Use(middleware.RequestLogging(logger)) // Method, path and size only
 	r.Use(authMiddleware)                    // Auth after logging
