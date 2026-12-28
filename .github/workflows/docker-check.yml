@@ -1,0 +1,43 @@
+name: Docker check (temporary)
+
+# Not for main: runs the proxy of main and of this branch in a Docker container
+# with little memory. Nothing goes to bunny.net.
+on:
+  push:
+    branches: [claude/project-thread-tmqy4l]
+    paths: [docker-check/**]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: Docker, ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [old, new]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          go build -o docker-check/mockbunny ./cmd/mockbunny
+          (cd docker-check && go build -o stress .)
+          if [ ${{ matrix.image }} = old ]; then git checkout -q origin/main; fi
+          docker build -q -t ${{ matrix.image }} .
+      - name: Run
+        run: |
+          git checkout -q ${{ github.sha }}
+          cd docker-check
+          ulimit -n 65536
+          python3 check.py ${{ matrix.image }} | tee -a "$GITHUB_STEP_SUMMARY"
