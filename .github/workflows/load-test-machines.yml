@@ -16,6 +16,8 @@ name: Load test, multiple machines
 # The job "Report" says what limited the speed.
 
 on:
+  push:
+    branches: [claude/project-thread-wbf70f]
   workflow_dispatch:
     inputs:
       target:
@@ -88,7 +90,7 @@ jobs:
       fail-fast: false
       matrix:
         # mockbunny, the proxy, the clients, and two spare machines
-        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients] }}
+        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients || '2'] }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -109,7 +111,7 @@ jobs:
 
       - name: Find the public address
         timeout-minutes: 2
-        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }} ${{ inputs.clients }} ${{ inputs.target != 'proxy' }}
+        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }} ${{ inputs.clients || '2' }} ${{ 'proxy' != 'proxy' }}
 
       - name: Tell the others
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -129,12 +131,12 @@ jobs:
         working-directory: load
         env:
           MACHINE: ${{ matrix.machine }}
-          DIRECT: ${{ inputs.target != 'proxy' }}
-          DURATION: ${{ inputs.duration }}
-          INTERVAL: ${{ inputs.interval }}
-          WORKERS: ${{ inputs.workers }}
-          ZONES: ${{ inputs.zones }}
-          RATE: ${{ inputs.rate }}
+          DIRECT: ${{ 'proxy' != 'proxy' }}
+          DURATION: ${{ inputs.duration || '3m' }}
+          INTERVAL: ${{ inputs.interval || '1m' }}
+          WORKERS: ${{ inputs.workers || '256' }}
+          ZONES: ${{ inputs.zones || '100' }}
+          RATE: ${{ inputs.rate || '0' }}
         run: bash ../.claude/scripts/load-test-machine.sh
 
       - name: Job summary

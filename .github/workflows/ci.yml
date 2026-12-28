@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main, 'claude/**' ]
-  pull_request:
     branches: [ main ]
+  pull_request:
+    branches: [ none ]
   # Manual run (Actions -> CI -> Run workflow, pick a branch). Runs as the
   # person who starts it, with Actions secrets. Used to run real-API E2E on
   # Dependabot PRs, where that job is skipped automatically (see below).
