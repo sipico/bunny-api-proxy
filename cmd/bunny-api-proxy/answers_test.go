@@ -130,3 +130,56 @@ func TestBunnyTransport_Buffer(t *testing.T) {
 		t.Errorf("%+v, want 256 KB for each answer over HTTP/2", transport)
 	}
 }
+
+// TestLargeAnswers_RecordChanges: with little memory, a scoped token can add,
+// change, delete and search a record of a large zone while others wait for large zones.
+// The proxy reads the zone for that, but keeps almost nothing of it.
+func TestLargeAnswers_RecordChanges(t *testing.T) {
+	before := debug.SetMemoryLimit(100 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	synctest.Test(t, func(t *testing.T) {
+		const record = `{"Id":10,"Type":3,"Name":"_acme-challenge","Value":"old","Ttl":300}`
+		start := time.Now()
+		zone := `{"Id":1,"Domain":"example.com","Records":[` + strings.Repeat(`{"Id":9,"Type":3,"Name":"x","Value":"`+strings.Repeat("x", 1000)+`"},`, 2000) + record + `]}`
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/records"):
+				_, _ = io.WriteString(w, `{"Items":[`+record+`]}`)
+			case r.Method == http.MethodPut:
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, record)
+			case r.Method != http.MethodGet:
+				w.WriteHeader(http.StatusNoContent)
+			case time.Since(start) < time.Second: // for the others: does not end
+				_, _ = io.WriteString(w, zone[:len(zone)-1])
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			default:
+				_, _ = io.WriteString(w, zone)
+			}
+		})
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() { _, _, _ = p.do(t, p.admin, http.MethodGet, "/dnszone/1", "") })
+		}
+		time.Sleep(time.Second)
+		changes := time.Now()
+		for _, r := range []struct {
+			method, path, body string
+			status             int
+		}{
+			{http.MethodPut, "/dnszone/1/records", recordBody, http.StatusCreated},
+			{http.MethodPost, "/dnszone/1/records/10", `{"Value":"new"}`, http.StatusNoContent},
+			{http.MethodDelete, "/dnszone/1/records/10", "", http.StatusNoContent},
+			{http.MethodGet, "/dnszone/1/records?search=acme", "", http.StatusOK},
+		} {
+			if status, answer, err := p.do(t, p.scoped, r.method, r.path, r.body); err != nil || status != r.status {
+				t.Errorf("%s %s: %d %s %v, want %d", r.method, r.path, status, answer, err, r.status)
+			}
+		}
+		if waited := time.Since(changes); waited >= time.Second {
+			t.Errorf("the requests waited %v for the large zones", waited)
+		}
+		wg.Wait()
+	})
+}
