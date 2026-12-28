@@ -170,11 +170,13 @@ func (s *SQLiteStorage) GetTokenByHash(ctx context.Context, keyHash string) (*To
 	}
 	defer done()
 
+	stmt, err := s.prepared(ctx, //nolint:sqlclosecheck // kept until Close
+		"SELECT id, key_hash, name, is_admin, created_at, expires_at FROM tokens WHERE key_hash = ?")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get token by hash: %w", err)
+	}
 	var t Token
-
-	err = s.db.QueryRowContext(ctx,
-		"SELECT id, key_hash, name, is_admin, created_at, expires_at FROM tokens WHERE key_hash = ?",
-		keyHash).
+	err = stmt.QueryRowContext(ctx, keyHash).
 		Scan(&t.ID, &t.KeyHash, &t.Name, &t.IsAdmin, &t.CreatedAt, expiryScanner{&t.ExpiresAt})
 
 	if err != nil {
@@ -316,11 +318,12 @@ func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 	}
 	defer done()
 
+	stmt, err := s.prepared(ctx, "SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE") //nolint:sqlclosecheck // kept until Close
+	if err != nil {
+		return false, fmt.Errorf("failed to check admin tokens: %w", err)
+	}
 	var count int64
-
-	err = s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE").
-		Scan(&count)
+	err = stmt.QueryRowContext(ctx).Scan(&count)
 
 	if err != nil {
 		return false, fmt.Errorf("failed to check admin tokens: %w", err)
@@ -463,9 +466,12 @@ func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int6
 	}
 	defer done()
 
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, token_id, zone_id, allowed_actions, record_types, record_names FROM permissions WHERE token_id = ? ORDER BY id ASC",
-		tokenID)
+	stmt, err := s.prepared(ctx, //nolint:sqlclosecheck // kept until Close
+		"SELECT id, token_id, zone_id, allowed_actions, record_types, record_names FROM permissions WHERE token_id = ? ORDER BY id ASC")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query permissions: %w", err)
+	}
+	rows, err := stmt.QueryContext(ctx, tokenID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query permissions: %w", err)
 	}
