@@ -145,8 +145,13 @@ func TestRun_AllAnswersRight(t *testing.T) {
 			t.Errorf("no step %q in the report", step)
 		}
 	}
-	// Seconds, req/s, three times, wrong answers, and the five columns of the proxy
-	if !regexp.MustCompile(`(?m)^( +[\d.]+){6} \|( +[\d.]+){5}$`).MatchString(out) {
+	// Seconds, req/s, three times, wrong answers; the processor (all, stolen, and
+	// the load client, as the test gives no IDs) and memory; the proxy
+	computer := `( +[\d.]+){2} +- +- +[\d.]+ \| +- +[\d.]+`
+	if runtime.GOOS != "linux" {
+		computer = " open /proc/stat: .*"
+	}
+	if !regexp.MustCompile(`(?m)^( +[\d.]+){6} \|` + computer + ` \|( +[\d.]+){5}$`).MatchString(out) {
 		t.Errorf("no line with the state of the proxy in:\n%s", out)
 	}
 	if t.Failed() {
@@ -262,8 +267,8 @@ func startBroken(t *testing.T, proxy string, rewrite func(r *http.Request, admin
 	return broken.URL
 }
 
-// watcher keeps the output of the load client, and calls stop when it has
-// everything in want.
+// watcher keeps the output of the load client, and calls stop when it has a
+// line "WRONG after 1 s: ..." for everything in want.
 type watcher struct {
 	mu   sync.Mutex
 	out  strings.Builder
@@ -275,7 +280,7 @@ func (w *watcher) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.out.Write(p)
-	if !slices.ContainsFunc(w.want, func(want string) bool { return !strings.Contains(w.out.String(), want) }) {
+	if !slices.ContainsFunc(w.want, func(want string) bool { return !strings.Contains(w.out.String(), " s: "+want) }) {
 		w.stop()
 	}
 	return len(p), nil
