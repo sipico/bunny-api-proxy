@@ -94,7 +94,7 @@ func (h *Handler) HandleListRecords(w http.ResponseWriter, r *http.Request) {
 		if wanted.Search != "" {
 			// The search needs the domain, which is not in the list. The order of
 			// the records in the zone is another one than in the list.
-			zone, err := h.getZone(r.Context(), zoneID)
+			zone, err := h.getZone(r.Context(), zoneID, noRecords, true)
 			if err != nil {
 				handleBunnyError(w, r, err)
 				return
@@ -217,7 +217,7 @@ func (h *Handler) HandleAddRecord(w http.ResponseWriter, r *http.Request) {
 		auth.RemoveAdminOnlyFields(req)
 	}
 	if auth.LimitsRecordNames(keyInfo, zoneID) {
-		zone := h.zoneBeforeChange(w, r, zoneID)
+		zone := h.zoneBeforeChange(w, r, zoneID, noRecords)
 		if zone == nil || !h.authorizeNewName(w, r, auth.ActionAddRecord, zoneID, req.Name, zone) {
 			return
 		}

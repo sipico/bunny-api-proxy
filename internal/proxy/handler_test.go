@@ -56,11 +56,28 @@ func (m *mockBunnyClient) CreateZone(ctx context.Context, domain string) (*bunny
 	return nil, nil
 }
 
-func (m *mockBunnyClient) GetZone(ctx context.Context, id int64) (*bunny.Zone, error) {
-	if m.getZoneFunc != nil {
-		return m.getZoneFunc(ctx, id)
+func (m *mockBunnyClient) GetZoneKeeping(ctx context.Context, id int64, keep func(*bunny.Record) bool, few bool) (*bunny.Zone, error) {
+	if m.getZoneFunc == nil {
+		return nil, nil
 	}
-	return nil, nil
+	zone, err := m.getZoneFunc(ctx, id)
+	if zone == nil || zone.Records == nil || keep == nil && !few {
+		return zone, err
+	}
+	if keep == nil {
+		return nil, errors.New("few, but it keeps all records")
+	}
+	kept := *zone
+	kept.Records = []bunny.Record{}
+	for _, record := range zone.Records {
+		if keep(&record) {
+			kept.Records = append(kept.Records, record)
+		}
+	}
+	if few && len(kept.Records) > 2 { // two can have the same ID
+		return nil, fmt.Errorf("few, but it keeps %d records", len(kept.Records))
+	}
+	return &kept, err
 }
 
 func (m *mockBunnyClient) ListRecords(ctx context.Context, zoneID int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error) {
