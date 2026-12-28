@@ -164,11 +164,11 @@ func TestZoneWarnings_NoNeedToAsk(t *testing.T) {
 	})
 }
 
-// TestZoneWarnings_ClientGone: when the client disconnects during the check,
 // noticePause is how long the admin API waits after it has read a body, see
 // readBodyFirst in internal/admin.
 const noticePause = 10 * time.Millisecond
 
+// TestZoneWarnings_ClientGone: when the client disconnects during the check,
 // the check stops at once and nothing is created: nobody would have the token.
 func TestZoneWarnings_ClientGone(t *testing.T) {
 	for path, body := range map[string]string{

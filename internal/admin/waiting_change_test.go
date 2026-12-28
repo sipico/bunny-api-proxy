@@ -262,6 +262,7 @@ func TestChanges_ClientLeavesDuringLookup(t *testing.T) {
 		{"add permission, key", "hash", http.MethodPost, "/api/tokens/2/permissions", `{"zone_id":2,"allowed_actions":["add_record"],"record_types":["TXT"]}`},
 		{"add permission, token", "ID", http.MethodPost, "/api/tokens/2/permissions", `{"zone_id":2,"allowed_actions":["add_record"],"record_types":["TXT"]}`},
 		{"delete token, key", "hash", http.MethodDelete, "/api/tokens/2", ""},
+		{"delete token with an empty body, key", "hash", http.MethodDelete, "/api/tokens/2", "chunked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,6 +295,9 @@ func TestChanges_ClientLeavesDuringLookup(t *testing.T) {
 				}
 			}}
 			h := NewHandler(lookup, nil, slog.New(slog.DiscardHandler))
+			if tc.by == "hash" { // the client leaves before the pause, which then ends when the server notices it
+				h.noticePause = 5 * time.Second // also on a slow machine
+			}
 			h.SetBootstrapService(auth.NewBootstrapService(store, "master-key"))
 			server := httptest.NewServer(http.StripPrefix("/admin", h.NewRouter()))
 
@@ -301,8 +305,11 @@ func TestChanges_ClientLeavesDuringLookup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := fmt.Fprintf(client, "%s /admin%s HTTP/1.1\r\nHost: proxy\r\nAccessKey: admin\r\nContent-Length: %d\r\n\r\n%s",
-				tc.method, tc.path, len(tc.body), tc.body); err != nil {
+			body := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(tc.body), tc.body)
+			if tc.body == "chunked" {
+				body = "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+			}
+			if _, err := fmt.Fprintf(client, "%s /admin%s HTTP/1.1\r\nHost: proxy\r\nAccessKey: admin\r\n%s", tc.method, tc.path, body); err != nil {
 				t.Fatal(err)
 			}
 			<-lookups
@@ -326,7 +333,7 @@ func TestReadBodyFirst(t *testing.T) {
 		body := strings.Repeat("x", size)
 		var got []byte
 		var err error
-		handler := middleware.MaxBodySize(limit)(readBodyFirst(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		handler := middleware.MaxBodySize(limit)(new(Handler).readBodyFirst(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			got, err = io.ReadAll(r.Body)
 		})))
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))

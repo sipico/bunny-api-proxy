@@ -12,16 +12,12 @@ import (
 	"time"
 )
 
-// noticePause is how long readBodyFirst gives the server to notice that the
-// client has left. It needs far less, unless the machine is very busy.
-const noticePause = 10 * time.Millisecond
-
 // readBodyFirst reads the whole body before the handler starts, and gives the
 // server a moment to notice that the client has disconnected: Go looks for that
 // only after the body has been read. Without this, a change could be made for a
 // client that left while its key or the token to change was looked up. It comes
 // after the authentication: nothing is read of a body from a stranger.
-func readBodyFirst(next http.Handler) http.Handler {
+func (h *Handler) readBodyFirst(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// An error is not lost: MaxBytesReader returns it again to the handler.
 		body, _ := io.ReadAll(r.Body) //nolint:errcheck // see above
@@ -29,10 +25,10 @@ func readBodyFirst(next http.Handler) http.Handler {
 			io.Reader
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-		if len(body) > 0 {
+		if r.ContentLength != 0 { // -1: not known before, and the body can be empty
 			select {
 			case <-r.Context().Done():
-			case <-time.After(noticePause):
+			case <-time.After(h.noticePause):
 			}
 		}
 		next.ServeHTTP(w, r)
