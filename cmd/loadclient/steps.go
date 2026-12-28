@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -55,11 +56,12 @@ type request struct {
 	step         string // its name in the report
 	method, path string
 	key          string
-	body         any   // sent as JSON, except a text
-	status       int   // expected
-	answer       any   // decoded from the body, if not nil
-	check        check // of the decoded answer, if not nil
-	slow         bool  // can take seconds, see step and stats.add
+	body         any          // sent as JSON, except a text
+	status       int          // expected
+	answer       any          // decoded from the body, if not nil
+	check        check        // of the decoded answer, if not nil
+	slow         bool         // can take seconds, see step and stats.add
+	client       *http.Client // nil is the client of all other requests
 }
 
 // text is a body or an answer that is not JSON.
@@ -87,7 +89,7 @@ func (l *load) send(ctx context.Context, base string, r request) error {
 		req.Header.Set("AccessKey", r.key)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := l.client.Do(req)
+	resp, err := cmp.Or(r.client, l.client).Do(req)
 	if err != nil {
 		return err
 	}
@@ -453,19 +455,25 @@ func (l *load) refusals(ctx context.Context, z *zone) error {
 		request{step: "refused: unknown key", method: http.MethodGet, path: "/dnszone", key: "unknown", status: http.StatusUnauthorized})
 }
 
-// leave sends a request and closes the connection after a millisecond. An
-// answer that comes sooner is fine too.
+// leave sends a request and closes the connection a millisecond after it was
+// ready. An answer that comes sooner is fine too. It has a client of its own:
+// with HTTP/1.1, Go can reuse a connection just before the request that had it
+// gets its answer, if that has no body. If this one then closes it, the other
+// fails without a fault of the proxy.
 func (l *load) leave(ctx context.Context, z *zone) error {
 	if err := l.wait(ctx); err != nil {
 		return err
 	}
-	short, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Millisecond)
+	short, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	short = httptrace.WithClientTrace(short, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		time.AfterFunc(time.Millisecond, cancel)
+	}})
 	start := time.Now()
 	var zones zoneList
-	err := l.send(short, l.proxy, request{method: http.MethodGet, path: "/dnszone", key: z.token, status: http.StatusOK,
+	err := l.send(short, l.proxy, request{client: l.leaving, method: http.MethodGet, path: "/dnszone", key: z.token, status: http.StatusOK,
 		answer: &zones, check: func() error { return l.onlyZone(zones, z) }})
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		err = nil
 	}
 	l.stats.add("client leaves early", time.Since(start), err, false)
