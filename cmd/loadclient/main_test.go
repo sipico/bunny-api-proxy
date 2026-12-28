@@ -445,7 +445,7 @@ func TestLimits(t *testing.T) {
 
 func TestAllZones(t *testing.T) {
 	const total = 65
-	l := &load{options: options{zones: total}}
+	l := &load{zones: total}
 	seeds := make([]record, 2*len(recordTypes))
 	for i := range seeds {
 		seeds[i] = record{Name: "host1", Value: seedValue}
