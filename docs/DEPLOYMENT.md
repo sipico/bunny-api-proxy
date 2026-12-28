@@ -42,7 +42,7 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 - Docker 20.10+ or Docker Compose 2.0+
 - No additional dependencies (everything is included in the distroless-based image)
 - The image is for `linux/amd64` and `linux/arm64`, such as a Raspberry Pi with a 64-bit OS. 32-bit ARM does not work
-- The tag `latest` follows the `main` branch. For a fixed version, use the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases), without a "v": `ghcr.io/sipico/bunny-api-proxy:2026.12.1`
+- The tag `latest` follows the `main` branch. For a fixed version, use the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases), without a "v": `ghcr.io/sipico/bunny-api-proxy:2026.12.2`
 
 For the memory and processor, see [Which Machine Do You Need?](#which-machine-do-you-need)
 
@@ -610,7 +610,7 @@ If you installed it with an older version of this guide, keep your user (`bunny`
 
 **1. Download a release binary** (linux amd64 and arm64, from release 2026.11.1):
 ```bash
-VERSION=2026.12.1   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
+VERSION=2026.12.2   # pick a release: https://github.com/sipico/bunny-api-proxy/releases
 case "$(uname -m)" in
   x86_64)  ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;   # Raspberry Pi 3/4/5 with a 64-bit OS

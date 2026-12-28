@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## Release 2026.12.2
+
+**Release Date:** December 29, 2026
+
+This release can limit a scoped token to certain record names, logs which token did what, and handles many requests at the same time much better. It also fixes a security problem with deleted admin tokens. Some answers, log lines and metrics changed, so read the lines in **bold** if you use scripts or alerts.
 
 ### Features
 - **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [docs/API.md](docs/API.md#record-names).
@@ -95,6 +99,7 @@ New messages: `could not read the request body`, `the request body did not arriv
 - **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
 - **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
 - **Extra safety measure: the proxy's bunny.net key is replaced by `[REDACTED]` in error texts of bunny.net** before they go to a client. This is not a known leak: there is no sign that bunny.net ever repeats a key.
+- **Extra safety measure: the proxy checks that an answer of bunny.net is about what was asked for.** This is not a known leak: we have never seen bunny.net send a wrong one. If the answer has another zone, or if a scoped token adds or updates a record and the answer has one that the token may not see, the client now gets `502`. A record without a type is no longer read as an `A` record. ([#548](https://github.com/sipico/bunny-api-proxy/issues/548))
 - **Extra safety measure: before the first admin token exists, the bunny.net key can only be used for the first setup**, that is for `POST /admin/api/tokens` and `GET /admin/api/whoami`. All other requests with it, also to the DNS API, get `403` with the code `no_admin_token_exists` and how to create the token. This is defense in depth, not a known leak: whoever has the key can use bunny.net directly. Nothing changes once there is an admin token.
 - **The permissions of a token have the documented names in all answers.** `GET /admin/api/whoami` and `GET /admin/api/tokens/{id}` used other names than the documentation and `POST /admin/api/tokens/{id}/permissions`. **If a script reads the old names, change them:**
 
