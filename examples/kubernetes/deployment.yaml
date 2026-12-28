@@ -106,6 +106,10 @@ spec:
           value: "400"
         - name: GOMEMLIMIT
           value: "200MiB"
+        # For the limit of half a processor core below: remove it if you allow one
+        # core or more. See "Processor" in docs/DEPLOYMENT.md
+        - name: GOMAXPROCS
+          value: "1"
 
         # Resource requests and limits
         # Requests: guaranteed resources (pod scheduling)
@@ -115,7 +119,7 @@ spec:
             cpu: 100m        # 0.1 CPU cores
             memory: 128Mi    # 128 megabytes
           limits:
-            cpu: 500m        # 0.5 CPU cores
+            cpu: 500m        # 0.5 CPU cores; see GOMAXPROCS above
             memory: 256Mi    # 256 megabytes; see GOMEMLIMIT above
 
         # Liveness probe: is the container alive?
