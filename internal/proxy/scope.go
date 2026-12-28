@@ -14,8 +14,12 @@ import (
 // getZone reads a zone, and makes sure that the answer is that zone: a scoped
 // token must never see, or be checked with, a zone that it was not granted, and
 // an admin must not work on the wrong one.
-func (h *Handler) getZone(ctx context.Context, id int64) (*bunny.Zone, error) {
-	zone, err := h.client.GetZone(ctx, id)
+//
+// It keeps only the records for which keep returns true; nil keeps all. The other
+// ones are never in memory together, which matters for large zones. few says that
+// it keeps almost none, so that it does not wait for others with large zones.
+func (h *Handler) getZone(ctx context.Context, id int64, keep func(*bunny.Record) bool, few bool) (*bunny.Zone, error) {
+	zone, err := h.client.GetZoneKeeping(ctx, id, keep, few)
 	if err == nil && (zone == nil || zone.ID != id) {
 		return nil, &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
 			Message: fmt.Sprintf("the answer for zone %d is not that zone", id)}
@@ -24,10 +28,11 @@ func (h *Handler) getZone(ctx context.Context, id int64) (*bunny.Zone, error) {
 }
 
 // zoneBeforeChange reads the zone that a scoped token wants to change, for the
-// checks before the change. If it cannot, it writes the response and returns
-// nil: nothing was sent to bunny.net that changes anything.
-func (h *Handler) zoneBeforeChange(w http.ResponseWriter, r *http.Request, zoneID int64) *bunny.Zone {
-	zone, err := h.getZone(r.Context(), zoneID)
+// checks before the change. keep is that of getZone, and must keep almost none. If
+// it cannot read the zone, it writes the response and returns nil: nothing was sent
+// to bunny.net that changes anything.
+func (h *Handler) zoneBeforeChange(w http.ResponseWriter, r *http.Request, zoneID int64, keep func(*bunny.Record) bool) *bunny.Zone {
+	zone, err := h.getZone(r.Context(), zoneID, keep, true)
 	if err != nil {
 		writeBunnyError(w, r, err, nothingChanged)
 		return nil
@@ -52,7 +57,7 @@ func (h *Handler) authorizeExistingRecord(w http.ResponseWriter, r *http.Request
 	if keyInfo == nil {
 		return nil, true
 	}
-	zone := h.zoneBeforeChange(w, r, zoneID)
+	zone := h.zoneBeforeChange(w, r, zoneID, func(rec *bunny.Record) bool { return rec.ID == recordID })
 	if zone == nil {
 		return nil, false
 	}
@@ -118,13 +123,32 @@ func filterRecordsByPermission(records []bunny.Record, keyInfo *auth.KeyInfo, zo
 		return records
 	}
 	filtered := make([]bunny.Record, 0, len(records))
+	keep := visible(keyInfo, zoneID)
 	for _, record := range records {
-		if auth.RecordRefusal(keyInfo, zoneID, &record) == "" {
-			filtered = append(filtered, scopedRecord(record))
+		if keep(&record) {
+			filtered = append(filtered, record)
 		}
 	}
 	return filtered
 }
+
+// visible returns which records getZone keeps for a token: those that
+// filterRecordsByPermission returns, in the same form. nil keeps all.
+func visible(keyInfo *auth.KeyInfo, zoneID int64) func(*bunny.Record) bool {
+	if keyInfo == nil {
+		return nil
+	}
+	return func(record *bunny.Record) bool {
+		if auth.RecordRefusal(keyInfo, zoneID, record) != "" {
+			return false
+		}
+		*record = scopedRecord(*record)
+		return true
+	}
+}
+
+// noRecords is for getZone, if only the zone itself is needed.
+func noRecords(*bunny.Record) bool { return false }
 
 // scopedRecord returns a record as a scoped token sees it. Two fields are
 // null, because they are not about the record but about another resource of

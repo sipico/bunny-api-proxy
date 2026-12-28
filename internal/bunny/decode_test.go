@@ -1,12 +1,14 @@
 package bunny
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,7 +103,7 @@ func TestDecodeAnswer_SameRules(t *testing.T) {
 				var got ListRecordsResponse
 				large := `{"New":"` + strings.Repeat("x", wholeAnswer) + `","` + rest
 				err := NewClient("key").readInto(httptest.NewRequest(http.MethodGet, "/", nil),
-					&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(large))}, &got)
+					&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(large))}, &got, false)
 				if (err == nil) != (wantErr == nil) {
 					t.Fatalf("large: error %v, want %v", err, wantErr)
 				}
@@ -148,4 +150,98 @@ func BenchmarkDecodeAnswer(b *testing.B) {
 			}
 		}
 	})
+}
+
+// TestClient_GetZoneKeeping: a zone with some of its records is the zone of GetZone
+// without the others, also for unusual JSON, and fails for the same answers.
+func TestClient_GetZoneKeeping(t *testing.T) {
+	t.Parallel()
+	const one, two, three = `{"Id":1,"Type":3,"Name":"n","Value":"v"}`, `{"Id":2,"Type":0,"Name":null}`, `{"Id":3,"Type":3,"Comment":"c"}`
+	for name, body := range map[string]string{
+		"complete":             `{"Id":5,"Records":[` + one + `,` + two + `,` + three + `],"Domain":"a.example"}`,
+		"domain first":         `{"Domain":"a.example","Id":5,"Records":[` + two + `,` + three + `]}`,
+		"none to keep":         `{"Id":5,"Records":[` + two + `]}`,
+		"no records":           `{"Id":5,"Records":[]}`,
+		"records are null":     `{"Id":5,"Records":null}`,
+		"no list":              `{"Id":5}`,
+		"record is null":       `{"Id":5,"Records":[` + one + `,null,` + three + `]}`,
+		"fields missing":       `{"Id":5,"Records":[` + one + `,{"Id":4},{"Type":3}]}`,
+		"other capitals":       `{"ID":5,"records":[` + one + `,{"id":6,"TYPE":3}]}`,
+		"list is there twice":  `{"Id":5,"Records":[` + one + `,` + three + `],"Records":[` + three + `]}`,
+		"and in other letters": `{"Id":5,"Records":[` + one + `,` + three + `],"RECORDS":[` + two + `]}`,
+		"zone is null":         `null`,
+		"list is an object":    `{"Id":5,"Records":{}}`,
+		"list is a text":       `{"Id":5,"Records":"x"}`,
+		"record is a text":     `{"Id":5,"Records":[` + one + `,"x"]}`,
+		"record is broken":     `{"Id":5,"Records":[` + one + `,{"Id":]}`,
+		"list is broken":       `{"Id":5,"Records":[` + one + ` ` + three + `]}`,
+		"cut off":              `{"Id":5,"Records":[` + one,
+		"text after it":        `{"Id":5,"Records":[]}]`,
+	} {
+		keep := func(r *Record) bool { return r.Type == 3 }
+		want, wantErr := answerClient(strings.NewReader(body)).GetZone(t.Context(), 5)
+		all, err := answerClient(strings.NewReader(body)).GetZoneKeeping(t.Context(), 5, nil, false)
+		if !reflect.DeepEqual(all, want) || (err == nil) != (wantErr == nil) {
+			t.Errorf("%s: all records: %+v, %v; want %+v, %v", name, all, err, want, wantErr)
+		}
+		got, err := answerClient(strings.NewReader(body)).GetZoneKeeping(t.Context(), 5, keep, false)
+		if wantErr != nil {
+			if unreadable := new(UnreadableAnswerError); got != nil || !errors.As(err, &unreadable) {
+				t.Errorf("%s: %+v, error %v, want %v", name, got, err, wantErr)
+			}
+			continue
+		}
+		if want.Records != nil {
+			want.Records = slices.DeleteFunc(want.Records, func(r Record) bool { return !keep(&r) })
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v; want %+v", name, got, err, want)
+		}
+	}
+
+	// keep may change the record
+	got, err := answerClient(strings.NewReader(`{"Id":5,"Records":[`+one+`]}`)).GetZoneKeeping(t.Context(), 5, func(r *Record) bool {
+		r.Weight = 9
+		return true
+	}, false)
+	if err != nil || got.Records[0].Weight != 9 {
+		t.Errorf("changed record: %+v, %v", got, err)
+	}
+}
+
+// TestClient_GetZoneKeeping_Few: a caller that keeps almost no records does not wait
+// for memory, and gets the same result and errors for large answers.
+func TestClient_GetZoneKeeping_Few(t *testing.T) {
+	t.Parallel()
+	zone := func(size int) string {
+		const start, end = `{"Id":5,"Records":[{"Id":1,"Value":"`, `"},{"Id":2,"Value":"v"}]}`
+		return start + strings.Repeat("x", size-len(start)-len(end)) + end
+	}
+	var tooLarge *TooLargeError
+	var unreadable *UnreadableAnswerError
+	for _, tc := range []struct {
+		name, body string
+		want       any // type of the error, for errors.As; nil for none
+	}{
+		{"small", zone(1000), nil},
+		{"middle", zone(2 * smallAnswer), nil},
+		{"at the limit", zone(MaxResponseSize), nil},
+		{"over the limit", zone(MaxResponseSize + 1), &tooLarge},
+		{"over the limit, after the JSON", zone(MaxResponseSize) + " ", &tooLarge},
+		{"ends too early", zone(2 * wholeAnswer)[:wholeAnswer], &unreadable},
+	} {
+		wait := errors.New("must not wait")
+		c := answerClient(strings.NewReader(tc.body), WithLargeAnswers(
+			func(context.Context) (func(), error) { return nil, wait },
+			func(context.Context) error { return wait }))
+		got, err := c.GetZoneKeeping(t.Context(), 5, func(r *Record) bool { return r.ID == 2 }, true)
+		switch {
+		case tc.want != nil:
+			if got != nil || !errors.As(err, tc.want) {
+				t.Errorf("%s: %+v, error %v, want %T", tc.name, got, err, tc.want)
+			}
+		case err != nil || got.ID != 5 || len(got.Records) != 1 || got.Records[0].ID != 2:
+			t.Errorf("%s: %+v, %v", tc.name, got, err)
+		}
+	}
 }
