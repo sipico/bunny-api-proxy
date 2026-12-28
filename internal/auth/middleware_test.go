@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -511,6 +512,30 @@ func TestAuthMiddleware_NoTimeLeft(t *testing.T) {
 				t.Errorf("body %s, want %s", rec.Body, want)
 			}
 		})
+	}
+}
+
+// TestAuthMiddleware_NoTimeLeft_RealStorage: the error of the real database is
+// recognized too.
+func TestAuthMiddleware_NoTimeLeft_RealStorage(t *testing.T) {
+	t.Parallel()
+	store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	handler := NewAuthenticator(store, NewBootstrapService(store, "master-key")).Authenticate(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler should not be called") }))
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, key := range []string{"master-key", "unknown-key"} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/dnszone", nil)
+		req.Header.Set("AccessKey", key)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: status %d, Retry-After %q, want 503 with Retry-After", key, rec.Code, rec.Header().Get("Retry-After"))
+		}
 	}
 }
 

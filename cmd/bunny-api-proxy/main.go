@@ -52,7 +52,8 @@ func buildVersion(set string, info *debug.BuildInfo) string {
 
 const (
 	// requestDeadline is the time for all work of one request, including
-	// every call to bunny.net and every retry. After it the client gets 504.
+	// every call to bunny.net and every retry. After it the client gets 504,
+	// or 503 if the token has not been looked up yet.
 	requestDeadline = 30 * time.Second
 	// serverWriteTimeout must be longer than requestDeadline: the server
 	// closes the connection after it, and the 504 has to be sent before.

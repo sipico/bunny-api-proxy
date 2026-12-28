@@ -111,7 +111,7 @@ func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err erro
 // the first admin token, and CreateFirstAdminToken has its own check.
 func (h *Handler) changeContext(w http.ResponseWriter, r *http.Request) (ctx context.Context, ok bool) {
 	if err := r.Context().Err(); err != nil {
-		h.internalError(w, r, err, "no time left for the change", "Internal error")
+		h.internalError(w, r, err, "no time left for the change", "Internal error") // 503, or 499 if the client has left
 		return nil, false
 	}
 	ctx = context.WithoutCancel(r.Context())

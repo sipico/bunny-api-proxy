@@ -239,7 +239,8 @@ func RefuseSetupKey(w http.ResponseWriter, r *http.Request, logger *slog.Logger)
 
 // --- Helper functions ---
 
-// internalError logs a failure of the storage and answers 500.
+// internalError logs a failure of the storage and answers 500, or 503 if there
+// was no time left, see middleware.OutOfTime.
 func internalError(w http.ResponseWriter, r *http.Request, msg string, err error) {
 	if middleware.ClientGone(w, r, slog.Default(), err) {
 		return

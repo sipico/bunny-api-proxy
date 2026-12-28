@@ -99,7 +99,7 @@ New messages: `bunny.net key used for something other than the first setup`, `au
   |--------|-----|
   | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
   | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
-- **A request that runs out of time before the proxy has looked up its token gets `503` with `Retry-After`** instead of `500`. This only happens with thousands of requests at the same time, or if the database hangs. Nothing was changed, so clients can try again. The admin API gives the code `timeout`, also if the time is over before it changes a token or permission.
+- **A request that runs out of time before the proxy has looked up its token gets `503` with `Retry-After`** instead of `500`. This only happens with thousands of requests at the same time, or if the database hangs. Nothing was changed, so clients can try again. The admin API gives the code `timeout`, also if the time is over at a later lookup, or before it starts to change a token or permission.
 
 ### Documentation
 - **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.
