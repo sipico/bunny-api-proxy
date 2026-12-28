@@ -203,4 +203,6 @@ jobs:
       - name: What was the limit?
         env:
           RATE: ${{ inputs.rate }}
+          DIRECT: ${{ inputs.target != 'proxy' }}
+          CLIENTS: ${{ inputs.clients }}
         run: python3 .claude/scripts/measure-machine.py report results | tee -a "$GITHUB_STEP_SUMMARY"

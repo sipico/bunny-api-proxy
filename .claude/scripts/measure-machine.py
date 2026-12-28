@@ -135,14 +135,14 @@ def add_up(all_steps):
     return result
 
 
-def conclude_steps(steps, target, no_memory):
-    """Says in words what the breaking point of the target is."""
+def conclude_steps(steps, target, machines, no_memory):
+    """Says in words what the breaking point of the target is, with this number of client machines."""
     best = max(steps, key=lambda step: step["speed"])
     text = [f"The most right answers per second were {best['speed']:.0f}, with {best['clients']:.0f} clients."]
     if wrong := sum(step["wrong"] for step in steps):
         text.insert(0, f"THERE WERE {wrong:.0f} WRONG ANSWERS THAT DO NOT COME FROM TOO MUCH LOAD.")
-    if any(step["machines"] < steps[0]["machines"] for step in steps):
-        text.append("Not all client machines did all steps.")
+    if any(step["machines"] < machines for step in steps):
+        text.append("Not all client machines did all steps, so there were fewer clients than planned.")
     if bad := next((step for step in steps if step["failed"] > 0), None):
         if bad is not steps[0]:
             last = steps[steps.index(bad) - 1]
@@ -153,8 +153,8 @@ def conclude_steps(steps, target, no_memory):
         text.append(f"No request failed, up to {steps[-1]['clients']:.0f} clients: the breaking point is higher.")
     if no_memory:
         text.append(f"With {steps[-1]['clients']:.0f} clients, {target} was stopped for lack of memory.")
-    elif steps[-1]["recovered"] == float("inf"):
-        text.append(f"After {steps[-1]['clients']:.0f} clients, {target} did not answer normally again in time.")
+    elif stuck := next((step for step in steps if step["recovered"] == float("inf")), None):
+        text.append(f"After {stuck['clients']:.0f} clients, {target} did not answer normally again in time.")
     else:
         text.append(f"After each step, {target} answered normally again within {max(step['recovered'] for step in steps):.1f} seconds.")
     return " ".join(text)
@@ -197,7 +197,9 @@ def report(directory):
     """Reads the artifacts load-test-<attempt>-<machine>-<role>."""
     rows, tunnels, machines, limits, missing = [], [], [], [], []
     clients, delays, mock, all_steps = {}, {}, None, []
-    proxy, group = False, ""  # is there one, and group.txt of it
+    group = ""  # group.txt of the proxy
+    target = "mockbunny" if os.environ.get("DIRECT") == "true" else "the proxy"
+    machines_wanted = int(os.environ.get("CLIENTS") or 1)
     for path in sorted(pathlib.Path(directory).glob("load-test-*-*-*"), key=lambda path: path.name.split("-")[3]):
         number, role = path.name.split("-")[3:5]
         name = f"{number}: {NAMES.get(role, role)}"
@@ -205,7 +207,6 @@ def report(directory):
             clients[number] = client
             all_steps.append(read_steps(path / "result.txt"))
         if role == "proxy":
-            proxy = True
             if (path / "group.txt").exists():
                 group = (path / "group.txt").read_text()
             if (held := re.search(r"held it back in (\d+)%", group)) and int(held[1]) > 50:
@@ -241,10 +242,9 @@ def report(directory):
             print("|" + "|".join(line) + "|")
         print()
 
-    target = "the proxy" if proxy else "mockbunny"
     if steps := add_up(all_steps):
         print(f"### Breaking point of {target}\n")
-        print(conclude_steps(steps, target, "LACK OF MEMORY" in group) + "\n")
+        print(conclude_steps(steps, target, machines_wanted, "LACK OF MEMORY" in group) + "\n")
         print(group.replace("\n", "\n\n"))
         table(["Clients", "Right answers per second", "Half of them within, ms", "99% within, ms", "Slowest, ms", "Failed", "Failed %", "Wrong for another reason",
                "Memory of the proxy, MB", "Normal again after, s"],

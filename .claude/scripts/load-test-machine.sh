@@ -224,7 +224,10 @@ proxy() {
     echo "Errors in the log of the proxy, by message:"
     logged=$(jq -r .msg "$logs/errors.log" | sort | uniq -c || true)  # the last line may be incomplete
     echo "$logged"
-    if [[ "$logged" == *Panic* ]]; then touch failed; fi
+    if [[ "$logged" == *Panic* ]]; then
+      echo "THE PROXY HAD A PANIC."
+      touch panic
+    fi
     group_state | tee group.txt
     if kill "$(cat proxy.pid)" 2> /dev/null; then
       echo "The proxy was still running."
@@ -247,6 +250,7 @@ proxy() {
     grep -q 'GET /end .* 200 ' share.log && break
     sleep 1
   done
+  [ ! -e panic ] || fail "The proxy had a panic while it handled a request"
   [ ! -e failed ] || fail "The proxy or another machine has stopped"
 }
 

@@ -549,6 +549,12 @@ func TestRun_OtherUpstream(t *testing.T) {
 	if code != 2 || !strings.Contains(out, "does not use this mockbunny") {
 		t.Errorf("exit code %d, output:\n%s", code, out)
 	}
+
+	// With -steps, the output can be public.
+	code, out = runClient(t, "-proxy", proxy, "-mock", startMock(t), "-metrics", metrics, "-steps", "2")
+	if code != 2 || !strings.Contains(out, "wrong answer in the setup: ") || strings.Contains(out, ".example") {
+		t.Errorf("with -steps: exit code %d, output:\n%s", code, out)
+	}
 }
 
 func TestRun_CannotStart(t *testing.T) {
