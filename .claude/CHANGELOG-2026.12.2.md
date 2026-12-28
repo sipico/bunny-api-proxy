@@ -17,7 +17,7 @@ The [changelog](https://github.com/sipico/bunny-api-proxy/blob/2026.12.2/CHANGEL
 - **The bunny.net key only works for the first setup**, until there is an admin token. This is extra safety, not a known leak.
 
 ## Fixes
-- **bunny.net's Terraform provider and CLI can add and update records with a scoped token again.** 2026.12.1 refused this.
+- **bunny.net's Terraform provider can add and update records with a scoped token again, and its CLI can update them.** 2026.12.1 refused this.
 - **Many requests at the same time:** the proxy serves them in order and needs less processor time and memory. A 5-hour load test shortly before this release, against our own copy of the bunny.net API, had 39.2 million requests and no wrong answer.
 - **Lists of more than 100,000 records are complete.** They were cut off without an error.
 
