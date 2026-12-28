@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -113,11 +114,21 @@ func urlForLog(req *http.Request) string {
 	return u.Redacted()
 }
 
+// answerRules are the rules of json.Unmarshal, except that the text is not
+// checked completely before it is read: that takes almost as long as reading it.
+// So an error can leave a value that is half filled.
+var answerRules = jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+
 // decodeAnswer reads the JSON body of an answer into the value v points to. It
-// returns an *UnreadableAnswerError if it cannot.
+// returns an *UnreadableAnswerError if it cannot; do not use v then.
 func decodeAnswer(statusCode int, body []byte, v any) error {
-	err := json.Unmarshal(body, v)
-	if err == nil && string(bytes.TrimSpace(body)) == "null" { // leaves v as it is
+	err := jsonv2.Unmarshal(body, v, answerRules)
+	if err != nil {
+		// The error of json.Unmarshal says which field it is, in the usual words
+		if same := json.Unmarshal(body, v); same != nil {
+			err = same
+		}
+	} else if string(bytes.TrimSpace(body)) == "null" { // leaves v as it is
 		err = errors.New("the answer is null")
 	}
 	if err != nil {
