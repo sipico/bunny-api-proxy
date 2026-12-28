@@ -93,12 +93,17 @@ func doHealthCheck(client *http.Client, url string) int {
 
 // listenAndServe serves plain HTTP/1.1 or, with a certFile, HTTPS with a new
 // certificate. Then clients can use HTTP/2, as they do with the real bunny.net.
-func listenAndServe(httpServer *http.Server, certFile string) error {
+// certIPs is a list of more addresses for which the certificate is valid.
+func listenAndServe(httpServer *http.Server, certFile, certIPs string) error {
 	if certFile == "" {
 		log.Printf("mockbunny listening on %s", httpServer.Addr)
 		return httpServer.ListenAndServe()
 	}
-	certificate, err := newCertificate(certFile)
+	ips, err := parseIPs(certIPs)
+	if err != nil {
+		return err
+	}
+	certificate, err := newCertificate(certFile, ips)
 	if err != nil {
 		return err
 	}
@@ -122,7 +127,7 @@ func main() {
 	// Graceful shutdown
 	done := setupShutdownHandler(httpServer)
 
-	if err := listenAndServe(httpServer, os.Getenv("TLS_CERT_FILE")); !errors.Is(err, http.ErrServerClosed) {
+	if err := listenAndServe(httpServer, os.Getenv("TLS_CERT_FILE"), os.Getenv("TLS_CERT_IPS")); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP server error: %v", err)
 	}
 

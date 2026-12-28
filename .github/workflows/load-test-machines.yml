@@ -1,0 +1,185 @@
+name: Load test, multiple machines
+
+# Like "Load test", but one machine runs only mockbunny, one only the proxy, and
+# the others the load client, each with many IP addresses. The machines are
+# normal GitHub runners, connected with WireGuard (connect-runners.sh). Nothing
+# goes to bunny.net, and no key is needed. See "Load Test" in ARCHITECTURE.md.
+#
+# Two machines more than needed are started, because some cannot be reached
+# (those in Amazon's cloud). They stop at once if they are not needed.
+#
+# Started by hand: Actions -> Load test, multiple machines -> Run workflow.
+# GitHub stops a job after 6 hours. Before the load, the load clients make their
+# zones, which takes up to 6 minutes for 1000 zones. So 5h30m is the most.
+#
+# The job "Report" says what limited the speed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What gets the load. mockbunny alone shows how much mockbunny and the tunnel can do without the proxy
+        type: choice
+        options: [proxy, mockbunny alone]
+        default: proxy
+      clients:
+        description: Number of machines with the load client
+        type: choice
+        options: ['1', '2', '3', '4']
+        default: '2'
+      duration:
+        description: How long, for example 30m or 5h. The time to make the zones comes on top
+        default: 30m
+      interval:
+        description: Time between two lines of the report
+        default: 1m
+      workers:
+        description: Clients at the same time, on each client machine
+        default: '64'
+      zones:
+        description: Zones for each client machine, at least 2. For thousands of clients, 1000 divided by the number of machines
+        default: '32'
+      rate:
+        description: Requests per second of each client machine, 0 is as fast as possible
+        default: '0'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Build
+        run: |
+          mkdir load
+          CGO_ENABLED=0 go build -o load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
+          tar -cf load.tar load  # an artifact does not keep the permission to execute
+
+      - name: Upload the programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: programs
+          path: load.tar
+          retention-days: 1
+
+  machine:
+    name: Machine ${{ matrix.machine }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: read  # to read the artifacts of the other machines during the run
+    strategy:
+      fail-fast: false
+      matrix:
+        # mockbunny, the proxy, the clients, and two spare machines
+        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients] }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: programs
+
+      - name: Install tools
+        timeout-minutes: 5
+        run: |
+          tar -xf load.tar
+          install() { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qqy wireguard-tools nftables iperf3 > /dev/null; }
+          install || { sleep 10; install; }
+
+      - name: Find the public address
+        timeout-minutes: 2
+        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }} ${{ inputs.clients }} ${{ inputs.target != 'proxy' }}
+
+      - name: Tell the others
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: machine-${{ github.run_attempt }}-${{ matrix.machine }}
+          path: ${{ runner.temp }}/net/info.json
+          retention-days: 1
+
+      - name: Connect
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude/scripts/connect-runners.sh connect ${{ matrix.machine }} ${{ strategy.job-total }}
+
+      - name: Load test
+        if: env.ROLE != 'spare'
+        working-directory: load
+        env:
+          MACHINE: ${{ matrix.machine }}
+          DIRECT: ${{ inputs.target != 'proxy' }}
+          DURATION: ${{ inputs.duration }}
+          INTERVAL: ${{ inputs.interval }}
+          WORKERS: ${{ inputs.workers }}
+          ZONES: ${{ inputs.zones }}
+          RATE: ${{ inputs.rate }}
+        run: bash ../.claude/scripts/load-test-machine.sh
+
+      - name: Job summary
+        if: always() && env.ROLE != 'spare'
+        run: |
+          set +e  # after a failure, a file may be missing
+          cp "$RUNNER_TEMP/net/delays" load/delays.txt
+          {
+            echo "### Machine ${{ matrix.machine }}: ${ROLE:-not connected}"
+            echo '```'
+            head -c 500000 load/result.txt  # GitHub takes at most 1 MB
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat load/machine.txt || true
+
+      - name: Upload results
+        if: always() && env.ROLE != 'spare'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: load-test-${{ github.run_attempt }}-${{ matrix.machine }}-${{ env.ROLE || 'failed' }}
+          path: |
+            load/*.txt
+            load/*.log
+            load/busiest.json
+          retention-days: 90
+          if-no-files-found: warn
+
+  report:
+    name: Report
+    needs: [machine]
+    if: always() && needs.machine.result != 'skipped' && needs.machine.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: load-test-${{ github.run_attempt }}-*
+          path: results
+
+      - name: What was the limit?
+        env:
+          RATE: ${{ inputs.rate }}
+        run: python3 .claude/scripts/measure-machine.py report results | tee -a "$GITHUB_STEP_SUMMARY"
