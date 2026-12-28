@@ -78,14 +78,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	l := &load{options: o, stats: newStats(stdout), client: &http.Client{
-		Timeout: 35 * time.Second, // the proxy answers within 30
-		Transport: &http.Transport{
-			MaxIdleConns:        o.workers + 1,
-			MaxIdleConnsPerHost: o.workers + 1,
-		},
-	}}
+	l := newLoad(o, stdout)
 	defer l.client.CloseIdleConnections()
+	defer l.leaving.CloseIdleConnections()
 	if err := l.setup(ctx); err != nil {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 2
@@ -102,6 +97,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func newLoad(o options, stdout io.Writer) *load {
+	return &load{options: o, stats: newStats(stdout), client: newClient(o.workers + 1), leaving: newClient(1)}
+}
+
+// newClient returns a client that keeps up to this many connections.
+func newClient(connections int) *http.Client {
+	return &http.Client{
+		Timeout: 35 * time.Second, // the proxy answers within 30
+		Transport: &http.Transport{
+			MaxIdleConns:        connections,
+			MaxIdleConnsPerHost: connections,
+		},
+	}
+}
+
 // What fits in one page of the lists of zones and records. Each worker has one
 // record of a type; half of the page is left for others.
 const (
@@ -113,9 +123,10 @@ const (
 // load is one run.
 type load struct {
 	options
-	client *http.Client
-	stats  *stats
-	ticket chan struct{} // one per request with -rate, else nil
+	client  *http.Client
+	leaving *http.Client // for the clients that leave early
+	stats   *stats
+	ticket  chan struct{} // one per request with -rate, else nil
 
 	run     string // random, part of all domains of this run
 	admin   string // admin token

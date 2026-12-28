@@ -511,6 +511,44 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+// TestLeave_OwnConnections checks that a client that leaves early never shares
+// a connection with others.
+func TestLeave_OwnConnections(t *testing.T) {
+	var mu sync.Mutex
+	paths := map[string]map[string]bool{} // of each connection
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if paths[r.RemoteAddr] == nil {
+			paths[r.RemoteAddr] = map[string]bool{}
+		}
+		paths[r.RemoteAddr][r.URL.Path] = true
+		_ = json.NewEncoder(w).Encode(zoneList{Items: []zoneAnswer{{ID: 7, Records: []record{{ID: 8, Type: typeTXT, Name: "_acme-challenge", Value: seedValue}}}}})
+	}))
+	t.Cleanup(server.Close)
+	l := newLoad(options{proxy: server.URL, workers: 1}, io.Discard)
+	for range 50 {
+		if err := l.leave(t.Context(), &zone{id: 7, challenge: 8}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.send(t.Context(), l.proxy, request{method: http.MethodGet, path: "/other", status: http.StatusOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	left := false
+	for _, used := range paths {
+		left = left || used["/dnszone"]
+		if len(used) > 1 {
+			t.Errorf("one connection for both: %v", used)
+		}
+	}
+	if !left {
+		t.Error("no request of a client that leaves arrived")
+	}
+}
+
 func TestAllZones(t *testing.T) {
 	const total = 65
 	l := &load{zones: total}
