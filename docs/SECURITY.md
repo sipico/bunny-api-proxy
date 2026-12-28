@@ -591,7 +591,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 |------|-------|----------|
 | Body of a request | 64 KiB for a scoped token, 1 MiB for an admin token. Without a valid key, the proxy keeps at most the first 4 KB in memory | `413`, or `401` without a valid key |
 | URL and headers of a request, together | About 32 KB | `431` |
-| Time to send a request | 15 seconds. For a body above 4 KB in the DNS API, 15 seconds from the moment that the proxy starts to read it | An error (`400`, `401` or `499`) or no answer, and the connection is closed |
+| Time to send a request | 15 seconds. For a body above 4 KB in the DNS API, 15 seconds from the moment that the proxy starts to read it | An error (`400`, or `401` without a valid key) or no answer, and the connection is closed |
 | Time for the whole request | 30 seconds, with all calls to bunny.net | `503` or `504`, see [API.md](API.md#503-or-504) |
 | Connection without a request | 60 seconds after the last answer, 15 seconds for a new connection | It is closed |
 | Requests of the DNS API at the same time | 256, or fewer with a low `GOMEMLIMIT` | The others wait for their turn |

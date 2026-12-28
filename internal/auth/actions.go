@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // routes are the endpoints of the DNS API, with the action that a permission
@@ -93,11 +94,10 @@ func ParseRequest(r *http.Request) (*Request, error) {
 }
 
 // bodyReadError means that the body of a request did not arrive completely. Its
-// text is for the client, without the cause: that has the addresses of both ends
-// of the connection, which are internal ones behind a reverse proxy.
+// text is for the client, without the cause, see middleware.LogBodyError.
 type bodyReadError struct{ cause error }
 
-func (e *bodyReadError) Error() string { return "failed to read request body" }
+func (e *bodyReadError) Error() string { return middleware.BodyNotRead }
 func (e *bodyReadError) Unwrap() error { return e.cause }
 
 // readRecord takes the type, the name and the admin-only fields from the body
