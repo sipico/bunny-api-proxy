@@ -262,3 +262,24 @@ func TestValidate(t *testing.T) {
 		}
 	})
 }
+
+func TestLoad_MaxConnections(t *testing.T) {
+	number := func(n int) *int { return &n }
+	for value, want := range map[string]*int{"": nil, "0": number(0), "500": number(500)} {
+		t.Setenv("MAX_CONNECTIONS", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Errorf("%q: %v", value, err)
+			continue
+		}
+		if got := cfg.MaxConnections; (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("%q: got %v, want %v", value, got, want)
+		}
+	}
+	for _, value := range []string{"many", "-1", "1.5", "1000 "} {
+		t.Setenv("MAX_CONNECTIONS", value)
+		if _, err := Load(); err == nil {
+			t.Errorf("%q: no error", value)
+		}
+	}
+}

@@ -164,6 +164,7 @@ All configuration is via environment variables:
 | `DATABASE_PATH` | `/data/proxy.db` | SQLite database path |
 | `LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |
 | `METRICS_LISTEN_ADDR` | `localhost:9090` | Address of the Prometheus metrics endpoint (`/metrics`). In a container, set `:9090` to scrape it from outside. |
+| `MAX_CONNECTIONS` | As many as fit in `GOMEMLIMIT` | Maximum number of connections, `0` for none, see [Memory](docs/DEPLOYMENT.md#memory) |
 | `BUNNY_API_URL` | `https://api.bunny.net` | bunny.net API endpoint (for testing) |
 
 ## API Overview
