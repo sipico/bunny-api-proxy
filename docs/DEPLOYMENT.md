@@ -334,6 +334,7 @@ All configuration is done via environment variables. They must be set before the
 | `DATABASE_PATH` | File path | No | `/data/proxy.db` | SQLite database file location. Should be on a mounted volume for persistence. |
 | `METRICS_LISTEN_ADDR` | Address | No | `localhost:9090` | Internal-only metrics listener address. Metrics endpoint (`/metrics`) is isolated here for security (issue #294). Should NOT be exposed to the public internet. |
 | `BUNNY_API_URL` | URL | No | `https://api.bunny.net` | Override bunny.net API endpoint. Mainly for testing against mock servers. |
+| `GOGC`, `GOMEMLIMIT` | Settings of Go | No | `100`, no limit | More speed for more memory, and a limit to it: see [Memory](#memory). |
 
 ### Configuration Examples
 
@@ -359,6 +360,28 @@ BUNNY_API_KEY=test-api-key
 BUNNY_API_URL=http://mock-bunny:9999
 LOG_LEVEL=debug
 ```
+
+### Memory
+
+The proxy is written in Go, which cleans up its memory from time to time. Two settings of Go, not of the proxy itself, decide how often. Set them together if the container has a memory limit:
+
+- `GOGC=400` cleans up less often. The proxy then answers more requests, but uses more memory. With 64 clients at the same time and two processor cores, it needed about 25% less processor time per request, and 85 instead of 47 MB.
+- `GOMEMLIMIT` is the amount of memory from which Go cleans up more often again. Use about 80% of the limit of the container: `200MiB` for 256 MB, `400MiB` for 512 MB. The rest is for what Go does not count, such as the buffers of the connections.
+
+The example files for Docker Compose and Kubernetes have both settings, for their limit of 256 MB. Change them in those files: in the Docker Compose files, a value in `.env` does not count, because `environment` goes before `env_file`.
+
+We measured this with the limits of the examples (256 MB and half a processor core), for clients that send their next request as soon as they have an answer:
+
+| Clients at the same time | Most memory without the settings | Most memory with the settings |
+|---|---|---|
+| 1,024 | 168 MB | 216 MB |
+| 2,048 | 256 MB, at the limit | 207 MB |
+| 4,096 | stopped: out of memory | 215 MB |
+| 8,192 | not measured | stopped: out of memory |
+
+`GOMEMLIMIT` is not a hard limit. Each connection needs some memory, so with too many clients the container is still stopped. Close to the limit, Go uses much processor time to clean up, and the proxy gets slower. If that happens, give the container more memory, and change `GOMEMLIMIT` with it.
+
+Without a memory limit for the container, you need neither setting. Do not set `GOGC=400` without `GOMEMLIMIT` if there is one: the proxy can then reach it sooner.
 
 ## Security Recommendations
 
