@@ -193,6 +193,46 @@ func TestQueueWaitEnds(t *testing.T) {
 	})
 }
 
+// TestForRequest verifies that a change is not made if its request ends before
+// it starts, and that it is completed if the request ends later.
+func TestForRequest(t *testing.T) {
+	t.Parallel()
+	s, err := New(filepath.Join(t.TempDir(), "proxy.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	request, end := context.WithCancel(t.Context())
+	tx, err := s.beginChange(ForRequest(t.Context(), request))
+	if err != nil {
+		t.Fatalf("beginChange: %v", err)
+	}
+	end()
+	if _, err := insertPermission(t.Context(), tx, 1, &Permission{ZoneID: 1, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a change that has started ended with its request: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Errorf("Commit: %v", err)
+	}
+
+	for i := range 50 { // half of them get a turn at once
+		ctx := ForRequest(t.Context(), request)
+		if _, err := s.CreateToken(ctx, "acme", false, fmt.Sprint(i)); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CreateToken for a request that has ended: %v", err)
+		}
+		if _, err := s.CreateFirstAdminToken(ctx, "admin", fmt.Sprint(i)); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CreateFirstAdminToken for a request that has ended: %v", err)
+		}
+		if len(s.turns) != 0 {
+			t.Fatal("the turn was not given back")
+		}
+	}
+	if tokens, err := s.ListTokens(t.Context()); err != nil || len(tokens) != 0 {
+		t.Errorf("%d tokens, %v, want none", len(tokens), err)
+	}
+}
+
 // TestChangeTurn verifies that a change has its turn until it ends, and that
 // one that cannot start gives its turn back: otherwise no request would ever
 // get the database again.

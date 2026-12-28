@@ -22,6 +22,34 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 	return context.WithValue(ctx, actorKey{}, tokenID)
 }
 
+type requestKey struct{}
+
+// ForRequest returns a context for changes that request, the context of a
+// client's request, asks for. If request ends while a change waits for the
+// database, the change is not made, and returns the error of request: there is
+// nobody to tell the result anymore. A change that has started is completed,
+// as far as ctx allows it: see admin.Handler.changeContext.
+func ForRequest(ctx, request context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, request)
+}
+
+// changeTurn waits for the turn of a change, see ForRequest.
+func (s *SQLiteStorage) changeTurn(ctx context.Context) (done func(), err error) {
+	request, ok := ctx.Value(requestKey{}).(context.Context)
+	if !ok {
+		return s.turns.wait(ctx)
+	}
+	done, err = s.turns.wait(request)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.Err(); err != nil { // both at the same time
+		done()
+		return nil, err
+	}
+	return done, nil
+}
+
 // beginChange starts the transaction of a change, and checks in it the token of
 // ByAdmin, if there is one. So the token cannot be deleted between the check
 // and the change. The change has its turn until Commit or Rollback.
@@ -30,7 +58,7 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 // starts with a read fails at once if another process is writing, because
 // SQLite then ignores busy_timeout.
 func (s *SQLiteStorage) beginChange(ctx context.Context) (*change, error) {
-	done, err := s.turns.wait(ctx)
+	done, err := s.changeTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +152,7 @@ func (s *SQLiteStorage) CreateTokenWithPermissions(ctx context.Context, name str
 // time only one succeeds.
 // Returns ErrAdminExists if there is an admin token.
 func (s *SQLiteStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*Token, error) {
-	done, err := s.turns.wait(ctx)
+	done, err := s.changeTurn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
