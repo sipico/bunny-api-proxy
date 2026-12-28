@@ -12,8 +12,6 @@ name: Load test, multiple machines
 # GitHub stops a job after 6 hours, so more than 5h30m is not possible.
 
 on:
-  push:
-    branches: [claude/project-thread-wbf70f]
   workflow_dispatch:
     inputs:
       clients:
@@ -84,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         # mockbunny, the proxy, the clients, and two spare machines
-        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients || '2'] }}
+        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients] }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -197,11 +195,11 @@ jobs:
         if: env.ROLE == 'client'
         working-directory: load
         env:
-          DURATION: ${{ inputs.duration || '3m' }}
-          INTERVAL: ${{ inputs.interval || '1m' }}
-          WORKERS: ${{ inputs.workers || '64' }}
-          ZONES: ${{ inputs.zones || '32' }}
-          RATE: ${{ inputs.rate || '0' }}
+          DURATION: ${{ inputs.duration }}
+          INTERVAL: ${{ inputs.interval }}
+          WORKERS: ${{ inputs.workers }}
+          ZONES: ${{ inputs.zones }}
+          RATE: ${{ inputs.rate }}
           SSL_CERT_FILE: cert.pem
         shell: bash  # with pipefail, for the exit code of the load client
         run: |
