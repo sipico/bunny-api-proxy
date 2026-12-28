@@ -150,6 +150,13 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, text)
 			return
 		}
+		if text, late := middleware.OutOfTime(w, err); late {
+			writeJSONError(w, http.StatusServiceUnavailable, text)
+			return
+		}
+		if middleware.ClientGone(w, r, slog.Default(), err) {
+			return
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return

@@ -37,6 +37,12 @@ func (b *hookBody) Read(p []byte) (int, error) {
 
 func (*hookBody) Close() error { return nil }
 
+// lateBody returns a body that calls hook after the token of a DNS request is
+// checked: the proxy reads the first 4 KB before that, see middleware.Turns.
+func lateBody(body string, hook func()) io.Reader {
+	return io.MultiReader(strings.NewReader(strings.Repeat(" ", 5000)), &hookBody{Reader: strings.NewReader(body), hook: hook})
+}
+
 // TestRevoked_AdminEveryRoute deletes the admin token while its request runs,
 // for every route that is not a GET. At level debug the proxy reads the body of
 // every request right after it has checked the token, also of a DELETE.
@@ -57,12 +63,12 @@ func TestRevoked_AdminEveryRoute(t *testing.T) {
 			method, path, body := c.req(e)
 			deleted := false
 			req := httptest.NewRequest(method, path, nil)
-			req.Body = &hookBody{Reader: strings.NewReader(body), hook: func() {
+			req.Body = io.NopCloser(lateBody(body, func() {
 				deleted = true
 				if err := e.store.DeleteToken(t.Context(), second.ID); err != nil {
 					t.Error(err)
 				}
-			}}
+			}))
 			req.Header.Set("AccessKey", second.Token)
 			w := httptest.NewRecorder()
 			e.handler.ServeHTTP(w, req)
@@ -272,7 +278,7 @@ func TestRevoked_ScopedToken(t *testing.T) {
 						if rq.body != "" {
 							body = strings.NewReader(rq.body)
 							if during == "body" {
-								body = &hookBody{Reader: body, hook: hook}
+								body = lateBody(rq.body, hook)
 							}
 						}
 						req := httptest.NewRequest(rq.method, rq.path, body)
@@ -326,8 +332,7 @@ func TestRevoked_CannotCheck(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				calls := 0
 				p := newTimeoutProxy(t, "error", func(http.ResponseWriter, *http.Request) { calls++ })
-				req := httptest.NewRequest(http.MethodPost, "/dnszone", &hookBody{Reader: strings.NewReader(`{"Domain":"a.example"}`),
-					hook: func() { tc.hook(p) }})
+				req := httptest.NewRequest(http.MethodPost, "/dnszone", lateBody(`{"Domain":"a.example"}`, func() { tc.hook(p) }))
 				req.Header.Set("AccessKey", p.admin)
 				w := httptest.NewRecorder()
 				p.mainRouter.ServeHTTP(w, req)
