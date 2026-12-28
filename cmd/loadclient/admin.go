@@ -323,10 +323,12 @@ func (l *load) quickTroubles(ctx context.Context) error {
 			body: text(strings.Repeat(" ", 1<<20+1)), status: http.StatusRequestEntityTooLarge, slow: true})
 }
 
-// expiry creates a token that expires after a few seconds.
+// expiry creates a token that expires after a few seconds, or later with many
+// workers: then an answer takes seconds, and the token must still be valid
+// when the proxy gets to it.
 func (l *load) expiry(ctx context.Context) error {
 	z := &l.zone[0]
-	expires := time.Now().Add(4 * time.Second)
+	expires := time.Now().Add(4*time.Second + time.Duration(l.workers)*2*time.Millisecond)
 	body := scopedToken(z)
 	body["expires_at"] = expires.UTC().Format(time.RFC3339Nano)
 	var made tokenAnswer
