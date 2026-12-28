@@ -20,6 +20,10 @@ type Handler struct {
 	bootstrap *auth.BootstrapService
 	zones     ZoneGetter // nil: zones of new tokens are not checked
 	database  middleware.DatabaseCheck
+
+	// noticePause is how long readBodyFirst gives the server to notice that the
+	// client has left. It needs far less, unless the machine is very busy.
+	noticePause time.Duration
 }
 
 // Storage is what the admin API reads and writes.
@@ -54,6 +58,8 @@ func NewHandler(storage Storage, logLevel *slog.LevelVar, logger *slog.Logger) *
 		storage:  storage,
 		logLevel: logLevel,
 		logger:   logger,
+
+		noticePause: 10 * time.Millisecond,
 	}
 }
 

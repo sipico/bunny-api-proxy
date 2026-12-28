@@ -9,7 +9,31 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
+
+// readBodyFirst reads the whole body before the handler starts, and gives the
+// server a moment to notice that the client has disconnected: Go looks for that
+// only after the body has been read. Without this, a change could be made for a
+// client that left while its key or the token to change was looked up. It comes
+// after the authentication: nothing is read of a body from a stranger.
+func (h *Handler) readBodyFirst(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An error is not lost: MaxBytesReader returns it again to the handler.
+		body, _ := io.ReadAll(r.Body) //nolint:errcheck // see above
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+		if r.ContentLength != 0 { // -1: not known before, and the body can be empty
+			select {
+			case <-r.Context().Done():
+			case <-time.After(h.noticePause):
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // decodeStrict decodes the JSON object in the request body into v, like
 // middleware.DecodeJSON, but refuses a field that v does not have, a field that

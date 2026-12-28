@@ -193,6 +193,66 @@ func TestQueueWaitEnds(t *testing.T) {
 	})
 }
 
+// endedLate is a request that ended just after its change got its turn: Done
+// did not tell the change to stop waiting.
+type endedLate struct{ context.Context }
+
+func (endedLate) Done() <-chan struct{} { return nil }
+func (endedLate) Err() error            { return context.Canceled }
+
+// TestForRequest verifies that no change is made if its request ends before the
+// change is stored: while it waits for its turn, or later, such as while another
+// process writes. The turn must be given back.
+func TestForRequest(t *testing.T) {
+	t.Parallel()
+	perm := func(zone int64) *Permission {
+		return &Permission{ZoneID: zone, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}}
+	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for name, request := range map[string]context.Context{"while waiting": ended, "after its turn": endedLate{t.Context()}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := New(filepath.Join(t.TempDir(), "proxy.db"))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func() { _ = s.Close() }()
+			token, err := s.CreateTokenWithPermissions(t.Context(), "acme", false, "hash", nil, []*Permission{perm(1)})
+			if err != nil {
+				t.Fatalf("CreateTokenWithPermissions: %v", err)
+			}
+			perms, err := s.GetPermissionsForToken(t.Context(), token.ID)
+			if err != nil || len(perms) != 1 {
+				t.Fatalf("%d permissions, %v", len(perms), err)
+			}
+
+			ctx := ForRequest(t.Context(), request)
+			for change, run := range map[string]func() error{
+				"create token":       func() error { _, err := s.CreateToken(ctx, "new", false, "new"); return err },
+				"create first admin": func() error { _, err := s.CreateFirstAdminToken(ctx, "admin", "admin"); return err },
+				"delete token":       func() error { return s.DeleteToken(ctx, token.ID) },
+				"add permission":     func() error { _, err := s.AddPermissionForToken(ctx, token.ID, perm(2)); return err },
+				"delete permission":  func() error { return s.RemovePermissionForToken(ctx, token.ID, perms[0].ID) },
+			} {
+				if err := run(); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s: %v, want %v", change, err, context.Canceled)
+				}
+				if len(s.turns) != 0 {
+					t.Fatalf("%s did not give its turn back", change)
+				}
+			}
+
+			if tokens, err := s.ListTokens(t.Context()); err != nil || len(tokens) != 1 {
+				t.Errorf("%d tokens, %v, want 1", len(tokens), err)
+			}
+			if perms, err := s.GetPermissionsForToken(t.Context(), token.ID); err != nil || len(perms) != 1 || perms[0].ZoneID != 1 {
+				t.Errorf("permissions %v, %v, want the one of zone 1", perms, err)
+			}
+		})
+	}
+}
+
 // TestChangeTurn verifies that a change has its turn until it ends, and that
 // one that cannot start gives its turn back: otherwise no request would ever
 // get the database again.

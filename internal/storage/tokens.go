@@ -22,6 +22,16 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 	return context.WithValue(ctx, actorKey{}, tokenID)
 }
 
+type requestKey struct{}
+
+// ForRequest returns a context for changes that request, the context of a
+// client's request, asks for. If request ends before such a change is stored,
+// also while it waits for the database, the change is not made and returns the
+// error of request: there is nobody to tell the result anymore.
+func ForRequest(ctx, request context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, request)
+}
+
 // beginChange starts the transaction of a change, and checks in it the token of
 // ByAdmin, if there is one. So the token cannot be deleted between the check
 // and the change. The change has its turn until Commit or Rollback.
@@ -30,7 +40,11 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 // starts with a read fails at once if another process is writing, because
 // SQLite then ignores busy_timeout.
 func (s *SQLiteStorage) beginChange(ctx context.Context) (*change, error) {
-	done, err := s.turns.wait(ctx)
+	request, ok := ctx.Value(requestKey{}).(context.Context)
+	if !ok {
+		request = ctx
+	}
+	done, err := s.turns.wait(request)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +53,7 @@ func (s *SQLiteStorage) beginChange(ctx context.Context) (*change, error) {
 		done()
 		return nil, err
 	}
-	tx := &change{Tx: begun, done: done}
+	tx := &change{Tx: begun, done: done, request: request}
 	actor, ok := ctx.Value(actorKey{}).(int64)
 	if !ok {
 		return tx, nil
@@ -60,11 +74,16 @@ func (s *SQLiteStorage) beginChange(ctx context.Context) (*change, error) {
 // change is a transaction that ends its turn when it ends.
 type change struct {
 	*sql.Tx
-	done func()
+	done    func()
+	request context.Context // see ForRequest
 }
 
-// Commit commits the transaction.
+// Commit stores the change, unless its request has ended: the change can have
+// waited here for another process that was writing.
 func (c *change) Commit() error {
+	if err := c.request.Err(); err != nil {
+		return errors.Join(err, c.Rollback())
+	}
 	defer c.done()
 	return c.Tx.Commit()
 }
@@ -124,13 +143,13 @@ func (s *SQLiteStorage) CreateTokenWithPermissions(ctx context.Context, name str
 // time only one succeeds.
 // Returns ErrAdminExists if there is an admin token.
 func (s *SQLiteStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*Token, error) {
-	done, err := s.turns.wait(ctx)
+	tx, err := s.beginChange(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
-	defer done()
+	defer tx.Rollback() //nolint:errcheck // no effect after a commit
 
-	result, err := s.db.ExecContext(ctx,
+	result, err := tx.ExecContext(ctx,
 		`INSERT INTO tokens (key_hash, name, is_admin)
 		SELECT ?, ?, TRUE WHERE NOT EXISTS (SELECT 1 FROM tokens WHERE is_admin = TRUE)`,
 		keyHash, name)
@@ -147,6 +166,9 @@ func (s *SQLiteStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash
 	id, err := result.LastInsertId()
 	if err != nil { // coverage-ignore: the SQLite driver never fails here
 		return nil, fmt.Errorf("failed to get insert ID: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
 	return &Token{ID: id, KeyHash: keyHash, Name: name, IsAdmin: true}, nil
 }

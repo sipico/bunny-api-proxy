@@ -383,6 +383,22 @@ curl -X DELETE http://localhost:8080/admin/api/tokens/2/permissions/1 \
 
 ---
 
+### Changes Without an Answer
+
+If the connection breaks, or your client stops waiting, before you get the answer to a change of a token or permission, the change may have been made. (After a `503` with the code `timeout`, it was not.) The proxy does not store a change if the 30 seconds are over, or if it notices that the client has disconnected. But the connection can also break just when the change is stored, or after it. Let your client wait longer than 30 seconds, for example 45. Here is how to check and correct it:
+
+| Change | What to do |
+|--------|------------|
+| Create a token | Look for its name in `GET /admin/api/tokens`. If it is there, delete it and create the token again: nobody can see its value anymore. Use a different name for each token, so that you know which one it is |
+| Create the first admin token | Send the request again. If you get `401`, a token was stored, and the bunny.net key does not work anymore. This cannot be corrected with the API: see [If Admin Token is Lost](DEPLOYMENT.md#if-admin-token-is-lost) |
+| Delete a token | Send the request again. `404` means that it was deleted already. `401` if the token has deleted itself |
+| Add a permission | Send the request again. `409` `duplicate_permission` means that the token has a permission for this zone: `GET /admin/api/tokens/{id}` shows if it is the one that you wanted |
+| Delete a permission | Send the request again. `404` means that it was deleted already |
+
+The proxy's log also has a line for each change that was made: `token created`, `token deleted`, `permission added` or `permission deleted`. These lines have the level `INFO`, so they are not there with `LOG_LEVEL=warn` or `error`.
+
+---
+
 ### Log Level Management
 
 #### POST /admin/api/loglevel
@@ -919,7 +935,7 @@ The admin API answers:
 }
 ```
 
-The admin API also answers this if the time is over at a later lookup, or before it starts a change of a token or permission. If you see a `503` without many requests, the database may hang: the proxy's log has a line at level `ERROR` for each one.
+The admin API also answers this if the time is over at a later lookup, or before a change of a token or permission is stored. If you see a `503` without many requests, the database may hang: the proxy's log has a line at level `ERROR` for each one.
 
 If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
 

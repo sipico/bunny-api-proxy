@@ -82,8 +82,7 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 // internalError logs a failure, with attrs, and answers 500 with message. If
 // the token of the request was deleted while it ran, that is not a failure: the
 // answer is the one for any unknown token. If there was no time left, the answer
-// is 503, see middleware.OutOfTime: changes do not end with the request (see
-// changeContext), so nothing was changed.
+// is 503, see middleware.OutOfTime: nothing was changed, see changeContext.
 func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err error, logMsg, message string, attrs ...any) {
 	if middleware.ClientGone(w, r, h.logger, err) {
 		return
@@ -101,10 +100,15 @@ func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err erro
 	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, message)
 }
 
-// changeContext returns the context for a change in the database. It does not
-// end when the client disconnects: a change that is cancelled may have been
-// made or not, and the log could not say which. If the request has already
-// ended, changeContext answers it and returns false: nothing is changed.
+// changeContext returns the context for a change in the database. If the client
+// disconnects or the time of the request is over before the change is stored,
+// also while it waits for the database, nothing is changed: nobody would get the
+// answer, such as the value of a new token. The storage checks that just before
+// it stores the change (see storage.ForRequest). The storing itself does not end
+// with the request: if it were cancelled, the change may have been made or not,
+// and the log could not say which.
+// If the request has already ended, changeContext answers it and returns false:
+// nothing is changed.
 //
 // With the context, the storage makes the change only if the token of the
 // request still exists. The bunny.net key, which has no token, can only create
@@ -114,7 +118,7 @@ func (h *Handler) changeContext(w http.ResponseWriter, r *http.Request) (ctx con
 		h.internalError(w, r, err, "no time left for the change", "Internal error") // 503, or 499 if the client has left
 		return nil, false
 	}
-	ctx = context.WithoutCancel(r.Context())
+	ctx = storage.ForRequest(context.WithoutCancel(r.Context()), r.Context())
 	if token := auth.TokenFromContext(ctx); token != nil {
 		ctx = storage.ByAdmin(ctx, token.ID)
 	}

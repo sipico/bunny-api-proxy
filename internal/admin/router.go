@@ -36,6 +36,7 @@ func (h *Handler) NewRouter() chi.Router {
 		// Admin-only endpoints - require admin token
 		r.Group(func(r chi.Router) {
 			r.Use(h.RequireAdmin)
+			r.Use(h.readBodyFirst)
 
 			// Log level management
 			r.Post("/loglevel", h.HandleSetLogLevel)
