@@ -948,6 +948,8 @@ Only a few requests at a time can have an answer of bunny.net above 1 MB, such a
 
 If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
 
+If the proxy has its [maximum number of connections](DEPLOYMENT.md#memory) and all are busy, requests on new connections to both APIs also get `503` with `Retry-After`, and `{"error":"Too many connections. Nothing was changed. Try again later."}`.
+
 ### Upstream API Errors
 
 When the proxy receives an error from the bunny.net API:
