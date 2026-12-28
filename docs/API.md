@@ -873,11 +873,16 @@ curl http://localhost:8080/admin/ready
 **413 Content Too Large**
 ```json
 {
-  "error": "the request body is larger than 1048576 bytes"
+  "error": "the request body is larger than 65536 bytes"
 }
 ```
 
-A request body can have at most 1 MiB (1,048,576 bytes), also in the admin API (requests that need no body ignore it), where the answer is `{"error":"request_too_large","message":"the request body is larger than 1048576 bytes"}`. Nothing is changed. Split a larger zone file into several imports.
+The largest request body depends on the token. Requests that need no body ignore it.
+
+- **Scoped tokens:** 64 KiB (65,536 bytes). They only add and change single records, and those are much smaller.
+- **Admin tokens:** 1 MiB (1,048,576 bytes), also in the admin API, where the answer is `{"error":"request_too_large","message":"the request body is larger than 1048576 bytes"}`. Split a larger zone file into several imports.
+
+Nothing is changed.
 
 **500 Internal Server Error**
 ```json

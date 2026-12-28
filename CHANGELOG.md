@@ -105,6 +105,7 @@ New messages: `bunny.net key used for something other than the first setup`, `au
   |--------|-----|
   | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
   | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
+- **Requests of scoped tokens can have at most 64 KiB (65,536 bytes) in their body**, and get `413` above it. The limit was 1 MiB, as it still is for admin tokens. The proxy has each body in memory, so many large ones at the same time could fill it. Nothing changes for normal use: a scoped token sends one record per request, and bunny.net allows at most 4,000 characters in a TXT record.
 - **A request that runs out of time before the proxy has looked up its token gets `503` with `Retry-After`** instead of `500`. This only happens with thousands of requests at the same time, or if the database hangs. Nothing was changed, so clients can try again. The admin API gives the code `timeout`, also if the time is over at a later lookup, or before it starts to change a token or permission.
 
 ### Documentation

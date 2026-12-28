@@ -162,7 +162,7 @@ func TestDebugLogging_HandlerGetsCompleteBody(t *testing.T) {
 
 	value := strings.Repeat("v", 200_000) + "end-of-value"
 	records := fmt.Sprintf("/dnszone/%d/records", e.allowedZone)
-	status, body := e.do(roleScoped, http.MethodPut, records,
+	status, body := e.do(roleAdmin, http.MethodPut, records,
 		fmt.Sprintf(`{"Type":%d,"Name":"large","Value":%q,"Ttl":300}`, txtType, value))
 	if status != http.StatusCreated {
 		t.Fatalf("add record: %d %.200s", status, body)
