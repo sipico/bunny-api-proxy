@@ -335,7 +335,7 @@ All configuration is done via environment variables. They must be set before the
 | `METRICS_LISTEN_ADDR` | Address | No | `localhost:9090` | Internal-only metrics listener address. Metrics endpoint (`/metrics`) is isolated here for security (issue #294). Should NOT be exposed to the public internet. |
 | `BUNNY_API_URL` | URL | No | `https://api.bunny.net` | Override bunny.net API endpoint. Mainly for testing against mock servers. |
 | `GOGC`, `GOMEMLIMIT` | Settings of Go | No | `100`, no limit | More speed for more memory, and a limit to it: see [Memory](#memory). |
-| `GOMAXPROCS` | Setting of Go | No | Processor cores that the proxy may use, at least 2 | Set it to `1` if the limit is below one core: see [Processor](#processor). |
+| `GOMAXPROCS` | Setting of Go | No | The cores that the proxy may use, but not below 2 because of a limit | Set it to `1` if the limit is below one core: see [Processor](#processor). |
 
 ### Configuration Examples
 
@@ -386,7 +386,7 @@ Without a memory limit for the container, you need neither setting. Do not set `
 
 ### Processor
 
-If the container may use less than one processor core, set `GOMAXPROCS=1`. That is a setting of Go too: how many cores the proxy uses at the same time. Go looks at the limit of the container itself, but never uses fewer than 2. With half a core, two busy cores use up the allowed time twice as fast, and the system then stops the proxy until the next tenth of a second begins. In our tests with half a core, the proxy answered 3 to 15% more requests with `GOMAXPROCS=1`.
+If the container may use less than one processor core, set `GOMAXPROCS=1`. That is a setting of Go too: how many cores the proxy uses at the same time. Go looks at the limit of the container itself, but does not go below 2 because of it. With half a core, two busy cores use up the allowed time twice as fast, and the system then stops the proxy until the next tenth of a second begins. In our tests with half a core, the proxy answered 3 to 15% more requests with `GOMAXPROCS=1`.
 
 The example files for Docker Compose and Kubernetes have a limit of half a core, and this setting. If you allow one core or more, remove it: with it, the proxy never uses more than one.
 
