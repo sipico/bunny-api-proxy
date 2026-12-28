@@ -150,7 +150,7 @@ jobs:
             head -c 500000 load/result.txt  # GitHub takes at most 1 MB
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cat load/machine.txt
+          cat load/machine.txt || true
 
       - name: Upload results
         if: always() && env.ROLE != 'spare'

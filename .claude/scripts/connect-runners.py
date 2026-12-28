@@ -114,7 +114,9 @@ def agree(sock, me, peers, wanted, direct):
         except OSError:
             continue
         machine = addresses.get(address)
-        if machine is None:  # not one of us, for example a late answer of a STUN server
+        # Not one of us, for example a late answer of a STUN server; or a machine
+        # that is done, and already sends WireGuard's first message
+        if machine is None or not data.startswith(b"{"):
             continue
         message = json.loads(data)
         if "pong" in message:
