@@ -5,7 +5,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +21,12 @@ const (
 	smallBody = 4 << 10
 	// largeBodies is how many larger bodies the proxy has at the same time.
 	largeBodies = 64
+	// memoryPerLargeAnswer is what a request with large answers of bunny.net
+	// counts for: the records of the largest one need about this.
+	memoryPerLargeAnswer = 80 << 20
+	// maxLargeAnswers is how many of these requests there are without a memory
+	// limit.
+	maxLargeAnswers = 64
 )
 
 // turnKey is the context key of the *turn of a request.
@@ -27,6 +36,10 @@ type turnKey struct{}
 type turn struct {
 	places chan struct{}
 	held   atomic.Bool
+
+	large    chan struct{} // for the requests with large answers of bunny.net
+	largeMu  sync.Mutex    // a list of zones reads several at the same time
+	hasLarge bool
 }
 
 // take waits for a place, or until ctx ends. If a place is free it does not look
@@ -72,20 +85,22 @@ func (t *turn) release() bool {
 // failing zone must not stop the others.
 func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	places := make(chan struct{}, n)
-	large := make(chan struct{}, largeBodies)
+	bodies := make(chan struct{}, largeBodies)
+	answers := make(chan struct{}, largeAnswers())
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t := &turn{places: places}
+			t := &turn{places: places, large: answers}
 			if err := t.take(r.Context()); err != nil {
 				noTurn(w, r, logger, err)
 				return
 			}
 			defer t.release()
+			defer t.largeDone()
 			r = r.WithContext(context.WithValue(r.Context(), turnKey{}, t))
 			if r.Body != nil && r.Body != http.NoBody {
 				body := &turnBody{ReadCloser: r.Body, ctx: r.Context(), turn: t}
 				if r.ContentLength < 0 || r.ContentLength > smallBody {
-					body.large = large
+					body.large = bodies
 				}
 				defer body.done()
 				r.Body = body
@@ -168,4 +183,54 @@ func WaitWithoutTurn(ctx context.Context, d time.Duration) error {
 		return t.take(ctx)
 	}
 	return nil
+}
+
+// largeAnswers returns how many requests may have large answers of bunny.net at
+// the same time: as many as fit in GOMEMLIMIT, but at least one.
+func largeAnswers() int {
+	limit := debug.SetMemoryLimit(-1) // only reads it
+	if limit == math.MaxInt64 {
+		return maxLargeAnswers
+	}
+	return min(maxLargeAnswers, max(1, int(limit/memoryPerLargeAnswer)))
+}
+
+// LargeAnswer waits until the request of ctx may have large answers of bunny.net
+// in memory, which it then may until its end. Meanwhile, its place is for others,
+// so that small requests go on. It returns the error of ctx if that ends earlier.
+// A ctx without a turn does not wait.
+func LargeAnswer(ctx context.Context) error {
+	t, ok := ctx.Value(turnKey{}).(*turn)
+	if !ok {
+		return nil
+	}
+	t.largeMu.Lock()
+	defer t.largeMu.Unlock()
+	if t.hasLarge {
+		return nil
+	}
+	select {
+	case t.large <- struct{}{}:
+		t.hasLarge = true
+		return nil
+	default:
+	}
+	released := t.release()
+	select {
+	case t.large <- struct{}{}:
+		t.hasLarge = true
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if released {
+		return t.take(ctx)
+	}
+	return nil
+}
+
+// largeDone is for the end of the request. Nothing else uses t any more then.
+func (t *turn) largeDone() {
+	if t.hasLarge {
+		<-t.large
+	}
 }

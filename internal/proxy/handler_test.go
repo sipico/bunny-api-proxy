@@ -2839,3 +2839,34 @@ func TestWriteJSON_Failure(t *testing.T) { // not parallel: replaces the default
 		}
 	}
 }
+
+// TestEncode: the same text as json.Encoder writes, also for a large answer. An
+// error of the client ends it, and does not get into the next answer.
+func TestEncode(t *testing.T) {
+	t.Parallel()
+	name := "a<b>&\u2028\xff\"\\é"
+	value := strings.Repeat("v", 100)
+	records := make([]bunny.Record, 3000)
+	for i := range records {
+		records[i] = bunny.Record{ID: int64(i), Type: 3, Name: &name, Value: &value}
+	}
+	for _, data := range []any{map[string]string{"b": name, "a": ""}, []bunny.Record{}, []bunny.Record(nil), &bunny.Zone{Domain: name, Records: records}, nil} {
+		var got, want bytes.Buffer
+		if err := json.NewEncoder(&want).Encode(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := encode(&failingWriter{}, data); err == nil {
+			t.Errorf("%T: no error of the client", data)
+		}
+		if err := encode(&got, data); err != nil || !bytes.Equal(got.Bytes(), want.Bytes()) {
+			t.Errorf("%T: %.300s (error %v), want %.300s", data, &got, err, &want)
+		}
+	}
+	if err := encode(io.Discard, make(chan int)); err == nil {
+		t.Error("no error for a value that has no JSON")
+	}
+}
+
+type failingWriter struct{}
+
+func (*failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
