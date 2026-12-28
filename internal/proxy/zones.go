@@ -211,7 +211,7 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 		Domain string `json:"Domain"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -290,7 +290,7 @@ func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
 
 	var req bunny.UpdateZoneRequest
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 		Name string `json:"Name"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 

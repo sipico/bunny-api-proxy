@@ -45,6 +45,9 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// Unwrap is for http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // Middleware returns an HTTP middleware that records Prometheus metrics for each request.
 // It tracks:
 // - Request count by method, route, and status code
