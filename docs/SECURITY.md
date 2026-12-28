@@ -16,7 +16,7 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
                      • DDoS protection
 ```
 
-**Key assumption**: Infrastructure concerns (TLS, rate limiting, DDoS) are handled by the reverse proxy layer, not by this application. The proxy only handles application logic: authentication, authorization, and API proxying.
+**Key assumption**: Infrastructure concerns (TLS, rate limiting, DDoS) are handled by the reverse proxy layer, not by this application. The proxy handles application logic: authentication, authorization, and API proxying. It also has [limits that protect its own memory](#too-many-large-or-slow-requests), but they do not replace a reverse proxy.
 
 ---
 
@@ -42,16 +42,20 @@ The proxy enforces **allowlist-based permissions** (deny by default):
 - **Record Type Filtering**: Can limit record types (e.g., only `TXT` for ACME)
 - **Record Name Filtering**: Can limit record names (e.g., only `_acme-challenge`), see [API.md](API.md#record-names)
 
-Example permission model:
+Example of a token with one permission, as `GET /admin/api/whoami` shows it:
 ```json
 {
-  "scope_key_id": "abc123",
+  "token_id": 2,
   "name": "ACME Validator",
+  "is_admin": false,
+  "is_master_key": false,
   "permissions": [
     {
+      "id": 1,
       "zone_id": 12345,
       "allowed_actions": ["list_records", "add_record", "delete_record"],
-      "record_types": ["TXT"]
+      "record_types": ["TXT"],
+      "record_names": ["_acme-challenge", "_acme-challenge.*"]
     }
   ]
 }
@@ -228,7 +232,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
    - Never expose port 8080 directly to the internet
    - Run behind a reverse proxy (Traefik, nginx, Caddy, Cloudflare Tunnel)
    - Reverse proxy handles TLS termination
-   - Proxy detects TLS via `r.TLS != nil` in request context
+   - The proxy itself only speaks HTTP
 
    ```bash
    # Example: behind a reverse proxy on the same machine. It handles TLS on 443
@@ -244,6 +248,8 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
 3. **DDoS & Rate Limiting**
    - Use reverse proxy or CDN (Cloudflare) for DDoS protection
    - Limit `/admin` to your own addresses and set rate limits in the reverse proxy: [working examples](DEPLOYMENT.md#allow-list-and-rate-limiting)
+   - Also stop clients that open many connections or send slowly: [what only the reverse proxy can do](#ddos-attacks--rate-limiting)
+   - Give the container a memory limit, and set `GOMEMLIMIT` with it: only then does the proxy [limit its connections](#too-many-large-or-slow-requests)
    - Monitor for suspicious auth attempts
 
 #### Environment Configuration
@@ -280,17 +286,16 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
    - **Record type restriction**: Limit to necessary types
    - **Record name restriction**: Limit to necessary names. Without it, a token for ACME challenges can also change the SPF, DKIM and DMARC records of the zone
 
+   The body of [`POST /admin/api/tokens`](API.md#post-adminapitokens) for such a key:
+
    ```json
    {
      "name": "ACME DNS Validator",
-     "permissions": [
-       {
-         "zone_id": 12345,
-         "allowed_actions": ["list_records", "add_record", "delete_record"],
-         "record_types": ["TXT"],
-         "record_names": ["_acme-challenge", "_acme-challenge.*"]
-       }
-     ]
+     "is_admin": false,
+     "zones": [12345],
+     "actions": ["list_records", "add_record", "delete_record"],
+     "record_types": ["TXT"],
+     "record_names": ["_acme-challenge", "_acme-challenge.*"]
    }
    ```
 
@@ -493,7 +498,7 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
        cpu: "100m"
    ```
 
-   With a memory limit, also set `GOGC` and `GOMEMLIMIT`: see [Memory](DEPLOYMENT.md#memory).
+   With a memory limit, also set `GOGC` and `GOMEMLIMIT`, and with less than one core `GOMAXPROCS=1`: see [Which Machine Do You Need?](DEPLOYMENT.md#which-machine-do-you-need)
 
 ---
 
@@ -576,6 +581,26 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 - All requests validated before reaching handlers
 - Requests with a missing, invalid or expired key are logged with the remote address
 
+#### Too Many, Large or Slow Requests
+
+**Threat**: Clients send so many, such large or such slow requests that the proxy runs out of memory and is stopped
+
+**Mitigation**: the proxy limits what it keeps in memory. This is extra safety that keeps the proxy running; it does not replace [what the reverse proxy must do](#ddos-attacks--rate-limiting).
+
+| What | Limit | Above it |
+|------|-------|----------|
+| Body of a request | 64 KiB for a scoped token, 1 MiB for an admin token. Without a valid key, the proxy reads at most the first 4 KB | `413` |
+| URL and headers of a request, together | About 32 KB | `431` |
+| Time to send a request | 15 seconds. For a body above 4 KB in the DNS API, 15 seconds from the moment that the proxy starts to read it | `400`, or the connection is closed |
+| Time for the whole request | 30 seconds, with all calls to bunny.net | `503` or `504`, see [API.md](API.md#503-or-504) |
+| Connection without a request | 60 seconds | It is closed |
+| Requests of the DNS API at the same time | 256, or fewer with a low `GOMEMLIMIT` | The others wait for their turn |
+| Bodies above 4 KB in the DNS API at the same time | 64 | The others wait |
+| Large answers of bunny.net at the same time | Depends on `GOMEMLIMIT`, see [API.md](API.md#too-many-requests-at-the-same-time) | The others wait. A single answer above 32 MiB gives `502` |
+| Connections | `GOMEMLIMIT` divided by 100 KB, or `MAX_CONNECTIONS` | The one that has waited longest for a request is closed. If all are busy, new ones get `503`; `/health` and `/ready` still work |
+
+**Without `GOMEMLIMIT` and `MAX_CONNECTIONS`, there is no maximum number of connections.** The example files set `GOMEMLIMIT`; a plain `docker run`, as in the Quick Start, does not. See [Memory](DEPLOYMENT.md#memory).
+
 ### 5.2 Out-of-Scope Threats (User's Responsibility)
 
 #### TLS/HTTPS Implementation
@@ -590,15 +615,26 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 
 #### DDoS Attacks & Rate Limiting
 
-**Threat**: High-volume traffic or brute-force attacks on authentication
+**Threat**: High-volume traffic, many or slow connections, or brute-force attacks on authentication
 
 **Mitigation** (user's responsibility):
 - Deploy behind a reverse proxy with rate limiting enabled (see [DEPLOYMENT.md](DEPLOYMENT.md#allow-list-and-rate-limiting))
 - Apply recommended limits: 10 req/s on `/admin/api/*`, 50 req/s on `/dnszone/*`
+- Limit how many requests one address can have at the same time, and how long a client may take to send one (see below)
 - Use a CDN or WAF for additional DDoS protection if needed
-- Never expose port 8080 directly to the internet
+- Never expose port 8080 directly to the internet, so that nobody can go around the reverse proxy
 
-Rate limiting is implemented at the reverse proxy layer, not in the application, because it's an infrastructure concern that's best handled by battle-tested reverse proxy tooling.
+**What the proxy cannot stop itself:** its [own limits](#too-many-large-or-slow-requests) keep it running, but are for all clients together. Someone who keeps opening connections and sends slowly can take all places, also without a key, and others then get `503`. The proxy cannot tell who does that: behind a reverse proxy, all connections come from the same address. So the reverse proxy has to do it:
+
+| What | nginx | Traefik |
+|------|-------|---------|
+| Requests per second and address | [`limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html), in our example | [`rateLimit`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ratelimit/), in our examples |
+| Requests at the same time per address | [`limit_conn`](https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html), **not** in our example | [`inFlightReq`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/inflightreq/), **not** in our examples |
+| Clients that send slowly | nginx reads the whole request before it passes it on (`proxy_request_buffering`, on by default), so they do not reach the proxy. [`client_header_timeout` and `client_body_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout) limit the time | Traefik waits for the headers, but passes a body on while it comes in. [`readTimeout`](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/) of the entry point limits the time (60 seconds by default in version 3) |
+
+These limits count requests, not connections on which no complete request has come in yet. For those, use the timeouts, a firewall, or a CDN. If many clients share one address, for example in an office, do not set the limits per address too low.
+
+Rate limiting is implemented at the reverse proxy layer, not in the application, because it is an infrastructure concern that is best handled by battle-tested reverse proxy tooling.
 
 #### Physical/Infrastructure Security
 
@@ -735,7 +771,8 @@ Use this checklist when deploying Bunny API Proxy to production:
 
 - [ ] Create a scoped bunny.net API key with only `DnsZone` permissions (see [Master API Key Management](#bunnynet-master-api-key-management))
 - [ ] Plan database backup strategy
-- [ ] Set up reverse proxy with TLS termination
+- [ ] Set up reverse proxy with TLS termination, rate limits, and limits to [slow and simultaneous requests](#ddos-attacks--rate-limiting)
+- [ ] Set a memory limit for the container, with `GOMEMLIMIT` (see [Which Machine Do You Need?](DEPLOYMENT.md#which-machine-do-you-need))
 - [ ] Configure firewall rules (block direct port 8080 access)
 
 ### Deployment

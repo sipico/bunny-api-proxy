@@ -18,7 +18,8 @@ services:
 
     # Load environment variables from .env file
     # Variables defined there: BUNNY_API_KEY (required), LOG_LEVEL, LISTEN_ADDR,
-    # DATABASE_PATH, METRICS_LISTEN_ADDR, BUNNY_API_URL (see .env.example)
+    # DATABASE_PATH, METRICS_LISTEN_ADDR, MAX_CONNECTIONS, BUNNY_API_URL (see
+    # .env.example)
     env_file: .env
 
     # Lets Go use the memory below for speed, and keeps it under the limit there.
