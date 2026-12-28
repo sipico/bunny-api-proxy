@@ -44,7 +44,7 @@ func TestBodyReadError(t *testing.T) {
 		if body == "" {
 			continue
 		}
-		scopedReads := strings.Contains(c.route, "/records") && !strings.HasSuffix(c.route, "/scan")
+		readsBody := strings.Contains(c.route, "/records") && !strings.HasSuffix(c.route, "/scan")
 		for _, role := range allRoles {
 			// Bodies above 4 KB are read later than the others. Small ones
 			// come before the authentication: see TestSlowBody for a real connection.
@@ -68,7 +68,7 @@ func TestBodyReadError(t *testing.T) {
 							t.Errorf("the answer contains %q: %s %v", internal, answer, w.Header())
 						}
 					}
-					if (role != roleScoped && role != roleNamed) || !scopedReads {
+					if (role != roleScoped && role != roleNamed && role != roleAdmin) || !readsBody {
 						return
 					}
 					if want := `{"error":"failed to read request body"}` + "\n"; w.Code != http.StatusBadRequest || answer != want {

@@ -65,6 +65,7 @@ func TestSlowBody(t *testing.T) {
 					t.Fatal(err)
 				}
 				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
 				if resp.StatusCode != http.StatusBadRequest || strings.TrimSpace(string(body)) != tc.want {
 					t.Errorf("status %d, body %s; want 400, %s", resp.StatusCode, body, tc.want)
 				}
