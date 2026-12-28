@@ -99,8 +99,7 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 			defer t.release()
 			r = r.WithContext(context.WithValue(r.Context(), turnKey{}, t))
 			if isLarge {
-				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) //nolint:errcheck // then the server's own deadline counts
-				body := &largeBody{ReadCloser: r.Body, request: r, logger: logger, turn: t, places: large}
+				body := &largeBody{ReadCloser: r.Body, server: http.NewResponseController(w), request: r, logger: logger, turn: t, places: large}
 				defer body.done()
 				r.Body = body
 			}
@@ -147,6 +146,7 @@ func readSmallBody(r *http.Request) (isLarge bool) {
 // the end of the body, the request waits for a place again.
 type largeBody struct {
 	io.ReadCloser
+	server  *http.ResponseController
 	request *http.Request
 	logger  *slog.Logger
 	turn    *turn
@@ -166,6 +166,7 @@ func (b *largeBody) Read(p []byte) (int, error) {
 		select {
 		case b.places <- struct{}{}:
 			b.inPlace = true
+			_ = b.server.SetReadDeadline(time.Now().Add(bodyTimeout)) //nolint:errcheck // then the server's own deadline counts
 		case <-ctx.Done():
 			return 0, b.end(ctx.Err())
 		}

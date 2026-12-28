@@ -109,13 +109,12 @@ func TestTurns_NoTimeLeft(t *testing.T) {
 			}
 		}
 		var wg sync.WaitGroup
-		slow := func(spaces int) io.Reader {
-			return &hookBody{Reader: strings.NewReader(recordBody + strings.Repeat(" ", spaces)), hook: func() { time.Sleep(10 * time.Second) }}
-		}
-		wg.Go(func() { check("scoped token, slow body", p.scoped, slow(0)) })
-		wg.Go(func() { check("scoped token, slow large body", p.scoped, slow(5000)) })
-		wg.Go(func() { check("admin token, slow body", p.admin, slow(0)) })
-		wg.Go(func() { check("admin token, slow large body", p.admin, slow(5000)) })
+		wait := func() { time.Sleep(10 * time.Second) }
+		small := func() io.Reader { return &hookBody{Reader: strings.NewReader(recordBody), hook: wait} }
+		wg.Go(func() { check("scoped token, slow body", p.scoped, small()) })
+		wg.Go(func() { check("scoped token, slow large body", p.scoped, lateBody(recordBody, wait)) })
+		wg.Go(func() { check("admin token, slow body", p.admin, small()) })
+		wg.Go(func() { check("admin token, slow large body", p.admin, lateBody(recordBody, wait)) })
 		time.Sleep(time.Second)
 		p.fill(t, &wg, http.StatusGatewayTimeout)
 		wg.Wait()
@@ -196,4 +195,47 @@ func TestTurns_Change(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTurns_LargeBodies: a client whose large body waits for others has as much
+// time to send it as they had. One that stops in the middle loses its place after
+// 15 seconds.
+func TestTurns_LargeBodies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(20 * time.Second)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":10,"Type":3}`)
+		})
+		large := recordBody + strings.Repeat(" ", 5000)
+		add := func(want int, after time.Duration, body io.Reader) {
+			start := time.Now()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "http://proxy.example/dnszone/1/records", body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("AccessKey", p.admin)
+			resp, err := p.client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			if took := time.Since(start).Round(time.Second); resp.StatusCode != want || took != after {
+				t.Errorf("status %d after %v, want %d after %v", resp.StatusCode, took, want, after)
+			}
+		}
+		var wg sync.WaitGroup
+		for range 64 { // all places
+			wg.Go(func() { add(http.StatusCreated, 20*time.Second, strings.NewReader(large)) })
+		}
+		synctest.Wait()
+		wg.Go(func() { add(http.StatusGatewayTimeout, 30*time.Second, strings.NewReader(large)) }) // 20s for its body, 10s of the 20s at bunny.net
+		wg.Wait()
+
+		stops := lateBody(recordBody, func() { time.Sleep(time.Minute) })
+		add(http.StatusBadRequest, 15*time.Second, stops)
+		time.Sleep(time.Minute) // the end of its body
+	})
 }

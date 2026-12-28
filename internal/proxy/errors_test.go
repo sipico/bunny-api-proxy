@@ -129,6 +129,12 @@ func TestWriteBodyError(t *testing.T) {
 	if w.Code != middleware.StatusClientClosedRequest {
 		t.Errorf("client gone: status %d", w.Code)
 	}
+	w = httptest.NewRecorder()
+	writeBodyError(w, r, context.DeadlineExceeded)
+	checkError(t, w, http.StatusServiceUnavailable, "The request took too long. Nothing was changed. Try again later.")
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("no time left: no Retry-After")
+	}
 }
 
 // checkError checks the status and the whole body of an error answer.
