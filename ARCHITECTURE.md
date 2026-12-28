@@ -142,15 +142,17 @@ Every push runs:
 go build -o /tmp/load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
 export BUNNY_API_KEY=load-test-key
 rm -f /tmp/load/proxy.db*  # the load client needs a new database
-PORT=8081 /tmp/load/mockbunny & MOCK=$!
-BUNNY_API_URL=http://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
+PORT=8081 TLS_CERT_FILE=/tmp/load/cert.pem /tmp/load/mockbunny & MOCK=$!
+sleep 1  # mockbunny makes the certificate
+SSL_CERT_FILE=/tmp/load/cert.pem BUNNY_API_URL=https://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
 sleep 2
-/tmp/load/loadclient -duration 1m
+SSL_CERT_FILE=/tmp/load/cert.pem /tmp/load/loadclient -mock https://127.0.0.1:8081 -duration 1m
 kill $PROXY $MOCK
 ```
 
 - `-duration 5h -interval 5m` finds slow leaks: memory, goroutines and open files must not keep growing. The workflow "Load test" (`.github/workflows/load-test.yml`) does this on GitHub, started by hand.
 - In every round, a client does what an ACME client does with a TXT record, and the same with the other record types, with tokens that have limits to types and names. It also sends what must be refused, among others to every route for admins, and to paths that do not exist. In one of 20 rounds, a client also does everything that an admin can do: with tokens, their permissions, zones and records. Next to that, mockbunny gives errors for two zones (`429` and `503`), and tokens expire.
+- With `TLS_CERT_FILE`, mockbunny makes a new certificate at each start, writes it to that file, and serves HTTPS. The proxy then uses HTTP/2, as with the real bunny.net. `SSL_CERT_FILE` is a setting of Go on Linux: only programs started with it trust this certificate. To test HTTP/1.1, leave out both, and use `http://`.
 - `-direct` sends the same DNS requests to mockbunny alone. The proxy sends up to a few requests to mockbunny for each one that it gets, so mockbunny must be several times faster, or it is the limit.
 - Run everything on one Linux machine, as above. Elsewhere, the proxy can run out of ports for connections to mockbunny ([issue 586](https://github.com/sipico/bunny-api-proxy/issues/586)), and answers `502`.
 - The log of the proxy has about 1 KB per request. Do not keep it for a long run.

@@ -237,7 +237,7 @@ func TestDoHealthCheckSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result := doHealthCheck(server.URL)
+	result := doHealthCheck(http.DefaultClient, server.URL)
 	if result != 0 {
 		t.Errorf("expected doHealthCheck to return 0 for successful response, got %d", result)
 	}
@@ -252,7 +252,7 @@ func TestDoHealthCheckNon200Status(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result := doHealthCheck(server.URL)
+	result := doHealthCheck(http.DefaultClient, server.URL)
 	if result != 1 {
 		t.Errorf("expected doHealthCheck to return 1 for non-200 response, got %d", result)
 	}
@@ -262,7 +262,7 @@ func TestDoHealthCheckNon200Status(t *testing.T) {
 func TestDoHealthCheckConnectionError(t *testing.T) {
 	t.Parallel()
 	// Use an invalid URL that will fail to connect
-	result := doHealthCheck("http://localhost:99999/admin/state")
+	result := doHealthCheck(http.DefaultClient, "http://localhost:99999/admin/state")
 	if result != 1 {
 		t.Errorf("expected doHealthCheck to return 1 for connection error, got %d", result)
 	}
@@ -276,7 +276,7 @@ func TestDoHealthCheck404Status(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result := doHealthCheck(server.URL)
+	result := doHealthCheck(http.DefaultClient, server.URL)
 	if result != 1 {
 		t.Errorf("expected doHealthCheck to return 1 for 404 response, got %d", result)
 	}
@@ -290,7 +290,7 @@ func TestDoHealthCheck500Status(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result := doHealthCheck(server.URL)
+	result := doHealthCheck(http.DefaultClient, server.URL)
 	if result != 1 {
 		t.Errorf("expected doHealthCheck to return 1 for 500 response, got %d", result)
 	}

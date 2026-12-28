@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -148,6 +150,55 @@ func TestRun_AllAnswersRight(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Log(out)
+	}
+}
+
+// With TLS, the proxy uses HTTP/2, as with the real bunny.net. It needs no
+// setting of its own: SSL_CERT_FILE is one of Go's.
+func TestRun_HTTP2(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Go does not use SSL_CERT_FILE on every system")
+	}
+	t.Setenv("BUNNY_API_KEY", testKey)
+	mock := mockbunny.New()
+	t.Cleanup(mock.Close)
+	handler := mock.Handler()
+	plain := httptest.NewServer(handler) // for the load client's own preparation
+	t.Cleanup(plain.Close)
+	var http2, other atomic.Int64
+	secure := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 {
+			http2.Add(1)
+		} else {
+			other.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	secure.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused certificate below
+	secure.EnableHTTP2 = true
+	secure.StartTLS()
+	t.Cleanup(secure.Close)
+
+	// Without SSL_CERT_FILE, the proxy must not trust this certificate.
+	proxy, metrics := startProxy(t, secure.URL)
+	code, out := runClient(t, "-proxy", proxy, "-mock", plain.URL, "-metrics", metrics)
+	if code != 2 || !strings.Contains(out, "502") || http2.Load()+other.Load() != 0 {
+		t.Errorf("unknown certificate: exit code %d, %d requests, want 2 and 0; output:\n%s", code, http2.Load()+other.Load(), out)
+	}
+
+	certFile := filepath.Join(t.TempDir(), "cert.pem")
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw})
+	if err := os.WriteFile(certFile, block, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", certFile)
+	proxy, metrics = startProxy(t, secure.URL)
+	code, out = runClient(t, "-proxy", proxy, "-mock", plain.URL, "-metrics", metrics)
+	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
+		t.Errorf("exit code %d, output:\n%s", code, out)
+	}
+	if http2.Load() == 0 || other.Load() != 0 {
+		t.Errorf("%d requests with HTTP/2 and %d without, want all with HTTP/2", http2.Load(), other.Load())
 	}
 }
 

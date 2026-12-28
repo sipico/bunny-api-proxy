@@ -2,6 +2,9 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -58,14 +61,24 @@ func setupShutdownHandler(httpServer *http.Server) <-chan bool {
 // runHealthCheck performs an HTTP health check against the local server.
 // Returns 0 on success, 1 on failure. Used by container HEALTHCHECK.
 func runHealthCheck() int {
-	port := getPort()
-	return doHealthCheck("http://localhost:" + port + "/admin/state")
+	client := &http.Client{Timeout: 5 * time.Second}
+	scheme := "http"
+	if certFile := os.Getenv("TLS_CERT_FILE"); certFile != "" {
+		certificate, err := os.ReadFile(certFile) //nolint:gosec // the file is chosen by who starts mockbunny
+		if err != nil {
+			return 1
+		}
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM(certificate)
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+		scheme = "https"
+	}
+	return doHealthCheck(client, scheme+"://localhost:"+getPort()+"/admin/state")
 }
 
 // doHealthCheck performs the actual health check HTTP request.
 // Extracted for testability.
-func doHealthCheck(url string) int {
-	client := &http.Client{Timeout: 5 * time.Second}
+func doHealthCheck(client *http.Client, url string) int {
 	resp, err := client.Get(url)
 	if err != nil {
 		return 1
@@ -76,6 +89,22 @@ func doHealthCheck(url string) int {
 		return 1
 	}
 	return 0
+}
+
+// listenAndServe serves plain HTTP/1.1 or, with a certFile, HTTPS with a new
+// certificate. Then clients can use HTTP/2, as they do with the real bunny.net.
+func listenAndServe(httpServer *http.Server, certFile string) error {
+	if certFile == "" {
+		log.Printf("mockbunny listening on %s", httpServer.Addr)
+		return httpServer.ListenAndServe()
+	}
+	certificate, err := newCertificate(certFile)
+	if err != nil {
+		return err
+	}
+	httpServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	log.Printf("mockbunny listening on %s with TLS, certificate in %s", httpServer.Addr, certFile)
+	return httpServer.ListenAndServeTLS("", "")
 }
 
 func main() {
@@ -93,8 +122,7 @@ func main() {
 	// Graceful shutdown
 	done := setupShutdownHandler(httpServer)
 
-	log.Printf("mockbunny listening on :%s", port)
-	if err := httpServer.ListenAndServe(); err != http.ErrServerClosed {
+	if err := listenAndServe(httpServer, os.Getenv("TLS_CERT_FILE")); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP server error: %v", err)
 	}
 
