@@ -459,6 +459,25 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 	return get[Zone](ctx, c, request{path: fmt.Sprintf("/dnszone/%d", id)})
 }
 
+// GetZoneKeeping is GetZone for a caller that needs only some of the records:
+// those for which keep returns true, which may also change them. The others are
+// never in memory together. nil keeps all.
+func (c *Client) GetZoneKeeping(ctx context.Context, id int64, keep func(*Record) bool) (*Zone, error) {
+	if keep == nil {
+		return c.GetZone(ctx, id)
+	}
+	zone := new(Zone)
+	_, err := c.do(ctx, request{
+		method: http.MethodGet,
+		path:   fmt.Sprintf("/dnszone/%d", id),
+		into:   &zoneKeeping{zone, recordsKeeping{&zone.Records, keep}},
+	}, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return zone, nil
+}
+
 // AddRecord adds a new DNS record to a zone.
 func (c *Client) AddRecord(ctx context.Context, zoneID int64, req *AddRecordRequest) (*Record, error) {
 	return decoded[Record](c.do(ctx, request{

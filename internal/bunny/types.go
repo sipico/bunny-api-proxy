@@ -175,6 +175,41 @@ type Zone struct {
 	CertificateKeyType       int       `json:"CertificateKeyType"` // 0 = Ecdsa, 1 = Rsa
 }
 
+// zoneKeeping reads a Zone, but keeps only some of its records.
+type zoneKeeping struct {
+	*Zone
+	Records recordsKeeping `json:"Records"` // instead of the one in Zone
+}
+
+// recordsKeeping is a list that gets the records for which keep returns true.
+type recordsKeeping struct {
+	list *[]Record
+	keep func(*Record) bool
+}
+
+// UnmarshalJSONFrom implements jsonv2.UnmarshalerFrom. It reads each record as in
+// a Zone, and decides at once if the list gets it.
+func (r *recordsKeeping) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() != '[' { // null, or an error
+		return jsonv2.UnmarshalDecode(dec, r.list)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	*r.list = []Record{} // the last one counts if there are two lists
+	var record Record    // Record.UnmarshalJSONFrom clears it for the next one
+	for dec.PeekKind() != ']' {
+		if err := jsonv2.UnmarshalDecode(dec, &record); err != nil {
+			return err
+		}
+		if r.keep(&record) {
+			*r.list = append(*r.list, record)
+		}
+	}
+	_, err := dec.ReadToken()
+	return err
+}
+
 // ListZonesResponse is a paginated response for the List Zones endpoint.
 type ListZonesResponse struct {
 	CurrentPage  int    `json:"CurrentPage"`

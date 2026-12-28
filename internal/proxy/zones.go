@@ -43,16 +43,15 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 	ids := auth.GetPermittedZoneIDs(keyInfo)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	fetched, err := h.fetchZones(ctx, ids)
+	fetched, err := h.fetchZones(ctx, keyInfo, ids)
 	if err != nil {
 		return nil, err
 	}
 
 	search := strings.ToLower(opts.Search)
 	zones := []bunny.Zone{} // Items is always a list, never null
-	for i, zone := range fetched {
+	for _, zone := range fetched {
 		if zone != nil && strings.Contains(strings.ToLower(zone.Domain), search) {
-			zone.Records = filterRecordsByPermission(zone.Records, keyInfo, ids[i])
 			zones = append(zones, *zone)
 		}
 	}
@@ -78,7 +77,7 @@ func (h *Handler) listNamedZones(ctx context.Context, keyInfo *auth.KeyInfo, opt
 // returns an error, so that an incomplete list never looks complete. A
 // failure of the second kind also stops the remaining reads.
 // All its goroutines have ended when it returns.
-func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, error) {
+func (h *Handler) fetchZones(ctx context.Context, keyInfo *auth.KeyInfo, ids []int64) ([]*bunny.Zone, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
@@ -109,7 +108,7 @@ func (h *Handler) fetchZones(ctx context.Context, ids []int64) ([]*bunny.Zone, e
 				if i >= len(ids) {
 					return
 				}
-				zone, err := h.getZone(ctx, ids[i])
+				zone, err := h.getZone(ctx, ids[i], visible(keyInfo, ids[i]))
 				switch {
 				case err == nil:
 					zones[i] = zone
@@ -241,15 +240,12 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zone, err := h.getZone(r.Context(), zoneID)
+	keyInfo := auth.GetKeyInfo(r.Context())
+	zone, err := h.getZone(r.Context(), zoneID, visible(keyInfo, zoneID))
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
 	}
-
-	// Filter records if scoped key
-	keyInfo := auth.GetKeyInfo(r.Context())
-	zone.Records = filterRecordsByPermission(zone.Records, keyInfo, zoneID)
 
 	// Log the request
 	h.log(r.Context()).Info("get zone", "zone_id", zoneID)
