@@ -39,6 +39,9 @@ const (
 
 	// ErrCodeInternalError indicates a server error.
 	ErrCodeInternalError = "internal_error"
+
+	// ErrCodeTimeout indicates that the time for the request was over.
+	ErrCodeTimeout = "timeout"
 )
 
 // APIError is the standard error response format for JSON APIs.
@@ -78,7 +81,9 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 // internalError logs a failure, with attrs, and answers 500 with message. If
 // the token of the request was deleted while it ran, that is not a failure: the
-// answer is the one for any unknown token.
+// answer is the one for any unknown token. If there was no time left, the answer
+// is 503, see middleware.OutOfTime: changes do not end with the request (see
+// changeContext), so nothing was changed.
 func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err error, logMsg, message string, attrs ...any) {
 	if middleware.ClientGone(w, r, h.logger, err) {
 		return
@@ -89,6 +94,10 @@ func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err erro
 		return
 	}
 	h.log(r.Context()).Error(logMsg, append([]any{"error", err}, attrs...)...)
+	if text, late := middleware.OutOfTime(w, err); late {
+		WriteError(w, http.StatusServiceUnavailable, ErrCodeTimeout, text)
+		return
+	}
 	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, message)
 }
 
@@ -102,7 +111,7 @@ func (h *Handler) internalError(w http.ResponseWriter, r *http.Request, err erro
 // the first admin token, and CreateFirstAdminToken has its own check.
 func (h *Handler) changeContext(w http.ResponseWriter, r *http.Request) (ctx context.Context, ok bool) {
 	if err := r.Context().Err(); err != nil {
-		h.internalError(w, r, err, "no time left for the change", "The request took too long. Nothing was changed.")
+		h.internalError(w, r, err, "no time left for the change", "Internal error") // 503, or 499 if the client has left
 		return nil, false
 	}
 	ctx = context.WithoutCancel(r.Context())

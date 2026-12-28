@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,4 +43,26 @@ func TestDeadline_ClientGone(t *testing.T) {
 		}
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+}
+
+// TestOutOfTime: only the end of the request's time gives 503. A client that
+// disconnected, and any other error, are not for this answer.
+func TestOutOfTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		late bool
+	}{
+		{context.DeadlineExceeded, true},
+		{fmt.Errorf("failed to query: %w", context.DeadlineExceeded), true},
+		{context.Canceled, false},
+		{errors.New("disk error"), false},
+	} {
+		w := httptest.NewRecorder()
+		text, late := OutOfTime(w, tc.err)
+		retry := w.Header().Get("Retry-After")
+		if late != tc.late || (text != "") != tc.late || (retry == "10") != tc.late || (retry != "") != tc.late {
+			t.Errorf("%v: %v, text %q, Retry-After %q", tc.err, late, text, retry)
+		}
+	}
 }

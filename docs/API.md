@@ -894,10 +894,34 @@ Three errors have a code in `error` and the text in `message`: `admin_required` 
 | `no_admin_token_exists` | 403 | The bunny.net key was used for something other than the first setup: [create an admin token first](#authentication-methods) |
 | `no_admin_token_exists` | 422 | The first token must be an admin token (`"is_admin": true`) |
 | `internal_error` | 500 | Server error |
+| `timeout` | 503 | The time for the request was over, see [below](#too-many-requests-at-the-same-time). Nothing was changed |
 
 **Both APIs, 431 Request Header Fields Too Large**
 
 The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
+
+### Too Many Requests at the Same Time
+
+With thousands of requests at the same time, a request can run out of its 30 seconds before the database has answered the lookup of its token. Both APIs then answer `503 Service Unavailable` with a `Retry-After` header, a number of seconds. Nothing was changed, so the request can be sent again. The DNS API answers:
+
+```json
+{
+  "error": "The request took too long. Nothing was changed. Try again later."
+}
+```
+
+The admin API answers:
+
+```json
+{
+  "error": "timeout",
+  "message": "The request took too long. Nothing was changed. Try again later."
+}
+```
+
+The admin API also answers this if the time is over at a later lookup, or before it starts a change of a token or permission. If you see a `503` without many requests, the database may hang: the proxy's log has a line at level `ERROR` for each one.
+
+If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
 
 ### Upstream API Errors
 
