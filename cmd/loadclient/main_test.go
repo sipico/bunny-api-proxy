@@ -549,11 +549,23 @@ func TestRun_OtherUpstream(t *testing.T) {
 	if code != 2 || !strings.Contains(out, "does not use this mockbunny") {
 		t.Errorf("exit code %d, output:\n%s", code, out)
 	}
+}
 
-	// With -steps, the output can be public.
-	code, out = runClient(t, "-proxy", proxy, "-mock", startMock(t), "-metrics", metrics, "-steps", "2")
-	if code != 2 || !strings.Contains(out, "wrong answer in the setup: ") || strings.Contains(out, ".example") {
-		t.Errorf("with -steps: exit code %d, output:\n%s", code, out)
+// With -steps, the output can be public, so it does not show what was wrong in
+// the setup either.
+func TestRun_StepsWrongSetup(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	broken := startBroken(t, proxy, nil, func(resp *http.Response) {
+		if resp.Request.Method == http.MethodGet && strings.HasPrefix(resp.Request.URL.Path, "/dnszone/") {
+			resp.Body = io.NopCloser(strings.NewReader(`{"Domain":"secret.example"}`))
+			resp.ContentLength = -1
+			resp.Header.Del("Content-Length")
+		}
+	})
+	code, out := runClient(t, "-proxy", broken, "-mock", mock, "-metrics", metrics, "-steps", "2")
+	if code != 2 || !strings.Contains(out, "wrong answer in the setup: another zone") || strings.Contains(out, "secret") {
+		t.Errorf("exit code %d, output:\n%s", code, out)
 	}
 }
 
