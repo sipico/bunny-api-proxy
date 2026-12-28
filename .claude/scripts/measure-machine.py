@@ -10,7 +10,9 @@ WireGuard tunnel and the network below the program. 100% is all cores together.
 import json
 import os
 import pathlib
+import re
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -100,26 +102,79 @@ def read_pairs(path):
     return {line.split()[0]: line.split()[1:] for line in path.read_text().splitlines() if line.strip()}
 
 
+def read_client(path):
+    """Returns the mean requests per second and median answer time in ms, from the
+    lines of the load client: seconds, right/s, p50 ms, and more, then a |."""
+    lines = re.findall(r"^ *\d+ +(\d+) +([\d.]+) .*\|", path.read_text(), re.MULTILINE) if path.exists() else []
+    if not lines:
+        return None
+    return statistics.mean(float(rate) for rate, _ in lines), statistics.median(float(p50) for _, p50 in lines)
+
+
+def conclude(machines, limits, clients, delays, missing):
+    """Says in words what limited the speed.
+
+    machines are (busy %, name), clients are (requests per second, median ms) per
+    number of the machine, and delays are those from the machine with the load.
+    """
+    if not machines or not clients:
+        return "There are not enough measurements to say it."
+    text = []
+    if missing:
+        text.append("Incomplete, because there are no measurements of " + " and ".join(missing) + ".")
+    busy, name = max(machines)
+    text.append(f"All clients together got {sum(rate for rate, _ in clients.values()):.0f} right answers per second. "
+                f"The busiest machine was {name}, {busy:.0f}% busy.")
+    if limits:
+        return " ".join([*text, "The limit was probably " + " and ".join(limits) + "."])
+    # Of the client for which the network explains the least
+    to_mock = delays.get("mock", 0)
+    number = max(clients, key=lambda n: clients[n][1] / (delays.get(n, 0) + to_mock + 1))
+    p50, network = clients[number][1], delays.get(number, 0) + to_mock
+    text.append(f"Half of the answers to client machine {number} took more than {p50:.0f} ms, with {network:.0f} ms delay in the network.")
+    if p50 > 3 * network + 20:
+        text.append("So requests wait in a line at the machine that gets the load, although it has processor time left: "
+                    "look there for something that does one thing at a time.")
+    else:
+        text.append("So most of the time is the network: with more clients at the same time, there may be more requests per second.")
+    if float(os.environ.get("RATE") or 0) > 0:
+        text.append("The input rate also sets a limit: " + os.environ["RATE"] + " per client machine.")
+    return " ".join(text)
+
+
 def report(directory):
     """Reads the artifacts load-test-<attempt>-<machine>-<role>."""
-    rows, tunnels, limits = [], [], []
+    rows, tunnels, machines, limits, missing = [], [], [], [], []
+    clients, delays, mock = {}, {}, None
     for path in sorted(pathlib.Path(directory).glob("load-test-*-*-*"), key=lambda path: path.name.split("-")[3]):
         number, role = path.name.split("-")[3:5]
+        name = f"{number}: {NAMES.get(role, role)}"
+        if role == "client" and (client := read_client(path / "result.txt")):
+            clients[number] = client
+        if role == "mock":
+            mock = number
         if not (path / "busiest.json").exists():
-            print(f"Machine {number} ({NAMES.get(role, role)}) has no measurements.\n")
+            missing.append(name)
             continue
         line = json.loads((path / "busiest.json").read_text())
-        name = f"{number}: {NAMES.get(role, role)}"
+        machines.append((line["busy"], name))
         rows.append([name] + ["%.0f" % line[column] for column in COLUMNS])
         if line["busy"] > 90:
-            limits.append(f"the processor of machine {name} ({line['busy']:.0f}% busy, of which the tunnel {line['tunnel']:.0f}%)")
+            limits.append(f"the processor of machine {name} (of which the tunnel {line['tunnel']:.0f}%)")
         speeds = read_pairs(path / "speeds.txt")  # only the machine that gets the load has it
-        for other, delay in read_pairs(path / "delays.txt").items() if speeds else ():
+        if not speeds:
+            continue
+        for other, (delay, *_) in read_pairs(path / "delays.txt").items():
+            delays[other] = float(delay)
             to, back = speeds.get(other, ["?", "?"])
             used_back, used_to = line["peers"].get(other, [0, 0])
-            tunnels.append([f"{number} to {other}", delay[0], to, "%.0f" % used_to, back, "%.0f" % used_back])
+            tunnels.append([f"{number} to {other}", delay, to, "%.0f" % used_to, back, "%.0f" % used_back])
             if "?" not in (to, back) and (used_to > 0.7 * float(to) or used_back > 0.7 * float(back)):
                 limits.append(f"the tunnel between machines {number} and {other}")
+        fastest = [max(float(speed[way]) for speed in speeds.values()) for way in (0, 1)]
+        if line["out"] > 0.7 * fastest[0] or line["in"] > 0.7 * fastest[1]:
+            limits.append(f"the network of machine {name}")
+    delays["mock"] = delays.get(mock, 0)
 
     def table(header, lines):
         print("|" + "|".join(header) + "|\n|" + "---|" * len(header))
@@ -128,13 +183,14 @@ def report(directory):
         print()
 
     print("### What was the limit?\n")
-    print("Probably " + " and ".join(limits) + ".\n" if limits else
-          "No machine was more than 90% busy. Then it is the waiting: the delay between the machines, "
-          "the number of clients, or something in the proxy that does one thing at a time.\n")
+    print(conclude(machines, limits, clients, delays, missing) + "\n")
     print("The busiest 30 seconds of each machine. 100% is all cores together.\n")
     table(["Machine", "Busy %", "Program %", "Tunnel and network %", "Stolen %", "Busiest core %", "In, Mbit/s", "Out, Mbit/s"], rows)
     print("The tunnel: its speed, measured before the load, and how much of it was used in those 30 seconds, in Mbit/s.\n")
     table(["Machines", "Delay, ms", "Speed", "Used", "Speed back", "Used back"], tunnels)
+    print("What the clients got.\n")
+    table(["Client machine", "Right answers per second", "Half of them within, ms"],
+          [[number, "%.0f" % rate, "%.0f" % p50] for number, (rate, p50) in clients.items()])
 
 
 if __name__ == "__main__":

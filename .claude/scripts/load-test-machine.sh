@@ -36,8 +36,13 @@ gone() { bash "$here/connect-runners.sh" gone "$1"; }
 
 running() { kill -0 "$(cat "$1")" 2> /dev/null; }
 
-# get downloads a file from the web server of another machine, when it is there.
-get() { curl -sf -m 10 --retry "$3" --retry-delay 2 --retry-all-errors -o "$2" "http://$1:8000/$2" || fail "No $2 from $1"; }
+# get downloads a file from the web server of machine $1, when it is there.
+get() {
+  until curl -sf -m 5 -o "$2" "http://10.99.$1.1:8000/$2"; do
+    sleep 1
+    if gone "$1"; then fail "Machine $1 does not answer any more, no $2 from it"; fi
+  done
+}
 
 serve() { python3 -m http.server 8000 --bind "$my_ip" --directory share > share.log 2>&1 & }
 
@@ -53,10 +58,10 @@ stop_watching() { kill "$watch_pid" || true; }
 # one after the other.
 measure_tunnel() {
   local other to from
-  mbits() { iperf3 -c "10.99.$other.1" -P 4 -t 4 -J "$@" | jq '.end.sum_received.bits_per_second / 1e6 | round'; }
+  mbits() { timeout 20 iperf3 -c "10.99.$other.1" -P 4 -t 4 -J "$@" | jq '.end.sum_received.bits_per_second / 1e6 | round'; }
   for other in "$@"; do
     for _ in $(seq 30); do  # until its iperf3 is there
-      iperf3 -c "10.99.$other.1" -t 1 > /dev/null 2>&1 && break
+      timeout 10 iperf3 -c "10.99.$other.1" -t 1 > /dev/null 2>&1 && break
       sleep 2
     done
     to=$(mbits) && from=$(mbits -R) || { echo "::warning::No speed of the tunnel to machine $other"; continue; }
@@ -65,12 +70,13 @@ measure_tunnel() {
   done
 }
 
-# wait_for_clients waits until all clients are ready or done, and collects the
-# addresses from which they come. After a failure there is a file "failed".
+# wait_for_clients waits until all clients are ready, or done, and collects the
+# addresses from which they come. If a machine or program that the test needs has
+# stopped, it makes the file "failed", and does not wait any longer.
 wait_for_clients() {
-  local client
+  local client machine
   for client in $CLIENTS; do
-    until grep -qE "GET /($1)-$client " share.log; do
+    until grep -q "GET /$1-$client " share.log; do
       sleep 2
       ss -Htn state established "( sport = :$target_port )" | awk '{ print $4 }' | sed 's/:[0-9]*$//' >> addresses
       sort -u -o addresses addresses
@@ -78,32 +84,32 @@ wait_for_clients() {
         touch failed
         return
       fi
-      if gone "$client"; then
-        echo "::error::Client machine $client does not answer any more"
+      if [ "$1" = ready ] && grep -q "GET /done-$client " share.log; then
+        echo "::error::The setup of client machine $client did not work"
         touch failed
-        break
+        return
       fi
+      for machine in "$client" "$MOCK"; do
+        if [ "$machine" != "$MACHINE" ] && gone "$machine"; then
+          echo "::error::Machine $machine does not answer any more"
+          touch failed
+          return
+        fi
+      done
     done
   done
 }
 
 # run_load is the part of the target during the load.
 run_load() {
-  wait_for_clients 'ready|done'  # one that failed is done
+  wait_for_clients ready
+  if [ -e failed ]; then return; fi
   touch share/go
   echo "The load starts"
   watch_machine "$pid_file"
   wait_for_clients done
   stop_watching
   echo "Different addresses of clients: $(wc -l < addresses)" | tee -a result.txt
-}
-
-# wait_for_go waits until all clients are ready.
-wait_for_go() {
-  until curl -sf -m 5 -o /dev/null "http://$target_ip:8000/go"; do
-    sleep 1
-    if gone "$target_machine"; then fail "The machine that gets the load does not answer any more"; fi
-  done
 }
 
 start_mockbunny() {
@@ -127,7 +133,7 @@ mock() {
   else
     start_mockbunny
     serve
-    wait_for_go
+    get "$PROXY" go
     watch_machine mockbunny.pid
     until curl -sf -m 5 -o /dev/null "http://$PROXY_IP:8000/end"; do
       sleep 5
@@ -141,15 +147,16 @@ mock() {
     fail "mockbunny has ended"
   fi
   echo "Memory of mockbunny at the end: $(ps -o rss= -p "$(cat mockbunny.pid)") KB" | tee -a result.txt
+  [ ! -e failed ] || fail "A client machine has stopped"
 }
 
 proxy_state() {
   curl -s -m 10 "http://$PROXY_IP:9090/metrics" | grep -E '^(go_goroutines|process_open_fds|process_resident_memory_bytes|go_memstats_heap_inuse_bytes) ' || echo "The proxy does not answer."
-  ls -l proxy.db*
+  ls -l proxy.db* || true
 }
 
 proxy() {
-  get "$MOCK_IP" cert.pem 60
+  get "$MOCK" cert.pem
   measure_tunnel "$MOCK" $CLIENTS
   # Only the errors in the log are kept: the rest would fill the disk
   BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 \
@@ -171,7 +178,7 @@ proxy() {
     echo "After the load, and 90 seconds without load:"
     proxy_state
     echo "Errors in the log of the proxy, by message:"
-    jq -r .msg errors.log | sort | uniq -c
+    jq -r .msg errors.log | sort | uniq -c || true  # the last line may be incomplete
     if kill "$(cat proxy.pid)"; then echo "The proxy was still running."; else echo "THE PROXY HAS ENDED."; touch failed; fi
     sleep 5
     head -n 100 stderr.log  # Go prints the reason first
@@ -181,15 +188,15 @@ proxy() {
     grep -q 'GET /end .* 200 ' share.log && break
     sleep 1
   done
-  [ ! -e failed ] || fail "The proxy or a client machine has ended"
+  [ ! -e failed ] || fail "The proxy or another machine has stopped"
 }
 
 client() {
   local addresses i options=() load_pid
   trap 'curl -s -m 5 --retry 5 --retry-all-errors -o /dev/null "http://$target_ip:8000/done-$MACHINE"' EXIT
   iperf3 -s -B "$my_ip" > /dev/null 2>&1 &
-  get "$target_ip" token 200
-  get "$MOCK_IP" cert.pem 5
+  get "$target_machine" token
+  get "$MOCK" cert.pem
   # Each new connection to the target comes from the next of 200 addresses
   addresses=$(for i in $(seq 0 199); do echo -n "$i : 10.99.$MACHINE.$((i + 1)), "; done)
   sudo nft -f - << NFT
@@ -209,12 +216,12 @@ NFT
     -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" -start-file start > >(tee result.txt) 2>&1 &
   load_pid=$!
   echo "$load_pid" > loadclient.pid
-  until grep -q "The setup is done" result.txt; do
+  until grep -qs "The setup is done" result.txt; do
     running loadclient.pid || fail "The setup of the load client did not work"
     sleep 1
   done
   curl -s -m 5 --retry 5 --retry-all-errors -o /dev/null "http://$target_ip:8000/ready-$MACHINE"
-  wait_for_go
+  get "$target_machine" go
   touch start
   watch_machine loadclient.pid
   # Do not go on for hours if the target has stopped

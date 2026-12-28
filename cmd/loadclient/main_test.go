@@ -245,6 +245,29 @@ func TestRun_StartFile(t *testing.T) {
 	}
 }
 
+// The error is that of mockbunny, and not that the others have stopped after it.
+func TestRun_SetupFails(t *testing.T) {
+	mock, err := url.Parse(startMock(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records atomic.Int64
+	forward := httputil.NewSingleHostReverseProxy(mock)
+	forward.ErrorLog = log.New(io.Discard, "", 0) // requests that the others stop
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/records") && records.Add(1) == 100 {
+			http.Error(w, "no more records", http.StatusInsufficientStorage)
+			return
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	code, out := runClient(t, "-mock", server.URL, "-zones", "40")
+	if code != 2 || !strings.Contains(out, "making a record in mockbunny: status 507 instead of 201: no more records") {
+		t.Errorf("exit code %d:\n%s", code, out)
+	}
+}
+
 func TestRun_StoppedBeforeStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()

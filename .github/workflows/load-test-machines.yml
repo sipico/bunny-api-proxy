@@ -182,4 +182,6 @@ jobs:
           path: results
 
       - name: What was the limit?
+        env:
+          RATE: ${{ inputs.rate }}
         run: python3 .claude/scripts/measure-machine.py report results | tee -a "$GITHUB_STEP_SUMMARY"

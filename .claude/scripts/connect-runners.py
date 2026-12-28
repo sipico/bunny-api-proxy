@@ -26,9 +26,9 @@ import time
 PORT = 51820  # WireGuard takes over this port, and so the open path
 STUN_SERVERS = [("stun.l.google.com", 19302), ("stun1.l.google.com", 19302), ("stun.cloudflare.com", 3478)]
 MAGIC = 0x2112A442
-# The machines notice up to 15 seconds after each other that all are there
-CHOOSE_AFTER = 20  # seconds, for the machine that chooses
-SEND_SECONDS = 50
+# The machines notice up to 20 seconds after each other that all are there
+CHOOSE_AFTER = 30  # seconds, for the machine that chooses
+SEND_SECONDS = 65
 
 
 def public_address(sock, server):
