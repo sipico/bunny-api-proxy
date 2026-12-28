@@ -324,7 +324,7 @@ func (l *load) quickTroubles(ctx context.Context) error {
 		request{step: "bunny.net 503: change", method: http.MethodPut, path: zonePath(&l.failing) + "/records", key: l.admin,
 			body: record{Type: typeA, Name: "www", Value: "192.0.2.1", TTL: 300}, status: http.StatusBadGateway, slow: true},
 		request{step: "refused: too large", method: http.MethodPut, path: zonePath(&l.zone[0]) + "/records", key: l.zone[0].token,
-			body: text(strings.Repeat(" ", 1<<20+1)), status: http.StatusRequestEntityTooLarge, slow: true})
+			body: text(strings.Repeat(" ", 64<<10+1)), status: http.StatusRequestEntityTooLarge, slow: true})
 }
 
 // expiry creates a token that expires after a few seconds, or later with many

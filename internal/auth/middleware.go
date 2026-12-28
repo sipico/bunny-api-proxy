@@ -39,6 +39,12 @@ func NewAuthenticator(tokens TokenStore, bootstrap *BootstrapService) *Authentic
 	}
 }
 
+// maxScopedBody is the largest request body of a scoped token, which can only
+// add and change single records. All data of a record in DNS is at most 64 KB
+// (RFC 1035, section 3.2.1), and bunny.net allows much less. The proxy has the
+// whole body in memory, so many large ones at the same time would fill it.
+const maxScopedBody = 64 << 10
+
 // Authenticate is middleware that validates the API key and sets authentication context.
 // It checks in order:
 // 1. Master key: always refused, with its own answer in UNCONFIGURED state
@@ -110,6 +116,7 @@ func (m *Authenticator) Authenticate(next http.Handler) http.Handler {
 				return
 			}
 			ctx = WithPermissions(ctx, perms)
+			r.Body = http.MaxBytesReader(w, r.Body, maxScopedBody)
 		}
 		ctx = context.WithValue(ctx, recheckKey, &recheck{tokens: m.tokens, token: token})
 
