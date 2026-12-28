@@ -60,9 +60,9 @@ func answerClient(body io.Reader, opts ...Option) *Client {
 	})}))...)
 }
 
-// TestClient_LargeList: a list up to the limit is read, but only after the
-// function of WithLargeAnswers has returned. A larger one, or one that breaks off
-// or is no JSON, gives the same errors as a small one.
+// TestClient_LargeList: a list up to the limit is read, but only as far as the
+// functions of WithLargeAnswers allow. A larger one, or one that breaks off or is
+// no JSON, gives the same errors as a small one.
 func TestClient_LargeList(t *testing.T) {
 	t.Parallel()
 	// list returns a list of this size, with one zone at the end
@@ -71,52 +71,66 @@ func TestClient_LargeList(t *testing.T) {
 		return start + strings.Repeat("x", size-len(start)-len(end)) + end
 	}
 	cause := errors.New("connection reset")
+	const all = "read large done "
 	var tooLarge *TooLargeError
 	var unreadable *UnreadableAnswerError
 	for _, tc := range []struct {
 		name  string
 		body  io.Reader
-		waits int
+		asked string
 		want  any // type of the error, for errors.As; nil for none
 	}{
-		{"small", strings.NewReader(list(wholeAnswer - 1)), 0, nil},
-		{"large", strings.NewReader(list(wholeAnswer)), 1, nil},
-		{"at the limit", strings.NewReader(list(MaxResponseSize)), 1, nil},
-		{"over the limit", strings.NewReader(list(MaxResponseSize + 1)), 1, &tooLarge},
-		{"over the limit, after the JSON", strings.NewReader(list(MaxResponseSize) + " "), 1, &tooLarge},
-		{"breaks off", io.MultiReader(strings.NewReader(list(2 * wholeAnswer)[:2*wholeAnswer-5]), brokenReader{cause}), 1, new(*url.Error)},
-		{"ends too early", strings.NewReader(list(2 * wholeAnswer)[:2*wholeAnswer-5]), 1, &unreadable},
-		{"text after it", strings.NewReader(list(2*wholeAnswer) + "x"), 1, &unreadable},
-		{"null after white space", strings.NewReader(strings.Repeat(" ", wholeAnswer) + "null"), 1, &unreadable},
+		{"small", strings.NewReader(list(smallAnswer - 1)), "", nil},
+		{"middle", strings.NewReader(list(smallAnswer)), "read done ", nil},
+		{"largest that is read whole", strings.NewReader(list(wholeAnswer - 1)), "read done ", nil},
+		{"large", strings.NewReader(list(wholeAnswer)), all, nil},
+		{"at the limit", strings.NewReader(list(MaxResponseSize)), all, nil},
+		{"over the limit", strings.NewReader(list(MaxResponseSize + 1)), all, &tooLarge},
+		{"over the limit, after the JSON", strings.NewReader(list(MaxResponseSize) + " "), all, &tooLarge},
+		{"middle breaks off", io.MultiReader(strings.NewReader(list(2 * smallAnswer)[:2*smallAnswer-5]), brokenReader{cause}), "read done ", new(*url.Error)},
+		{"breaks off", io.MultiReader(strings.NewReader(list(2 * wholeAnswer)[:2*wholeAnswer-5]), brokenReader{cause}), all, new(*url.Error)},
+		{"ends too early", strings.NewReader(list(2 * wholeAnswer)[:2*wholeAnswer-5]), all, &unreadable},
+		{"text after it", strings.NewReader(list(2*wholeAnswer) + "x"), all, &unreadable},
+		{"null after white space", strings.NewReader(strings.Repeat(" ", wholeAnswer) + "null"), all, &unreadable},
 	} {
-		waits := 0
-		c := answerClient(tc.body, WithLargeAnswers(func(context.Context) error {
-			waits++
+		asked := ""
+		c := answerClient(tc.body, WithLargeAnswers(func(context.Context) (func(), error) {
+			asked += "read "
+			return func() { asked += "done " }, nil
+		}, func(context.Context) error {
+			asked += "large "
 			return nil
 		}))
 		zones, err := c.ListZones(t.Context(), nil)
-		if waits != tc.waits {
-			t.Errorf("%s: waited %d times, want %d", tc.name, waits, tc.waits)
+		if asked != tc.asked {
+			t.Errorf("%s: asked %q, want %q", tc.name, asked, tc.asked)
 		}
 		switch {
 		case tc.want == nil && (err != nil || len(zones.Items) != 1 || zones.Items[0].ID != 7):
 			t.Errorf("%s: %+v, error %v", tc.name, zones, err)
 		case tc.want != nil && (zones != nil || !errors.As(err, tc.want)):
 			t.Errorf("%s: %+v, error %v (%T), want %T", tc.name, zones, err, err, tc.want)
-		case tc.name == "breaks off" && !errors.Is(err, cause):
+		case strings.HasSuffix(tc.name, "breaks off") && !errors.Is(err, cause):
 			t.Errorf("%s: error %v without the cause", tc.name, err)
 		}
 	}
 }
 
-// TestClient_LargeListWaits: the call ends with the error of the function.
-func TestClient_LargeListWaits(t *testing.T) {
+// TestClient_LargeListRefused: the call ends with the error of the functions.
+func TestClient_LargeListRefused(t *testing.T) {
 	t.Parallel()
-	c := answerClient(strings.NewReader(strings.Repeat(" ", 2*wholeAnswer)), WithLargeAnswers(func(context.Context) error {
-		return context.DeadlineExceeded
-	}))
-	_, err := c.GetZone(t.Context(), 1)
-	if urlErr := new(url.Error); !errors.As(err, &urlErr) || !urlErr.Timeout() {
-		t.Errorf("error %v (%T), want a *url.Error with the timeout", err, err)
+	full := errors.New("no place")
+	for _, reading := range []bool{false, true} {
+		reads := 0
+		c := answerClient(strings.NewReader(strings.Repeat(" ", 2*wholeAnswer)), WithLargeAnswers(func(context.Context) (func(), error) {
+			if !reading {
+				return nil, full
+			}
+			reads++
+			return func() { reads-- }, nil
+		}, func(context.Context) error { return full }))
+		if zone, err := c.GetZone(t.Context(), 1); zone != nil || !errors.Is(err, full) || reads != 0 {
+			t.Errorf("%v, error %v, want %v; %d reads left", zone, err, full, reads)
+		}
 	}
 }

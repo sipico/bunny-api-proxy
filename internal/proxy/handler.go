@@ -29,7 +29,8 @@ type BunnyClient interface {
 
 	// GetZoneKeeping retrieves a single zone by ID, with the records for which
 	// keep returns true; nil keeps all. keep may change the record.
-	GetZoneKeeping(ctx context.Context, id int64, keep func(*bunny.Record) bool) (*bunny.Zone, error)
+	// few says that it keeps almost none.
+	GetZoneKeeping(ctx context.Context, id int64, keep func(*bunny.Record) bool, few bool) (*bunny.Zone, error)
 
 	// ListRecords retrieves one page of a zone's records (GET /dnszone/{id}/records).
 	ListRecords(ctx context.Context, zoneID int64, opts *bunny.ListRecordsOptions) (*bunny.ListRecordsResponse, error)

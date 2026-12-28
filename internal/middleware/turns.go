@@ -1,14 +1,12 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
-	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,17 +14,14 @@ import (
 )
 
 const (
-	// smallBody is the length up to which a request body needs no place among
-	// the large ones. The records of ACME clients have a few hundred bytes.
+	// smallBody is the length up to which the body of a request is read before the
+	// request waits. The records of ACME clients have a few hundred bytes.
 	smallBody = 4 << 10
 	// largeBodies is how many larger bodies the proxy has at the same time.
 	largeBodies = 64
-	// memoryPerLargeAnswer is what a request with large answers of bunny.net
-	// counts for: the records of the largest one need about this.
-	memoryPerLargeAnswer = 80 << 20
-	// maxLargeAnswers is how many of these requests there are without a memory
-	// limit.
-	maxLargeAnswers = 64
+	// bodyTimeout is the time to receive a larger body, from the turn of its
+	// request: the ReadTimeout of the server can be over by then.
+	bodyTimeout = 15 * time.Second
 )
 
 // turnKey is the context key of the *turn of a request.
@@ -34,12 +29,9 @@ type turnKey struct{}
 
 // turn is the place of one request among those that may work.
 type turn struct {
-	places chan struct{}
-	held   atomic.Bool
-
-	large    chan struct{} // for the requests with large answers of bunny.net
-	largeMu  sync.Mutex    // a list of zones reads several at the same time
-	hasLarge bool
+	places  chan struct{}
+	held    atomic.Bool
+	answers answerPlaces
 }
 
 // take waits for a place, or until ctx ends. If a place is free it does not look
@@ -80,28 +72,38 @@ func (t *turn) release() bool {
 // Use it before the authentication: the token is then checked when it is the
 // turn of the request, not before the wait.
 //
-// A request has no place while it waits for its client (the rest of the body),
-// or before it tries bunny.net again (see WaitWithoutTurn): slow clients and a
-// failing zone must not stop the others.
+// A small body is read before the wait: only after the end of the body does the
+// server notice that a client has gone, and a request without a client must not
+// change anything later. A larger one is only for clients with a token, so it is
+// read at the turn of the request, see largeBody.
+//
+// A request has no place while it waits for the rest of a large body, or before it
+// tries bunny.net again (see WaitWithoutTurn): slow clients and a failing zone
+// must not stop the others.
 func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	places := make(chan struct{}, n)
 	bodies := make(chan struct{}, largeBodies)
-	answers := make(chan struct{}, largeAnswers())
+	answers, large := answersAtOnce()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t := &turn{places: places, large: answers}
+			isLarge := readSmallBody(r)
+			t := &turn{places: places, answers: newAnswerPlaces(answers, large)}
 			if err := t.take(r.Context()); err != nil {
-				noTurn(w, r, logger, err)
+				if !ClientGone(w, r, logger, err) {
+					logNoTurn(r, logger)
+					text, _ := OutOfTime(w, err)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client is gone
+				}
 				return
 			}
 			defer t.release()
-			defer t.largeDone()
+			defer t.answers.done()
 			r = r.WithContext(context.WithValue(r.Context(), turnKey{}, t))
-			if r.Body != nil && r.Body != http.NoBody {
-				body := &turnBody{ReadCloser: r.Body, ctx: r.Context(), turn: t}
-				if r.ContentLength < 0 || r.ContentLength > smallBody {
-					body.large = bodies
-				}
+			if isLarge {
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) //nolint:errcheck // then the server's own deadline counts
+				body := &largeBody{ReadCloser: r.Body, request: r, logger: logger, turn: t, places: bodies}
 				defer body.done()
 				r.Body = body
 			}
@@ -110,60 +112,91 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// noTurn answers a request that ended before its turn.
-func noTurn(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
-	if ClientGone(w, r, logger, err) {
-		return
-	}
+func logNoTurn(r *http.Request, logger *slog.Logger) {
 	logging.FromContext(r.Context(), logger).Warn("no time left: too many requests at the same time",
 		"method", r.Method, "path", r.URL.Path)
-	text, _ := OutOfTime(w, err)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client is gone
 }
 
-// turnBody is a request body that is read without the place of its request. At
+// body is a request body of which the proxy has read the start.
+type body struct {
+	io.Reader
+	io.Closer
+}
+
+// readSmallBody reads the body of r if it has at most smallBody bytes, and reports
+// whether it is larger. The handler can read all of it, and gets the error if
+// there was one.
+func readSmallBody(r *http.Request) (isLarge bool) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	if r.ContentLength > smallBody {
+		return true
+	}
+	start, err := io.ReadAll(io.LimitReader(r.Body, smallBody+1)) // the client may not say the length
+	if err != nil {
+		r.Body = body{io.MultiReader(bytes.NewReader(start), failingReader{err}), r.Body}
+		return false
+	}
+	if isLarge = len(start) > smallBody; isLarge {
+		r.Body = body{io.MultiReader(bytes.NewReader(start), r.Body), r.Body}
+	} else {
+		r.Body = body{bytes.NewReader(start), r.Body}
+	}
+	return isLarge
+}
+
+// largeBody is a request body that is read without the place of its request. At
 // the end of the body, the request waits for a place again.
-type turnBody struct {
+type largeBody struct {
 	io.ReadCloser
-	ctx     context.Context // of the request
+	request *http.Request
+	logger  *slog.Logger
 	turn    *turn
-	large   chan struct{} // nil for a small body
-	inLarge bool
+	places  chan struct{} // for the large bodies
+	inPlace bool
 	ended   error // of the last Read, also for all later ones
 }
 
 // Read implements io.Reader.
-func (b *turnBody) Read(p []byte) (int, error) {
+func (b *largeBody) Read(p []byte) (int, error) {
 	if b.ended != nil {
 		return 0, b.ended
 	}
 	b.turn.release()
-	if b.large != nil && !b.inLarge {
+	ctx := b.request.Context()
+	if !b.inPlace {
 		select {
-		case b.large <- struct{}{}:
-			b.inLarge = true
-		case <-b.ctx.Done():
-			b.ended = b.ctx.Err()
-			return 0, b.ended
+		case b.places <- struct{}{}:
+			b.inPlace = true
+		case <-ctx.Done():
+			return 0, b.end(ctx.Err())
 		}
 	}
 	n, err := b.ReadCloser.Read(p)
 	if errors.Is(err, io.EOF) {
-		if late := b.turn.take(b.ctx); late != nil {
-			err = late
+		if late := b.turn.take(ctx); late != nil {
+			return n, b.end(late)
 		}
 	}
 	b.ended = err
 	return n, err
 }
 
+// end is for a request that has ended before it was its turn.
+func (b *largeBody) end(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		logNoTurn(b.request, b.logger)
+	}
+	b.ended = err
+	return err
+}
+
 // done gives up the place among the large bodies. That is only at the end of the
 // request, because the proxy keeps the body in memory until then.
-func (b *turnBody) done() {
-	if b.inLarge {
-		<-b.large
+func (b *largeBody) done() {
+	if b.inPlace {
+		<-b.places
 	}
 }
 
@@ -183,54 +216,4 @@ func WaitWithoutTurn(ctx context.Context, d time.Duration) error {
 		return t.take(ctx)
 	}
 	return nil
-}
-
-// largeAnswers returns how many requests may have large answers of bunny.net at
-// the same time: as many as fit in GOMEMLIMIT, but at least one.
-func largeAnswers() int {
-	limit := debug.SetMemoryLimit(-1) // only reads it
-	if limit == math.MaxInt64 {
-		return maxLargeAnswers
-	}
-	return min(maxLargeAnswers, max(1, int(limit/memoryPerLargeAnswer)))
-}
-
-// LargeAnswer waits until the request of ctx may have large answers of bunny.net
-// in memory, which it then may until its end. Meanwhile, its place is for others,
-// so that small requests go on. It returns the error of ctx if that ends earlier.
-// A ctx without a turn does not wait.
-func LargeAnswer(ctx context.Context) error {
-	t, ok := ctx.Value(turnKey{}).(*turn)
-	if !ok {
-		return nil
-	}
-	t.largeMu.Lock()
-	defer t.largeMu.Unlock()
-	if t.hasLarge {
-		return nil
-	}
-	select {
-	case t.large <- struct{}{}:
-		t.hasLarge = true
-		return nil
-	default:
-	}
-	released := t.release()
-	select {
-	case t.large <- struct{}{}:
-		t.hasLarge = true
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	if released {
-		return t.take(ctx)
-	}
-	return nil
-}
-
-// largeDone is for the end of the request. Nothing else uses t any more then.
-func (t *turn) largeDone() {
-	if t.hasLarge {
-		<-t.large
-	}
 }

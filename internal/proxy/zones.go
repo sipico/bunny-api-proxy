@@ -108,7 +108,7 @@ func (h *Handler) fetchZones(ctx context.Context, keyInfo *auth.KeyInfo, ids []i
 				if i >= len(ids) {
 					return
 				}
-				zone, err := h.getZone(ctx, ids[i], visible(keyInfo, ids[i]))
+				zone, err := h.getZone(ctx, ids[i], visible(keyInfo, ids[i]), false)
 				switch {
 				case err == nil:
 					zones[i] = zone
@@ -210,7 +210,7 @@ func (h *Handler) HandleCreateZone(w http.ResponseWriter, r *http.Request) {
 		Domain string `json:"Domain"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -241,7 +241,7 @@ func (h *Handler) HandleGetZone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	keyInfo := auth.GetKeyInfo(r.Context())
-	zone, err := h.getZone(r.Context(), zoneID, visible(keyInfo, zoneID))
+	zone, err := h.getZone(r.Context(), zoneID, visible(keyInfo, zoneID), false)
 	if err != nil {
 		handleBunnyError(w, r, err)
 		return
@@ -286,7 +286,7 @@ func (h *Handler) HandleUpdateZone(w http.ResponseWriter, r *http.Request) {
 
 	var req bunny.UpdateZoneRequest
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 
@@ -308,7 +308,7 @@ func (h *Handler) HandleCheckAvailability(w http.ResponseWriter, r *http.Request
 		Name string `json:"Name"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
-		writeBodyError(w, err)
+		writeBodyError(w, r, err)
 		return
 	}
 

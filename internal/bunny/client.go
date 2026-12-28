@@ -27,9 +27,11 @@ const (
 	// 1000 zones with 70 records each. An exported record is much smaller.
 	MaxResponseSize = 32 << 20
 
-	// wholeAnswer is up to which size the Client has the whole text of an answer
-	// in memory before it reads the JSON in it. That is faster than reading it
-	// while it comes in, see readInto.
+	// smallAnswer is the size of the start of a list or zone that the Client reads
+	// without asking, see WithLargeAnswers: about 140 records.
+	smallAnswer = 64 << 10
+	// wholeAnswer is up to which size it has the whole text in memory before it
+	// reads the JSON in it. That is faster than reading it while it comes in.
 	wholeAnswer = 1 << 20
 )
 
@@ -38,7 +40,8 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
-	waitLarge  func(context.Context) error // nil does not wait
+	waitRead   func(context.Context) (done func(), err error)
+	waitLarge  func(context.Context) error
 }
 
 // Option configures a Client.
@@ -59,12 +62,14 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
-// WithLargeAnswers sets a function that the Client calls before it reads more
-// than 1 MB of a list or zone. It can wait until there is enough memory; if it
-// returns an error, the call ends with that.
-func WithLargeAnswers(wait func(context.Context) error) Option {
+// WithLargeAnswers sets two functions that can wait until there is enough memory
+// for an answer with a list or zone. The Client calls read before it reads more
+// than the first 64 KB, and done when it does not need the text any more. For more
+// than 1 MB, it also calls large. If one of them returns an error, the call returns
+// the same.
+func WithLargeAnswers(read func(context.Context) (done func(), err error), large func(context.Context) error) Option {
 	return func(c *Client) {
-		c.waitLarge = wait
+		c.waitRead, c.waitLarge = read, large
 	}
 }
 
@@ -74,6 +79,8 @@ func NewClient(apiKey string, opts ...Option) *Client {
 		baseURL:    DefaultBaseURL,
 		apiKey:     apiKey,
 		httpClient: http.DefaultClient,
+		waitRead:   func(context.Context) (func(), error) { return func() {}, nil },
+		waitLarge:  func(context.Context) error { return nil },
 	}
 
 	for _, opt := range opts {
@@ -155,23 +162,38 @@ func decodeAnswer(statusCode int, body []byte, v any) error {
 // readInto reads an answer with a list or zone into the value v points to, with
 // the same errors as readBody and decodeAnswer. It never has the whole text of a
 // large answer in memory: that is several times the size of the records in it.
-func (c *Client) readInto(req *http.Request, resp *http.Response, v any) error {
+// few says that v needs little memory for an answer of any size.
+func (c *Client) readInto(req *http.Request, resp *http.Response, v any, few bool) error {
 	broken := func(err error) error {
 		return &url.Error{Op: req.Method, URL: urlForLog(req), Err: err}
 	}
-	start, err := io.ReadAll(io.LimitReader(resp.Body, wholeAnswer))
+	start, err := io.ReadAll(io.LimitReader(resp.Body, smallAnswer))
 	if err != nil {
 		return broken(err)
 	}
-	if len(start) < wholeAnswer {
+	if len(start) < smallAnswer {
 		return decodeAnswer(resp.StatusCode, start, v)
 	}
-	if c.waitLarge != nil {
-		if err := c.waitLarge(req.Context()); err != nil {
+
+	if !few {
+		done, err := c.waitRead(req.Context())
+		if err != nil {
+			return err
+		}
+		defer done()
+		more, err := io.ReadAll(io.LimitReader(resp.Body, wholeAnswer-smallAnswer))
+		if err != nil {
 			return broken(err)
 		}
+		if start = append(start, more...); len(start) < wholeAnswer {
+			return decodeAnswer(resp.StatusCode, start, v)
+		}
+		if err := c.waitLarge(req.Context()); err != nil {
+			return err
+		}
 	}
-	rest := &answerRest{body: resp.Body, left: MaxResponseSize - wholeAnswer}
+
+	rest := &answerRest{body: resp.Body, left: MaxResponseSize - len(start)}
 	err = jsonv2.UnmarshalRead(io.MultiReader(bytes.NewReader(start), rest), v, answerRules)
 	switch {
 	case rest.left < 0:
@@ -228,8 +250,10 @@ type request struct {
 	contentType string
 
 	// into is for a list or zone: the value that gets the JSON of a successful
-	// answer, see readInto. The answer then has no body.
+	// answer, see readInto. The answer then has no body. few says that it needs
+	// little memory for an answer of any size.
 	into any
+	few  bool
 
 	// action is what the log says when the request cannot be sent: "failed to
 	// <action>". With it, errors about encoding or creating the request and
@@ -294,7 +318,7 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 		resp.Body.Close()
 	}()
 	if r.into != nil && slices.Contains(success, resp.StatusCode) {
-		if err := c.readInto(req, resp, r.into); err != nil {
+		if err := c.readInto(req, resp, r.into, r.few); err != nil {
 			return nil, failed("read response", err)
 		}
 		return &answer{statusCode: resp.StatusCode, header: resp.Header}, nil
@@ -461,8 +485,10 @@ func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
 
 // GetZoneKeeping is GetZone for a caller that needs only some of the records:
 // those for which keep returns true, which may also change them. The others are
-// never in memory together. nil keeps all.
-func (c *Client) GetZoneKeeping(ctx context.Context, id int64, keep func(*Record) bool) (*Zone, error) {
+// never in memory together. nil keeps all. few says that it keeps almost none: then
+// it needs little memory for a zone of any size, and does not call the functions of
+// WithLargeAnswers.
+func (c *Client) GetZoneKeeping(ctx context.Context, id int64, keep func(*Record) bool, few bool) (*Zone, error) {
 	if keep == nil {
 		return c.GetZone(ctx, id)
 	}
@@ -471,6 +497,7 @@ func (c *Client) GetZoneKeeping(ctx context.Context, id int64, keep func(*Record
 		method: http.MethodGet,
 		path:   fmt.Sprintf("/dnszone/%d", id),
 		into:   &zoneKeeping{zone, recordsKeeping{&zone.Records, keep}},
+		few:    few,
 	}, http.StatusOK)
 	if err != nil {
 		return nil, err

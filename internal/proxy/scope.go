@@ -16,9 +16,10 @@ import (
 // an admin must not work on the wrong one.
 //
 // It keeps only the records for which keep returns true; nil keeps all. The other
-// ones are never in memory together, which matters for large zones.
-func (h *Handler) getZone(ctx context.Context, id int64, keep func(*bunny.Record) bool) (*bunny.Zone, error) {
-	zone, err := h.client.GetZoneKeeping(ctx, id, keep)
+// ones are never in memory together, which matters for large zones. few says that
+// it keeps almost none, so that it does not wait for others with large zones.
+func (h *Handler) getZone(ctx context.Context, id int64, keep func(*bunny.Record) bool, few bool) (*bunny.Zone, error) {
+	zone, err := h.client.GetZoneKeeping(ctx, id, keep, few)
 	if err == nil && (zone == nil || zone.ID != id) {
 		return nil, &bunny.APIError{StatusCode: http.StatusOK, ErrorKey: "wrong_zone",
 			Message: fmt.Sprintf("the answer for zone %d is not that zone", id)}
@@ -27,10 +28,11 @@ func (h *Handler) getZone(ctx context.Context, id int64, keep func(*bunny.Record
 }
 
 // zoneBeforeChange reads the zone that a scoped token wants to change, for the
-// checks before the change, see getZone for keep. If it cannot, it writes the response and returns
-// nil: nothing was sent to bunny.net that changes anything.
+// checks before the change. keep is that of getZone, and must keep almost none. If
+// it cannot read the zone, it writes the response and returns nil: nothing was sent
+// to bunny.net that changes anything.
 func (h *Handler) zoneBeforeChange(w http.ResponseWriter, r *http.Request, zoneID int64, keep func(*bunny.Record) bool) *bunny.Zone {
-	zone, err := h.getZone(r.Context(), zoneID, keep)
+	zone, err := h.getZone(r.Context(), zoneID, keep, true)
 	if err != nil {
 		writeBunnyError(w, r, err, nothingChanged)
 		return nil

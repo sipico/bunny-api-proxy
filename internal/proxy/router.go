@@ -4,15 +4,27 @@ package proxy
 import (
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
-// maxAtOnce is how many requests work at the same time. More do not make the
-// proxy faster: with thousands, it spends most of its time cleaning up memory. If
-// bunny.net needs 0.1 seconds per answer, this still allows 2,500 per second.
-const maxAtOnce = 256
+const (
+	// maxAtOnce is how many requests work at the same time. More do not make the
+	// proxy faster: with thousands, it spends most of its time cleaning up memory.
+	// If bunny.net needs 0.1 seconds per answer, this still allows 2,500 per second.
+	maxAtOnce = 256
+	// memoryPerRequest is the part of GOMEMLIMIT for each of them, so that there are
+	// fewer with less than 256 MB. Most need much less, but some have large zones.
+	memoryPerRequest = 1 << 20
+)
+
+// atOnce returns how many requests work at the same time.
+func atOnce() int {
+	limit := debug.SetMemoryLimit(-1) // only reads it
+	return int(min(maxAtOnce, max(1, limit/memoryPerRequest)))
+}
 
 // NewRouter creates a Chi router with all proxy endpoints. The main router
 // sets the request ID and handles panics.
@@ -25,7 +37,7 @@ func NewRouter(handler *Handler, authMiddleware func(http.Handler) http.Handler,
 	r := chi.NewRouter()
 
 	// Apply middlewares in order
-	r.Use(middleware.Turns(maxAtOnce, logger))
+	r.Use(middleware.Turns(atOnce(), logger))
 	r.Use(middleware.MaxBodySize(1 << 20))   // 1MB limit, before anything reads the body
 	r.Use(middleware.RequestLogging(logger)) // Method, path and size only
 	r.Use(authMiddleware)                    // Auth after logging
