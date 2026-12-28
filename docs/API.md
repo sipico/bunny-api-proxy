@@ -918,7 +918,7 @@ The URL and headers of a request are together limited to about 32 KB. The answer
 
 ### Too Many Requests at the Same Time
 
-The DNS API works on 256 requests at the same time. More requests wait for their turn, in the order in which they came. A request does not count before the proxy tries bunny.net again, or while it waits for the rest of a body above 4 KB; after such a body, it waits for its turn once more. `/health`, `/ready` and the admin API do not wait.
+The DNS API works on 256 requests at the same time, or on one for each MB of `GOMEMLIMIT` if that is less. More requests wait for their turn, in the order in which they came. A request does not count before the proxy tries bunny.net again, or while it waits for the rest of a body above 4 KB; after such a body, it waits for its turn once more. `/health`, `/ready` and the admin API do not wait.
 
 With thousands of requests at the same time, a request can run out of its 30 seconds before its turn, or before the database has answered the lookup of its token. Both APIs then answer `503 Service Unavailable` with a `Retry-After` header, a number of seconds. Nothing was changed, so the request can be sent again. The DNS API answers:
 
