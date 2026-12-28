@@ -349,11 +349,19 @@ func TestStepList(t *testing.T) {
 func TestOverloaded(t *testing.T) {
 	for kind, expected := range map[string]bool{
 		"status 503 instead of 200": true, "status 504 instead of 200": true, "status 429 instead of 200": true,
-		"status 400 instead of 413": true, "status 400 instead of 200": false, "status 200 instead of 413": false,
+		"status 400 instead of 200": false, "status 200 instead of 413": false,
 		"status 200 instead of 403": false, "status 404 instead of 204": false, "another zone": false,
 	} {
 		if got := overloaded(&wrongAnswer{kind, ""}); got != expected {
 			t.Errorf("%s: got %v", kind, got)
+		}
+	}
+	for details, expected := range map[string]bool{
+		`{"error":"failed to read request body: i/o timeout"}`:                   true,
+		`{"error":"failed to parse request body: unexpected end of JSON input"}`: false,
+	} {
+		if got := overloaded(&wrongAnswer{"status 400 instead of 413", details}); got != expected {
+			t.Errorf("%s: got %v", details, got)
 		}
 	}
 	if !overloaded(io.ErrUnexpectedEOF) {

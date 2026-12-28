@@ -135,8 +135,9 @@ func overloaded(problem error) bool {
 	}
 	// The proxy takes at most 15 seconds to receive a request. If it is too busy to
 	// receive the one that is too large in that time, it does not see that it is.
+	// If it did receive all of it, the limit does not work.
 	if w.kind == "status 400 instead of 413" {
-		return true
+		return strings.Contains(w.details, "failed to read request body")
 	}
 	var status int
 	if _, err := fmt.Sscanf(w.kind, "status %d instead of", &status); err != nil {
