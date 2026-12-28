@@ -132,15 +132,15 @@ def conclude(machines, limits, clients, delays, missing):
     number = max(clients, key=lambda n: clients[n][1] / (delays.get(n, 0) + to_mock + 1))
     p50, network = clients[number][1], delays.get(number, 0) + to_mock
     text.append(f"Half of the answers to client machine {number} took more than {p50:.0f} ms, with {network:.0f} ms delay in the network.")
-    if p50 > 3 * network + 20:
-        text.append("So requests wait in a line at the machine that gets the load, although it has processor time left: "
-                    "look there for something that does one thing at a time.")
+    if float(os.environ.get("RATE") or 0) > 0:
+        text.append(f"The input rate allows {os.environ['RATE']} requests per second for each client machine: if they got that, it was the limit.")
+    elif p50 > 3 * network + 20:
+        text.append("So requests probably wait in a line at the machine that gets the load, or at mockbunny behind it, although "
+                    "no processor is full: look for something that does one thing at a time.")
     elif network > p50 / 2:
         text.append("So most of the time is the network: with more clients at the same time, there may be more requests per second.")
     else:
         text.append("That is no clear limit: try more clients at the same time.")
-    if float(os.environ.get("RATE") or 0) > 0:
-        text.append("The input rate also sets a limit: " + os.environ["RATE"] + " per client machine.")
     return " ".join(text)
 
 
