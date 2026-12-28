@@ -119,7 +119,8 @@ func runClient(t *testing.T, args ...string) (code int, output string) {
 func TestRun_AllAnswersRight(t *testing.T) {
 	mock := startMock(t)
 	proxy, metrics := startProxy(t, mock)
-	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "12s")
+	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "12s",
+		"-zones", "33") // two pages in the list of zones
 	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
 		t.Fatalf("exit code %d, output:\n%s", code, out)
 	}
@@ -438,6 +439,38 @@ func TestLimits(t *testing.T) {
 	} {
 		if err := z.sees(records, 2, "v"); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: got %v, want %q", records, err, want)
+		}
+	}
+}
+
+func TestAllZones(t *testing.T) {
+	const total = 65
+	l := &load{zones: total}
+	seeds := make([]record, 2*len(recordTypes))
+	for i := range seeds {
+		seeds[i] = record{Name: "host1", Value: seedValue}
+	}
+	all := make([]zoneAnswer, total+1) // one more than there should be
+	for i := range all {
+		all[i] = zoneAnswer{ID: int64(i + 1), Records: seeds}
+		l.zone = append(l.zone, zone{id: int64(i + 1)})
+	}
+	for name, tc := range map[string]struct {
+		page  int
+		zones []zoneAnswer
+		right bool
+	}{
+		"first page":     {1, all[:32], true},
+		"second page":    {2, all[32:64], true},
+		"last page":      {3, all[64:65], true},
+		"zone missing":   {1, all[:31], false},
+		"nothing":        {3, nil, false},
+		"zone too many":  {3, all[64:], false},
+		"wrong page":     {2, all[:32], false},
+		"record missing": {3, []zoneAnswer{{ID: 65, Records: seeds[1:]}}, false},
+	} {
+		if err := l.allZones(zoneList{Items: tc.zones}, tc.page); (err == nil) != tc.right {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

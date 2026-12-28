@@ -20,6 +20,9 @@ on:
       workers:
         description: Number of clients at the same time
         default: '64'
+      zones:
+        description: Number of zones, 2 to 1000. Use 1000 for thousands of clients
+        default: '32'
       rate:
         description: Requests per second, 0 is as fast as possible
         default: '0'
@@ -81,11 +84,12 @@ jobs:
           DURATION: ${{ inputs.duration }}
           INTERVAL: ${{ inputs.interval }}
           WORKERS: ${{ inputs.workers }}
+          ZONES: ${{ inputs.zones }}
           RATE: ${{ inputs.rate }}
           SSL_CERT_FILE: cert.pem
         shell: bash  # with pipefail, for the exit code of the load client
         run: |
-          ./loadclient -mock https://127.0.0.1:8081 -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -rate "$RATE" 2>&1 | tee report.txt
+          ./loadclient -mock https://127.0.0.1:8081 -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" 2>&1 | tee report.txt
 
       - name: State after the load
         if: always()
