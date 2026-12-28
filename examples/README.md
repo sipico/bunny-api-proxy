@@ -10,4 +10,4 @@
 | [`kubernetes/`](kubernetes/) | Kubernetes, with HTTPS from Traefik and cert-manager | [Kubernetes](../docs/DEPLOYMENT.md#pattern-1-kubernetes-deployment) |
 | [`certbot/bunny-proxy-hook.sh`](certbot/bunny-proxy-hook.sh) | Certificates from Let's Encrypt with a scoped token | [README](../README.md#3-get-certificates-acme-dns-01) |
 
-After the installation, [create your tokens](../docs/DEPLOYMENT.md#initial-setup). `.env.example` in the root of the repository has [all settings](../docs/DEPLOYMENT.md#configuration-reference).
+After the installation, [create your tokens](../docs/DEPLOYMENT.md#initial-setup). `.env.example` in the root of the repository has [all settings of the proxy itself](../docs/DEPLOYMENT.md#configuration-reference).

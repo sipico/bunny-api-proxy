@@ -22,8 +22,8 @@ services:
     env_file: .env
 
     # Lets Go use the memory below for speed, and keeps it under the limit there.
-    # If you change that limit, change GOMEMLIMIT too: see "Memory" in
-    # docs/DEPLOYMENT.md
+    # If you change that limit, change GOMEMLIMIT too, here: a value in .env does
+    # not count. See "Memory" in docs/DEPLOYMENT.md
     environment:
       GOGC: "400"
       GOMEMLIMIT: "200MiB"

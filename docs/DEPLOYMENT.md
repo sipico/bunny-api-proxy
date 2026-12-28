@@ -365,10 +365,10 @@ LOG_LEVEL=debug
 
 The proxy is written in Go, which cleans up its memory from time to time. Two settings of Go, not of the proxy itself, decide how often. Set them together if the container has a memory limit:
 
-- `GOGC=400` cleans up less often. The proxy then answers more requests, but uses more memory.
+- `GOGC=400` cleans up less often. The proxy then answers more requests, but uses more memory. With 64 clients at the same time and two processor cores, it needed about 25% less processor time per request, and 85 instead of 47 MB.
 - `GOMEMLIMIT` is the amount of memory from which Go cleans up more often again. Use about 80% of the limit of the container: `200MiB` for 256 MB, `400MiB` for 512 MB. The rest is for what Go does not count, such as the buffers of the connections.
 
-The example files for Docker Compose and Kubernetes have both settings, for their limit of 256 MB.
+The example files for Docker Compose and Kubernetes have both settings, for their limit of 256 MB. Change them in those files: in the Docker Compose files, a value in `.env` does not count, because `environment` goes before `env_file`.
 
 We measured this with the limits of the examples (256 MB and half a processor core), for clients that send their next request as soon as they have an answer:
 
