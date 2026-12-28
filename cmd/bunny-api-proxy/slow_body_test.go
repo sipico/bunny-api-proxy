@@ -36,7 +36,7 @@ func TestSlowBody(t *testing.T) {
 		name, role, method, path string
 		leaves                   bool
 		want                     string
-		debug                    bool // only at this level: at info, the answer does not wait for the body
+		debug                    bool // only at this level: at info, the request is carried out without the body
 	}{
 		{"add a record", roleScoped, http.MethodPut, records, false, dns, false},
 		{"add a record, admin", roleAdmin, http.MethodPut, records, false, dns, false},
