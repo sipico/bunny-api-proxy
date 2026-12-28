@@ -48,7 +48,7 @@
 | `invalid admin token attempt` when the database fails, with answer `401` | `failed to look up the token` (`ERROR`), with answer `500` |
 | `headers` at level `debug`: `****1234`, `abcd...1234` | `[REDACTED]`, also for other names with `key` or `token`. The same for `query_params` |
 
-New messages: `bunny.net key used for something other than the first setup`, `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
+New messages: `could not read the request body`, `bunny.net key used for something other than the first setup`, `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
 `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 
