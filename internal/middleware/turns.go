@@ -19,8 +19,8 @@ const (
 	smallBody = 4 << 10
 	// largeBodies is how many larger bodies the proxy has at the same time.
 	largeBodies = 64
-	// bodyTimeout is the time to receive a larger body, from the turn of its
-	// request: the ReadTimeout of the server can be over by then.
+	// bodyTimeout is the time to receive a larger body, from the moment that it has
+	// one of these places: the ReadTimeout of the server can be over by then.
 	bodyTimeout = 15 * time.Second
 )
 
@@ -81,7 +81,8 @@ func (t *turn) release() bool {
 //
 // A request has no place while it waits for the rest of a large body, or before it
 // tries bunny.net again (see WaitWithoutTurn): slow clients and a failing zone
-// must not stop the others.
+// must not stop the others. A list of zones meanwhile goes on with its other
+// zones, so with a failing zone more than n requests can work.
 func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	places := make(chan struct{}, n)
 	bodies := make(chan struct{}, largeBodies)
