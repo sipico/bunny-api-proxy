@@ -192,6 +192,10 @@ group_state() {
 }
 
 proxy() {
+  local logs=. logged
+  # With STEPS, a crash of the proxy is possible, and this log and the results are
+  # public: only a summary goes there
+  if [ -n "$STEPS" ]; then logs=$RUNNER_TEMP; fi
   get "$MOCK" cert.pem
   measure_tunnel "$MOCK" $CLIENTS
   # Only the errors in the log are kept: the rest would fill the disk
@@ -200,7 +204,7 @@ proxy() {
     pid=$BASHPID
     echo "$pid" | sudo tee "$group/cgroup.procs" > /dev/null
     BUNNY_API_URL=https://$MOCK_IP:8081 DATABASE_PATH=proxy.db METRICS_LISTEN_ADDR=$PROXY_IP:9090 exec ./bunny-api-proxy
-  ) > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log &
+  ) > >(grep --line-buffered '"level":"ERROR"' > "$logs/errors.log") 2> "$logs/stderr.log" &
   echo $! > proxy.pid
   curl -sf -m 10 --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null "http://$PROXY_IP:8080/ready"
   { echo "Before the load:"; proxy_state; echo; } 2>&1 | tee result.txt
@@ -218,21 +222,25 @@ proxy() {
     echo "After the load, and 90 seconds without load:"
     proxy_state
     echo "Errors in the log of the proxy, by message:"
-    jq -r .msg errors.log | sort | uniq -c || true  # the last line may be incomplete
+    logged=$(jq -r .msg "$logs/errors.log" | sort | uniq -c || true)  # the last line may be incomplete
+    echo "$logged"
+    if [[ "$logged" == *Panic* ]]; then touch failed; fi
     group_state | tee group.txt
     if kill "$(cat proxy.pid)" 2> /dev/null; then
       echo "The proxy was still running."
     else
       echo "THE PROXY HAS ENDED."
-      [ -n "$STEPS" ] && grep -q "LACK OF MEMORY" group.txt || touch failed
+      if ! grep -q "LACK OF MEMORY" group.txt; then
+        touch failed
+        if [ -n "$STEPS" ]; then echo "Not for lack of memory. The reason is not shown, because this log is public."; fi
+      elif [ -z "$STEPS" ]; then
+        touch failed
+      elif [ -e failed ]; then
+        echo "The memory was not enough for the setup, or another machine stopped too."
+      fi
     fi
     sleep 5
-    if [ -n "$STEPS" ] && [ -e failed ]; then
-      echo "Not for lack of memory. The reason is not shown here, because this log is public."
-      rm stderr.log
-    else
-      head -n 100 stderr.log  # Go prints the reason first
-    fi
+    if [ -z "$STEPS" ]; then head -n 100 stderr.log; fi  # Go prints the reason first
   } 2>&1 | tee -a result.txt
   touch share/end  # for mockbunny
   for _ in $(seq 60); do

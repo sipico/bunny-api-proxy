@@ -95,6 +95,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}}
 	defer l.client.CloseIdleConnections()
 	if err := l.setup(ctx); err != nil {
+		if w, ok := errors.AsType[*wrongAnswer](err); ok && len(l.ramp) > 0 {
+			err = fmt.Errorf("wrong answer in the setup: %s", w.kind) // see stats.add
+		}
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
@@ -136,6 +139,10 @@ type load struct {
 	limited zone   // mockbunny answers 429
 	failing zone   // mockbunny answers 503
 	zone    []zone
+
+	// Rounds have a number of their own in all steps of -steps, because a round
+	// that failed can leave its records and zones behind.
+	firstRound int
 
 	memory float64 // the most that the proxy used since the start of the step, in MB
 }
@@ -180,7 +187,7 @@ func (l *load) drive(ctx context.Context) {
 	}
 	for id := range l.workers {
 		wg.Go(func() {
-			for n := 0; ctx.Err() == nil; n++ {
+			for n := l.firstRound; ctx.Err() == nil; n++ {
 				l.cycle(ctx, id, n)
 			}
 		})

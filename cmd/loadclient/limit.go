@@ -36,7 +36,8 @@ func (s *stepList) Set(text string) error {
 // stepResult is one line of the table at the end.
 type stepResult struct {
 	clients, right, failed int
-	seconds                float64
+	unexpected             int     // see stats
+	speed                  float64 // right answers per second, without those after the end of the step
 	times                  histogram
 	memory                 float64       // the most that the proxy used, in MB, as far as it told
 	recovered              time.Duration // since the end of the load; below 0 is not at all
@@ -55,13 +56,13 @@ func (l *load) findLimit(ctx context.Context) error {
 		if ctx.Err() != nil {
 			break
 		}
-		l.workers, l.memory = clients, 0
+		l.workers, l.memory, l.firstRound = clients, 0, i*1_000_000
 		l.stats = newStats(l.stats.out)
-		l.stats.limit = true
 		l.stats.printf("\nStep %d: %d clients\n", i+1, clients)
 		// Requests that are still waiting after the end are part of the recovery, so
 		// drive can take longer than the step.
 		end, recovered := time.Now().Add(l.duration), make(chan time.Duration, 1)
+		l.stats.end = end
 		go func() {
 			pause(ctx, time.Until(end))
 			recovered <- l.recover(ctx, end)
@@ -71,21 +72,21 @@ func (l *load) findLimit(ctx context.Context) error {
 		result.memory = l.memory
 		result.recovered = <-recovered
 		results = append(results, result)
-		unexpected += l.stats.unexpected
+		unexpected += result.unexpected
 		if result.recovered < 0 {
 			break
 		}
 	}
 
-	l.stats.printf("\n%-12s %9s %9s %8s %8s %8s %8s %9s %11s\n", "clients", "right", "right/s", "p50 ms", "p99 ms", "max ms", "failed", "memory MB", "recovered s")
+	l.stats.printf("\n%-12s %9s %9s %8s %8s %8s %8s %8s %9s %11s\n", "clients", "right", "right/s", "p50 ms", "p99 ms", "max ms", "failed", "wrong", "memory MB", "recovered s")
 	total := 0
 	for _, r := range results {
 		recovered := "never"
 		if r.recovered >= 0 {
 			recovered = fmt.Sprintf("%.1f", r.recovered.Seconds())
 		}
-		l.stats.printf("step %-7d %9d %9.0f %8.1f %8.1f %8.1f %8d %9.0f %11s\n", r.clients, r.right, float64(r.right)/r.seconds,
-			r.times.quantile(0.5), r.times.quantile(0.99), r.times.max, r.failed, r.memory, recovered)
+		l.stats.printf("step %-7d %9d %9.0f %8.1f %8.1f %8.1f %8d %8d %9.0f %11s\n", r.clients, r.right, r.speed,
+			r.times.quantile(0.5), r.times.quantile(0.99), r.times.max, r.failed, r.unexpected, r.memory, recovered)
 		total += r.right
 	}
 	switch {

@@ -95,7 +95,7 @@ jobs:
   machine:
     name: Machine ${{ matrix.machine }}
     needs: [build]
-    # With ARM, two of the machines are for the proxy, of which one is spare
+    # With ARM, two machines are only for the proxy, and one of them is spare
     runs-on: ${{ inputs.processor == 'ARM' && inputs.target == 'proxy' && matrix.machine <= 2 && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 355
     permissions:

@@ -270,7 +270,7 @@ func TestRun_SetupFails(t *testing.T) {
 
 // stepLine is a line of the table of -steps, with these last columns.
 func stepLine(clients int, failed, recovered string) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?m)^step %d +\d+ +\d+ +[\d.]+ +[\d.]+ +[\d.]+ +%s +\d+ +%s$`, clients, failed, recovered))
+	return regexp.MustCompile(fmt.Sprintf(`(?m)^step %d +\d+ +\d+ +[\d.]+ +[\d.]+ +[\d.]+ +%s +0 +\d+ +%s$`, clients, failed, recovered))
 }
 
 // startCrowded starts something before the proxy that answers 503 if there are
@@ -300,8 +300,8 @@ func TestRun_Steps(t *testing.T) {
 	mock := startMock(t)
 	proxy, metrics := startProxy(t, mock)
 	crowded := startCrowded(t, proxy, func(w http.ResponseWriter) { http.Error(w, "too busy", http.StatusServiceUnavailable) })
-	code, out := runClient(t, "-proxy", crowded, "-mock", mock, "-metrics", metrics, "-steps", "2,60", "-recovery", "2s")
-	if code != 0 || !stepLine(2, "0", `\d+\.\d`).MatchString(out) || !stepLine(60, `[1-9]\d*`, `\d+\.\d`).MatchString(out) {
+	code, out := runClient(t, "-proxy", crowded, "-mock", mock, "-metrics", metrics, "-steps", "2,60,60", "-recovery", "2s")
+	if code != 0 || strings.Contains(out, "too busy") || !stepLine(2, "0", `\d+\.\d`).MatchString(out) || !stepLine(60, `[1-9]\d*`, `\d+\.\d`).MatchString(out) {
 		t.Errorf("exit code %d:\n%s", code, out)
 	}
 }

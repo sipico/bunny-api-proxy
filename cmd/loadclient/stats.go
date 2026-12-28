@@ -70,8 +70,11 @@ type stats struct {
 	wrong    int
 	problems map[string]int // number of wrong answers per step and kind
 
-	limit      bool // with -steps: requests that fail because of too much load are no mistakes
-	unexpected int  // with limit: wrong answers for another reason, not in wrong
+	// Only with -steps, else 0. Requests that fail because of too much load are then
+	// no mistakes.
+	end        time.Time // of the step
+	inTime     int       // right answers before the end
+	unexpected int       // wrong answers for another reason than too much load, not in wrong
 }
 
 func newStats(out io.Writer) *stats {
@@ -107,7 +110,8 @@ func (s *stats) printfLocked(format string, args ...any) {
 func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if problem != nil && s.limit && !overloaded(problem) {
+	limit := !s.end.IsZero()
+	if problem != nil && limit && !overloaded(problem) {
 		// Not the details: the log of a run on GitHub is public, and the proxy may
 		// have given an answer that it should not.
 		if s.unexpected++; s.unexpected == 1 {
@@ -119,6 +123,9 @@ func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 		kind := "no answer"
 		if w, ok := errors.AsType[*wrongAnswer](problem); ok {
 			kind = w.kind
+			if limit {
+				problem = errors.New(kind)
+			}
 		}
 		s.wrong++
 		s.problems[step+": "+kind]++
@@ -133,6 +140,9 @@ func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 		s.steps[step] = h
 	}
 	h.add(d)
+	if limit && time.Now().Before(s.end) {
+		s.inTime++
+	}
 	if !slow {
 		s.recent.add(d)
 		s.all.add(d)
@@ -160,7 +170,8 @@ func (s *stats) wrongCount() int {
 func (s *stats) step(clients int) stepResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result := stepResult{clients: clients, failed: s.wrong, seconds: s.since.Sub(s.start).Seconds(), times: s.all}
+	result := stepResult{clients: clients, failed: s.wrong, unexpected: s.unexpected, times: s.all,
+		speed: float64(s.inTime) / s.end.Sub(s.start).Seconds()}
 	for _, h := range s.steps {
 		result.right += h.count
 	}

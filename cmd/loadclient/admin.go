@@ -332,7 +332,11 @@ func (l *load) quickTroubles(ctx context.Context) error {
 // when the proxy gets to it.
 func (l *load) expiry(ctx context.Context) error {
 	z := &l.zone[0]
-	expires := time.Now().Add(4*time.Second + time.Duration(l.workers)*2*time.Millisecond)
+	wait := 4*time.Second + time.Duration(l.workers)*2*time.Millisecond
+	if len(l.ramp) > 0 {
+		wait = l.client.Timeout + 5*time.Second // under too much load, an answer can take this long
+	}
+	expires := time.Now().Add(wait)
 	body := scopedToken(z)
 	body["expires_at"] = expires.UTC().Format(time.RFC3339Nano)
 	var made tokenAnswer
