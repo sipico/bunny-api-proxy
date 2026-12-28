@@ -110,7 +110,7 @@ jobs:
 
       - name: Find the public address
         timeout-minutes: 2
-        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }} ${{ inputs.clients || '2' }} ${{ 'mockbunny alone' != 'proxy' }}
+        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }} ${{ inputs.clients || '2' }} ${{ 'proxy' != 'proxy' }}
 
       - name: Tell the others
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -130,7 +130,7 @@ jobs:
         working-directory: load
         env:
           MACHINE: ${{ matrix.machine }}
-          DIRECT: ${{ 'mockbunny alone' != 'proxy' }}
+          DIRECT: ${{ 'proxy' != 'proxy' }}
           DURATION: ${{ inputs.duration || '3m' }}
           INTERVAL: ${{ inputs.interval || '1m' }}
           WORKERS: ${{ inputs.workers || '256' }}

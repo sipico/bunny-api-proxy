@@ -135,8 +135,10 @@ def conclude(machines, limits, clients, delays, missing):
     if p50 > 3 * network + 20:
         text.append("So requests wait in a line at the machine that gets the load, although it has processor time left: "
                     "look there for something that does one thing at a time.")
-    else:
+    elif network > p50 / 2:
         text.append("So most of the time is the network: with more clients at the same time, there may be more requests per second.")
+    else:
+        text.append("That is no clear limit: try more clients at the same time.")
     if float(os.environ.get("RATE") or 0) > 0:
         text.append("The input rate also sets a limit: " + os.environ["RATE"] + " per client machine.")
     return " ".join(text)
