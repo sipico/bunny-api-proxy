@@ -27,13 +27,16 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 // writeBodyError answers a request whose body is too large, not usable, or came
 // too late.
-func writeBodyError(w http.ResponseWriter, err error) {
+func writeBodyError(w http.ResponseWriter, r *http.Request, err error) {
 	if text, tooLarge := middleware.BodyTooLarge(err); tooLarge {
 		writeError(w, http.StatusRequestEntityTooLarge, text)
 		return
 	}
 	if text, late := middleware.OutOfTime(w, err); late {
 		writeError(w, http.StatusServiceUnavailable, text)
+		return
+	}
+	if middleware.ClientGone(w, r, slog.Default(), err) {
 		return
 	}
 	writeError(w, http.StatusBadRequest, "invalid request body")
