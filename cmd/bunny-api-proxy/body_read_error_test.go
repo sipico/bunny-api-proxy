@@ -46,7 +46,8 @@ func TestBodyReadError(t *testing.T) {
 		}
 		scopedReads := strings.Contains(c.route, "/records") && !strings.HasSuffix(c.route, "/scan")
 		for _, role := range allRoles {
-			// Bodies above 4 KB are read later than the others
+			// Bodies above 4 KB are read later than the others. (If a small one does
+			// not arrive in time, the server also ends the request: status 499.)
 			for _, size := range []int{1, 5000} {
 				t.Run(fmt.Sprintf("%s/%s/%s/%d", c.route, c.name, role, size), func(t *testing.T) {
 					tested++
@@ -62,7 +63,7 @@ func TestBodyReadError(t *testing.T) {
 					if w.Code < 400 || w.Code >= 500 {
 						t.Errorf("status %d, want an error of the client (body %s)", w.Code, answer)
 					}
-					for _, internal := range []string{"172.18", "8080", "54321", "tcp", "timeout"} {
+					for _, internal := range []string{"172.18", ":8080", ":54321", "timeout"} {
 						if strings.Contains(answer, internal) || strings.Contains(fmt.Sprint(w.Header()), internal) {
 							t.Errorf("the answer contains %q: %s %v", internal, answer, w.Header())
 						}

@@ -358,7 +358,7 @@ func TestOverloaded(t *testing.T) {
 		}
 	}
 	for details, expected := range map[string]bool{
-		`{"error":"failed to read request body: i/o timeout"}`:                   true,
+		`{"error":"failed to read request body"}`:                                true,
 		`{"error":"failed to parse request body: unexpected end of JSON input"}`: false,
 	} {
 		if got := overloaded(&wrongAnswer{"status 400 instead of 413", details}); got != expected {
