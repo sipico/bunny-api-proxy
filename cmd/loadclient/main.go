@@ -1,5 +1,6 @@
 // Command loadclient puts load on a proxy that has mockbunny behind it, checks
-// every answer, and shows the memory, goroutines and open files of the proxy.
+// every answer, and shows the memory, goroutines and open files of the proxy, and
+// who uses the processor.
 //
 //	loadclient -duration 1m                    as fast as 32 clients can
 //	loadclient -duration 1h -rate 500          500 requests per second
@@ -35,6 +36,7 @@ type options struct {
 	workers, zones, records   int
 	rate                      float64
 	duration, interval        time.Duration
+	proxyPID, mockPID         int
 }
 
 func main() {
@@ -59,6 +61,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&o.records, "records", 20, "number of A records in each zone, at most 400")
 	fs.Float64Var(&o.rate, "rate", 0, "requests per second of all clients together; 0 is as fast as possible")
 	fs.DurationVar(&o.duration, "duration", time.Minute, "how long")
+	fs.IntVar(&o.proxyPID, "proxy-pid", 0, "process ID of the proxy, to show its use of the processor")
+	fs.IntVar(&o.mockPID, "mock-pid", 0, "process ID of mockbunny, to show its use of the processor and its memory")
 	fs.DurationVar(&o.interval, "interval", 10*time.Second, "time between two lines of the report")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -140,13 +144,14 @@ func (l *load) drive(ctx context.Context) {
 		})
 	}
 
-	l.stats.printf("%8s %8s %8s %8s %8s %6s | %s\n", "seconds", "right/s", "p50 ms", "p99 ms", "max ms", "wrong", proxyHeader)
+	computer := newMachine(l.proxyPID, l.mockPID)
+	l.stats.printf("%8s %8s %8s %8s %8s %6s | %s | %s\n", "seconds", "right/s", "p50 ms", "p99 ms", "max ms", "wrong", machineHeader, proxyHeader)
 	ticker := time.NewTicker(l.interval)
 	defer ticker.Stop()
 	line := func() {
 		sample, seconds := l.stats.interval()
-		l.stats.printf("%8.0f %8.0f %8.1f %8.1f %8.1f %6d | %s\n", time.Since(start).Seconds(),
-			float64(sample.count)/seconds, sample.quantile(0.5), sample.quantile(0.99), sample.max, l.stats.wrongCount(), l.proxyState())
+		l.stats.printf("%8.0f %8.0f %8.1f %8.1f %8.1f %6d | %s | %s\n", time.Since(start).Seconds(),
+			float64(sample.count)/seconds, sample.quantile(0.5), sample.quantile(0.99), sample.max, l.stats.wrongCount(), computer.state(), l.proxyState())
 	}
 	for ctx.Err() == nil {
 		select {

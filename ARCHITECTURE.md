@@ -146,12 +146,13 @@ PORT=8081 TLS_CERT_FILE=/tmp/load/cert.pem /tmp/load/mockbunny & MOCK=$!
 sleep 1  # mockbunny makes the certificate
 SSL_CERT_FILE=/tmp/load/cert.pem BUNNY_API_URL=https://127.0.0.1:8081 DATABASE_PATH=/tmp/load/proxy.db /tmp/load/bunny-api-proxy > /dev/null & PROXY=$!
 sleep 2
-SSL_CERT_FILE=/tmp/load/cert.pem /tmp/load/loadclient -mock https://127.0.0.1:8081 -duration 1m
+SSL_CERT_FILE=/tmp/load/cert.pem /tmp/load/loadclient -mock https://127.0.0.1:8081 -duration 1m -proxy-pid $PROXY -mock-pid $MOCK
 kill $PROXY $MOCK
 ```
 
 - `-duration 5h -interval 5m` finds slow leaks: memory, goroutines and open files must not keep growing. The workflow "Load test" (`.github/workflows/load-test.yml`) does this on GitHub, started by hand.
 - In every round, a client does what an ACME client does with a TXT record, and the same with the other record types, with tokens that have limits to types and names. It also sends what must be refused, among others to every route for admins, and to paths that do not exist. In one of 20 rounds, a client also does everything that an admin can do: with tokens, their permissions, zones and records. Next to that, mockbunny gives errors for two zones (`429` and `503`), and tokens expire.
+- Each line of the report shows who uses the processor: 100% is all cores together. "Stolen" is time that a virtual machine did not get. On GitHub, the lines are in the log while the run is going.
 - `-workers` is the number of clients at the same time. More than about 100 give hardly more requests per second, but longer waiting times. For thousands, also use `-zones 1000`: the clients share the zones, and each has records in one, so with few zones the answers get large.
 - With `TLS_CERT_FILE`, mockbunny makes a new certificate at each start, writes it to that file, and serves HTTPS. The proxy then uses HTTP/2, as with the real bunny.net. `SSL_CERT_FILE` is a setting of Go on Linux: only programs started with it trust this certificate. To test HTTP/1.1, leave out both, and use `http://`.
 - `-direct` sends the same DNS requests to mockbunny alone. The proxy sends up to a few requests to mockbunny for each one that it gets, so mockbunny must be several times faster, or it is the limit.

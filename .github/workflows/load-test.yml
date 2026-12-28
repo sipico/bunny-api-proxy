@@ -89,7 +89,7 @@ jobs:
           SSL_CERT_FILE: cert.pem
         shell: bash  # with pipefail, for the exit code of the load client
         run: |
-          ./loadclient -mock https://127.0.0.1:8081 -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" 2>&1 | tee report.txt
+          ./loadclient -mock https://127.0.0.1:8081 -proxy-pid "$(cat proxy.pid)" -mock-pid "$(cat mockbunny.pid)" -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" 2>&1 | tee report.txt
 
       - name: State after the load
         if: always()
