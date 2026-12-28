@@ -916,6 +916,7 @@ Three errors have a code in `error` and the text in `message`: `admin_required` 
 | `no_admin_token_exists` | 422 | The first token must be an admin token (`"is_admin": true`) |
 | `internal_error` | 500 | Server error |
 | `timeout` | 503 | The time for the request was over, see [below](#too-many-requests-at-the-same-time). Nothing was changed |
+| `too_many_connections` | 503 | The proxy has its maximum number of connections, see [below](#too-many-requests-at-the-same-time). Nothing was changed |
 
 **Both APIs, 431 Request Header Fields Too Large**
 
@@ -947,6 +948,8 @@ The admin API also answers this if the time is over at a later lookup, or before
 Large zones and lists need much memory, so with `GOMEMLIMIT` the DNS API reads fewer of them at the same time: one answer of bunny.net above 64 KB (about 140 records) for each 8 MB, and of these one request with answers above 1 MB for each 80 MB, but at least one of both. Without `GOMEMLIMIT`, that is 640 and 64. The others wait and keep their turn, so very many of them (100 with `GOMEMLIMIT=100MiB`) also let the requests for small zones wait. If their time is over they get `503` with `Retry-After` and `Too many requests for large zones at the same time. Nothing was changed. Try again later.`
 
 If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
+
+If the proxy has its [maximum number of connections](DEPLOYMENT.md#memory) and all are busy, requests on new connections to both APIs also get `503` with `Retry-After`, and `Too many connections. Nothing was changed. Try again later.` in `error`. In the admin API that text is in `message`, and `error` is `too_many_connections`.
 
 ### Upstream API Errors
 

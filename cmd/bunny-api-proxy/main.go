@@ -280,6 +280,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
+	r.Use(refuseExtra)
 	r.Use(appmiddleware.Deadline(requestDeadline))
 
 	r.Get("/health", healthHandler)
@@ -387,9 +388,9 @@ func startServersAndWaitForShutdown(logger *slog.Logger, mainServer *http.Server
 // server accepts connections.
 func run(listen func(network, address string) (net.Listener, error)) error {
 	// 1. Load and validate configuration
-	cfg, err := config.Load() // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
-	if err != nil {           // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
-		return fmt.Errorf("config load failed: %w", err) // coverage-ignore: config.Load only fails if os.Getenv fails (internal error)
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config load failed: %w", err)
 	}
 
 	if err := cfg.Validate(); err != nil { // coverage-ignore: config.Validate only fails if BUNNY_API_KEY missing (caught by CI)
@@ -416,6 +417,10 @@ func run(listen func(network, address string) (net.Listener, error)) error {
 	mainListener, err := listen("tcp", mainServer.Addr)
 	if err != nil {
 		return fmt.Errorf("server error: %w", err)
+	}
+	if n := maxConnections(cfg.MaxConnections); n > 0 {
+		components.logger.Info("Maximum number of connections", "max_connections", n)
+		mainListener = limitConnections(mainServer, mainListener, n, components.logger)
 	}
 	metricsListener, err := listen("tcp", metricsServer.Addr)
 	if err != nil {

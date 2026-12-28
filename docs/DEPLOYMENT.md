@@ -333,6 +333,7 @@ All configuration is done via environment variables. They must be set before the
 | `LISTEN_ADDR` | Address | No | `:8080` | HTTP server listen address (public API). Must match container port mapping if using Docker. |
 | `DATABASE_PATH` | File path | No | `/data/proxy.db` | SQLite database file location. Should be on a mounted volume for persistence. |
 | `METRICS_LISTEN_ADDR` | Address | No | `localhost:9090` | Internal-only metrics listener address. Metrics endpoint (`/metrics`) is isolated here for security (issue #294). Should NOT be exposed to the public internet. |
+| `MAX_CONNECTIONS` | Number | No | As many as fit in `GOMEMLIMIT` | Maximum number of connections, `0` for none: see [Memory](#memory). |
 | `BUNNY_API_URL` | URL | No | `https://api.bunny.net` | Override bunny.net API endpoint. Mainly for testing against mock servers. |
 | `GOGC`, `GOMEMLIMIT` | Settings of Go | No | `100`, no limit | More speed for more memory, and a limit to it: see [Memory](#memory). |
 
@@ -377,9 +378,17 @@ We measured this with the limits of the examples (256 MB and half a processor co
 | 1,024 | 168 MB | 216 MB |
 | 2,048 | 256 MB, at the limit | 207 MB |
 | 4,096 | stopped: out of memory | 215 MB |
-| 8,192 | not measured | stopped: out of memory |
+| 8,192, without a maximum number of connections (see below) | not measured | stopped: out of memory |
 
-`GOMEMLIMIT` is not a hard limit. Each connection needs some memory, so with too many clients the container is still stopped. Close to the limit, Go uses much processor time to clean up, and the proxy gets slower. If that happens, give the container more memory, and change `GOMEMLIMIT` with it.
+`GOMEMLIMIT` is not a hard limit. Each connection needs some memory, so with too many clients the container could still be stopped. For that, the proxy has a **maximum number of connections**: `GOMEMLIMIT` divided by 50 KB, so 4,096 with `200MiB`. The log says it at the start. `MAX_CONNECTIONS` sets another number, or `0` for no maximum. Without both settings there is none. At the maximum:
+
+- For a new connection, the proxy closes the one that has waited longest for its next request. Clients then open a new one when they need it.
+- If all are busy, requests on new connections get `503` with `Retry-After`. `/health` and `/ready` still work, so that the container is not restarted.
+- The log says `maximum number of connections reached` (`WARN`), at most once a minute.
+
+If there is a reverse proxy in front of the proxy, only its connections count, not those of the clients.
+
+Close to the limit, Go uses much processor time to clean up, and the proxy gets slower. If that happens, give the container more memory, and change `GOMEMLIMIT` with it.
 
 Without a memory limit for the container, you need neither setting. Do not set `GOGC=400` without `GOMEMLIMIT` if there is one: the proxy can then reach it sooner.
 
