@@ -21,7 +21,7 @@ on:
         description: Number of clients at the same time
         default: '64'
       zones:
-        description: Number of zones, at most 1000. At least 1 for each 500 clients
+        description: Number of zones, 2 to 1000. For thousands of clients: 1000
         default: '32'
       rate:
         description: Requests per second, 0 is as fast as possible

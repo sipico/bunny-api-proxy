@@ -351,11 +351,13 @@ func (l *load) onlyZone(zones zoneList, z *zone) error {
 	return l.visible(z, zones.Items[0].Records)
 }
 
-// allZones checks that an admin sees every zone of this run, with the records
-// that were there from the start.
-func (l *load) allZones(zones zoneList) error {
-	if len(zones.Items) != l.zones {
-		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of %d", len(zones.Items), l.zones)}
+const zonesPerPage = 32
+
+// allZones checks that an admin sees every zone of this run on this page, with
+// the records that were there from the start.
+func (l *load) allZones(zones zoneList, page int) error {
+	if expected := min(l.zones-(page-1)*zonesPerPage, zonesPerPage); len(zones.Items) != expected {
+		return &wrongAnswer{"wrong number of zones", fmt.Sprintf("%d instead of %d", len(zones.Items), expected)}
 	}
 	for _, z := range zones.Items {
 		found := 0

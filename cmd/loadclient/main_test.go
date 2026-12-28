@@ -119,7 +119,8 @@ func runClient(t *testing.T, args ...string) (code int, output string) {
 func TestRun_AllAnswersRight(t *testing.T) {
 	mock := startMock(t)
 	proxy, metrics := startProxy(t, mock)
-	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "12s")
+	code, out := runClient(t, "-proxy", proxy, "-mock", mock, "-metrics", metrics, "-duration", "12s",
+		"-zones", "33") // two pages in the list of zones
 	if code != 0 || !strings.Contains(out, " 0 wrong answers") {
 		t.Fatalf("exit code %d, output:\n%s", code, out)
 	}
@@ -439,6 +440,26 @@ func TestLimits(t *testing.T) {
 		if err := z.sees(records, 2, "v"); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: got %v, want %q", records, err, want)
 		}
+	}
+}
+
+func TestAllZones(t *testing.T) {
+	l := &load{options: options{zones: 65}}
+	seeds := make([]record, 2*len(recordTypes))
+	for i := range seeds {
+		seeds[i] = record{Name: "host1", Value: seedValue}
+	}
+	for _, tc := range []struct {
+		page, zones int
+		right       bool
+	}{{1, 32, true}, {2, 32, true}, {3, 1, true}, {1, 31, false}, {3, 0, false}, {3, 2, false}} {
+		zones := zoneList{Items: slices.Repeat([]zoneAnswer{{Records: seeds}}, tc.zones)}
+		if err := l.allZones(zones, tc.page); (err == nil) != tc.right {
+			t.Errorf("page %d with %d zones: %v", tc.page, tc.zones, err)
+		}
+	}
+	if err := l.allZones(zoneList{Items: []zoneAnswer{{Records: seeds[1:]}}}, 3); err == nil {
+		t.Error("a missing record is not found")
 	}
 }
 

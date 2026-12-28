@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -185,14 +186,17 @@ func samePermission(got, expected permission) error {
 		"another permission", fmt.Sprintf("%+v instead of %+v", got, expected))
 }
 
-// adminTokenSteps lists all zones, does the same with a second admin token, and
-// deletes that token.
+// adminTokenSteps lists zones, does the same with a second admin token, and
+// deletes that token. It lists one page of the zones, as a list of 1000 zones
+// with their records has 25 MB. The clients take different pages.
 func (l *load) adminTokenSteps(ctx context.Context) error {
 	var made tokenAnswer
+	page := rand.IntN((l.zones+zonesPerPage-1)/zonesPerPage) + 1 //nolint:gosec // only spreads the load
 	list := func(key string) request {
 		var all zoneList
-		return request{step: "admin: list zones", method: http.MethodGet, path: "/dnszone?search=" + l.prefix(), key: key,
-			status: http.StatusOK, answer: &all, check: func() error { return l.allZones(all) }}
+		return request{step: "admin: list zones", method: http.MethodGet, key: key,
+			path:   fmt.Sprintf("/dnszone?search=%s&page=%d&perPage=%d", l.prefix(), page, zonesPerPage),
+			status: http.StatusOK, answer: &all, check: func() error { return l.allZones(all, page) }}
 	}
 	if err := l.steps(ctx, list(l.admin),
 		request{step: "admin: create admin token", method: http.MethodPost, path: "/admin/api/tokens", key: l.admin,
@@ -308,7 +312,7 @@ func (l *load) failingReads(ctx context.Context) error {
 }
 
 // troubles has other errors of bunny.net, a request that is too large, and a
-// token that expires, which takes a few seconds.
+// token that expires, which takes seconds.
 func (l *load) troubles(ctx context.Context) error {
 	return errors.Join(l.quickTroubles(ctx), l.expiry(ctx))
 }
