@@ -103,7 +103,7 @@ bunny-api-proxy/
 
 ### GitHub Actions Pipeline
 
-Every pull request, and every push to `main` and `claude/**`, runs these checks, except if only documentation changed:
+Every pull request to `main`, and every push to `main` and `claude/**`, runs these checks. If only documentation changed, only number 6 runs. Pushes to `main` skip 7 and 8, because the pull request has already run them:
 1. `gofmt` check - fails if code isn't formatted
 2. `go fix` check - fails if it has something to modernise
 3. `golangci-lint` - strict linting
@@ -111,7 +111,7 @@ Every pull request, and every push to `main` and `claude/**`, runs these checks,
 5. `govulncheck` - security vulnerability check
 6. The deployment examples: syntax, start, and the allow list and rate limits of Traefik and nginx
 7. Docker build, and E2E tests with that image against mockbunny
-8. E2E tests against the real bunny.net API: only for pull requests, or started by hand
+8. E2E tests against the real bunny.net API: only for pull requests (not those of Dependabot), or started by hand
 
 ## Testing Strategy
 
@@ -263,7 +263,7 @@ The proxy limits what it keeps in memory: the size of requests, the requests tha
 | Decision | Why | Cost |
 |----------|-----|------|
 | Requests wait for their turn, instead of an error at once | Clients that try again at once would take most of the processor time | Longer waiting times. After 30 seconds, `503` |
-| The limits follow `GOMEMLIMIT` | One setting for the size of the machine | Without it, there is no maximum number of connections |
+| The limits follow `GOMEMLIMIT` | One setting for the size of the machine | Without it, there is no maximum number of connections, unless `MAX_CONNECTIONS` is set |
 | No limits per client | Behind a reverse proxy, all clients have the same address | The reverse proxy must have them |
 | Every request looks up its token in the database | A deleted token is refused at once | Some processor time per request |
 

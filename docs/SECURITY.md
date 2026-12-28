@@ -249,7 +249,7 @@ The master key comparison hashes the provided key with SHA-256 and compares it a
    - Use reverse proxy or CDN (Cloudflare) for DDoS protection
    - Limit `/admin` to your own addresses and set rate limits in the reverse proxy: [working examples](DEPLOYMENT.md#allow-list-and-rate-limiting)
    - Also stop clients that open many connections or send slowly: [what only the reverse proxy can do](#ddos-attacks--rate-limiting)
-   - Give the container a memory limit, and set `GOMEMLIMIT` with it: only then does the proxy [limit its connections](#too-many-large-or-slow-requests)
+   - Give the container a memory limit, and set `GOMEMLIMIT` with it. Without `GOMEMLIMIT` or `MAX_CONNECTIONS`, the proxy does not [limit its connections](#too-many-large-or-slow-requests)
    - Monitor for suspicious auth attempts
 
 #### Environment Configuration
@@ -589,11 +589,11 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 
 | What | Limit | Above it |
 |------|-------|----------|
-| Body of a request | 64 KiB for a scoped token, 1 MiB for an admin token. Without a valid key, the proxy reads at most the first 4 KB | `413` |
+| Body of a request | 64 KiB for a scoped token, 1 MiB for an admin token. Without a valid key, the proxy keeps at most the first 4 KB in memory | `413`, or `401` without a valid key |
 | URL and headers of a request, together | About 32 KB | `431` |
-| Time to send a request | 15 seconds. For a body above 4 KB in the DNS API, 15 seconds from the moment that the proxy starts to read it | `400`, or the connection is closed |
+| Time to send a request | 15 seconds. For a body above 4 KB in the DNS API, 15 seconds from the moment that the proxy starts to read it | An error (`400`, `401` or `499`) or no answer, and the connection is closed |
 | Time for the whole request | 30 seconds, with all calls to bunny.net | `503` or `504`, see [API.md](API.md#503-or-504) |
-| Connection without a request | 60 seconds | It is closed |
+| Connection without a request | 60 seconds after the last answer, 15 seconds for a new connection | It is closed |
 | Requests of the DNS API at the same time | 256, or fewer with a low `GOMEMLIMIT` | The others wait for their turn |
 | Bodies above 4 KB in the DNS API at the same time | 64 | The others wait |
 | Large answers of bunny.net at the same time | Depends on `GOMEMLIMIT`, see [API.md](API.md#too-many-requests-at-the-same-time) | The others wait. A single answer above 32 MiB gives `502` |
@@ -629,10 +629,10 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
 | What | nginx | Traefik |
 |------|-------|---------|
 | Requests per second and address | [`limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html), in our example | [`rateLimit`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ratelimit/), in our examples |
-| Requests at the same time per address | [`limit_conn`](https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html), **not** in our example | [`inFlightReq`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/inflightreq/), **not** in our examples |
-| Clients that send slowly | nginx reads the whole request before it passes it on (`proxy_request_buffering`, on by default), so they do not reach the proxy. [`client_header_timeout` and `client_body_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout) limit the time | Traefik waits for the headers, but passes a body on while it comes in. [`readTimeout`](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/) of the entry point limits the time (60 seconds by default in version 3) |
+| Requests at the same time per address | [`limit_conn`](https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html) with `$binary_remote_addr` as the key, **not** in our example | [`inFlightReq`](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/inflightreq/), **not** in our examples. Set its `sourceCriterion.ipStrategy` too: without it, Traefik counts all clients together, and one of them can lock out the others |
+| Clients that send slowly | nginx reads the whole request before it passes it on (`proxy_request_buffering`, on by default), so they do not reach the proxy. [`client_header_timeout` and `client_body_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout) limit the time for all headers, and the time between two parts of the body | Traefik waits for the headers, but passes a body on while it comes in. [`readTimeout`](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/) of the entry point limits the time (60 seconds by default in version 3) |
 
-These limits count requests, not connections on which no complete request has come in yet. For those, use the timeouts, a firewall, or a CDN. If many clients share one address, for example in an office, do not set the limits per address too low.
+These limits count requests, not connections on which not all headers have come in yet. For those, use the timeouts, a firewall, or a CDN. If many clients share one address, for example in an office, do not set the limits per address too low.
 
 Rate limiting is implemented at the reverse proxy layer, not in the application, because it is an infrastructure concern that is best handled by battle-tested reverse proxy tooling.
 

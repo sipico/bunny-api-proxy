@@ -225,7 +225,7 @@ You can see for yourself how much the proxy can do, and that its answers stay ri
 1. Fork this repository, and enable the workflows in the tab **Actions** of your fork.
 2. Choose a workflow there, and then **Run workflow**:
    - **Load test** runs everything on one machine, for example for 5 hours, to find slow leaks.
-   - **Load test, multiple machines** gives the proxy a machine of its own, or a part of one such as half a core with 256 MB. With `steps`, for example `64,256,1024`, it raises the number of clients until the proxy cannot keep up.
+   - **Load test, multiple machines** gives the proxy a machine of its own, or a part of one such as half a core with 256 MB. With `steps`, for example `32,128,512` clients on each client machine, it raises the number of clients step by step, to find how many the proxy can serve. Use a `duration` of `1m` and an `interval` of `10s` for that.
 3. The result is on the page of the run.
 
 [ARCHITECTURE.md](ARCHITECTURE.md#load-test) explains the settings, how to read the report, and how to run the test on your own Linux machine.

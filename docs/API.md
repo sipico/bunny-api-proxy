@@ -928,7 +928,7 @@ The URL and headers of a request are together limited to about 32 KB. The answer
 |--------|-----|------|------------------------|
 | `503`, with `Retry-After` | Both | Too many requests or connections at the same time, or the database did not answer in time: [see below](#too-many-requests-at-the-same-time) | No. Send the request again after that number of seconds |
 | `503`, without `Retry-After` | `/ready`, `/admin/ready` | The proxy cannot read its database | - |
-| `504` | DNS | The 30 seconds were over after the request had its turn, mostly because bunny.net was slow: [see below](#upstream-api-errors) | Perhaps. The message says `Nothing was changed.` or `it may have been applied` |
+| `504` | DNS | bunny.net did not answer in time, or the 30 seconds were over after the request had its turn: [see below](#upstream-api-errors) | Perhaps. The message says `Nothing was changed.` or `it may have been applied` |
 
 The admin API never answers `504`. If its 30 seconds are over, it answers `503` with the code `timeout`, and nothing was changed.
 

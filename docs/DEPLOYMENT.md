@@ -367,7 +367,7 @@ LOG_LEVEL=debug
 
 ### Which Machine Do You Need?
 
-**For normal use, the smallest size is enough.** An ACME client sends only a few requests for each certificate. The limits of our examples, half a core and 256 MB, leave plenty of room. Choose a larger size only if hundreds of clients send requests at the same time.
+**For normal use, we advise the limits of our examples: half a core and 256 MB.** That is much more than a few ACME clients need, because each sends only a few requests for a certificate. The smallest size also worked in our test, but had little memory left. Choose a larger size if more than a thousand clients send requests at the same time, or if you have zones with thousands of records.
 
 | Processor and memory limit | Settings | Most connections | Clients at the same time without errors | Right answers per second | Most memory used |
 |---|---|---|---|---|---|
@@ -378,7 +378,7 @@ LOG_LEVEL=debug
 
 How to read this table:
 
-- We measured it on 28 December 2026, with the code of commit [`ba258a0`](https://github.com/sipico/bunny-api-proxy/commit/ba258a035e15569dc38b9cb29e0ad024ef135517), one run for each size: [1/4 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343907497), [1/2 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343921007), [1 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52345500656), [4 cores](https://github.com/sipico/bunny-api-proxy/actions/runs/52345504417). Other versions can give other numbers.
+- We measured it on 28 December 2026, with the code of commit [`ba258a0`](https://github.com/sipico/bunny-api-proxy/commit/ba258a035e15569dc38b9cb29e0ad024ef135517), one run for each size, with 2 client machines, 500 zones on each and 1 minute for each step: [1/4 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343907497), [1/2 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343921007), [1 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52345500656), [4 cores](https://github.com/sipico/bunny-api-proxy/actions/runs/52345504417). Other versions can give other numbers.
 - **The numbers help you to compare sizes; they are not a promise.** The machines of GitHub differ much from each other, and so will yours. You can [run the test yourself](../README.md#load-test).
 - These clients are much busier than real ones: each sends its next request as soon as it has an answer. The number of clients was doubled or more at each step, so the real limit is somewhere between two steps.
 - The test uses mockbunny, not bunny.net. The real bunny.net can take longer to answer and has its own limits, so expect fewer answers per second.
@@ -1252,7 +1252,7 @@ services:
 | `bunny_proxy_auth_failures_total` | Counter | `reason` | Requests refused because of their key or its permissions. The reasons are [the same as in the log](#alerts-on-the-log) |
 | `bunny_proxy_info` | Gauge | `version` | Always 1. `version` is the version of the proxy |
 
-**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
+**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer, or did not send its whole request in time. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
 
 ### Key Metrics to Monitor
 
@@ -1370,7 +1370,7 @@ The log goes to standard output. Every line is one JSON object:
 - `token_id` and `token_name` say which token made the request. Requests with the bunny.net key, which only the first setup accepts, have `master_key` instead. Lines about managing tokens also name the token that was changed, as `id` or `target_token_id`.
 - `Request completed` comes once per request, also for health checks and for requests without a token. It has the path without the query. **Do not put a key into a URL**: a key that a client pastes into the path ends up in the log. `aborted` is `true` if the proxy closed the connection instead of completing the answer, for example after a crash in the middle of it; `status` is then the one already sent, or `0`.
 - `remote_addr` is the address of the connection. **Behind a reverse proxy, that is the reverse proxy**: use its own log for the addresses of your clients.
-- Status `499` means that the client disconnected before the answer. That is not a failure of the proxy or of bunny.net.
+- Status `499` means that the client disconnected before the answer, or did not send its whole request in time. That is not a failure of the proxy or of bunny.net.
 - A text of more than 500 bytes is cut off, except bodies and query parameters at level `debug`, and the stack of a panic. Line breaks and control characters are escaped, so nobody can forge a line. Read the lines with a JSON parser, and do not rely on the order of the attributes.
 - At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
 - Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
