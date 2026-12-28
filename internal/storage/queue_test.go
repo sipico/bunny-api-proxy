@@ -193,43 +193,63 @@ func TestQueueWaitEnds(t *testing.T) {
 	})
 }
 
-// TestForRequest verifies that a change is not made if its request ends before
-// it starts, and that it is completed if the request ends later.
+// endedLate is a request that ended just after its change got its turn: Done
+// did not tell the change to stop waiting.
+type endedLate struct{ context.Context }
+
+func (endedLate) Done() <-chan struct{} { return nil }
+func (endedLate) Err() error            { return context.Canceled }
+
+// TestForRequest verifies that no change is made if its request ends before the
+// change is stored: while it waits for its turn, or later, such as while another
+// process writes. The turn must be given back.
 func TestForRequest(t *testing.T) {
 	t.Parallel()
-	s, err := New(filepath.Join(t.TempDir(), "proxy.db"))
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	perm := func(zone int64) *Permission {
+		return &Permission{ZoneID: zone, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}}
 	}
-	defer func() { _ = s.Close() }()
-
-	request, end := context.WithCancel(t.Context())
-	tx, err := s.beginChange(ForRequest(t.Context(), request))
-	if err != nil {
-		t.Fatalf("beginChange: %v", err)
-	}
+	ended, end := context.WithCancel(t.Context())
 	end()
-	if _, err := insertPermission(t.Context(), tx, 1, &Permission{ZoneID: 1, AllowedActions: []string{"list_records"}, RecordTypes: []string{"TXT"}}); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a change that has started ended with its request: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Errorf("Commit: %v", err)
-	}
+	for name, request := range map[string]context.Context{"while waiting": ended, "after its turn": endedLate{t.Context()}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := New(filepath.Join(t.TempDir(), "proxy.db"))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func() { _ = s.Close() }()
+			token, err := s.CreateTokenWithPermissions(t.Context(), "acme", false, "hash", nil, []*Permission{perm(1)})
+			if err != nil {
+				t.Fatalf("CreateTokenWithPermissions: %v", err)
+			}
+			perms, err := s.GetPermissionsForToken(t.Context(), token.ID)
+			if err != nil || len(perms) != 1 {
+				t.Fatalf("%d permissions, %v", len(perms), err)
+			}
 
-	for i := range 50 { // half of them get a turn at once
-		ctx := ForRequest(t.Context(), request)
-		if _, err := s.CreateToken(ctx, "acme", false, fmt.Sprint(i)); !errors.Is(err, context.Canceled) {
-			t.Fatalf("CreateToken for a request that has ended: %v", err)
-		}
-		if _, err := s.CreateFirstAdminToken(ctx, "admin", fmt.Sprint(i)); !errors.Is(err, context.Canceled) {
-			t.Fatalf("CreateFirstAdminToken for a request that has ended: %v", err)
-		}
-		if len(s.turns) != 0 {
-			t.Fatal("the turn was not given back")
-		}
-	}
-	if tokens, err := s.ListTokens(t.Context()); err != nil || len(tokens) != 0 {
-		t.Errorf("%d tokens, %v, want none", len(tokens), err)
+			ctx := ForRequest(t.Context(), request)
+			for change, run := range map[string]func() error{
+				"create token":       func() error { _, err := s.CreateToken(ctx, "new", false, "new"); return err },
+				"create first admin": func() error { _, err := s.CreateFirstAdminToken(ctx, "admin", "admin"); return err },
+				"delete token":       func() error { return s.DeleteToken(ctx, token.ID) },
+				"add permission":     func() error { _, err := s.AddPermissionForToken(ctx, token.ID, perm(2)); return err },
+				"delete permission":  func() error { return s.RemovePermissionForToken(ctx, token.ID, perms[0].ID) },
+			} {
+				if err := run(); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s: %v, want %v", change, err, context.Canceled)
+				}
+				if len(s.turns) != 0 {
+					t.Fatalf("%s did not give its turn back", change)
+				}
+			}
+
+			if tokens, err := s.ListTokens(t.Context()); err != nil || len(tokens) != 1 {
+				t.Errorf("%d tokens, %v, want 1", len(tokens), err)
+			}
+			if perms, err := s.GetPermissionsForToken(t.Context(), token.ID); err != nil || len(perms) != 1 || perms[0].ZoneID != 1 {
+				t.Errorf("permissions %v, %v, want the one of zone 1", perms, err)
+			}
+		})
 	}
 }
 

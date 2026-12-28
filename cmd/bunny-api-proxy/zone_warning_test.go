@@ -165,6 +165,10 @@ func TestZoneWarnings_NoNeedToAsk(t *testing.T) {
 }
 
 // TestZoneWarnings_ClientGone: when the client disconnects during the check,
+// noticePause is how long the admin API waits after it has read a body, see
+// readBodyFirst in internal/admin.
+const noticePause = 10 * time.Millisecond
+
 // the check stops at once and nothing is created: nobody would have the token.
 func TestZoneWarnings_ClientGone(t *testing.T) {
 	for path, body := range map[string]string{
@@ -207,8 +211,8 @@ func TestZoneWarnings_ClientGone(t *testing.T) {
 					t.Fatalf("answer %d before the client gave up", resp.StatusCode)
 				}
 				time.Sleep(time.Minute) // everything that still runs has ended
-				if after := <-took; after != time.Second {
-					t.Errorf("the request to bunny.net ended after %v, want 1s, when the client left", after)
+				if after := <-took; after != time.Second-noticePause {
+					t.Errorf("the request to bunny.net ended after %v, want %v, when the client left", after, time.Second-noticePause)
 				}
 				if after := stored(); after != before {
 					t.Errorf("%d tokens and permissions after the client left, want %d", after, before)
@@ -247,8 +251,8 @@ func TestZoneWarnings_BunnyNotWorking(t *testing.T) {
 						t.Fatal(err)
 					}
 					wantWarnings(t, path, status, []byte(answer))
-					if after := time.Since(start); after > tc.most {
-						t.Errorf("%s: answered after %v, want at most %v", path, after, tc.most)
+					if after := time.Since(start); after > tc.most+noticePause {
+						t.Errorf("%s: answered after %v, want at most %v", path, after, tc.most+noticePause)
 					}
 				}
 			})

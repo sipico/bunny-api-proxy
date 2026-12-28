@@ -3,14 +3,16 @@ package admin
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +27,57 @@ import (
 type busyStore struct {
 	*storage.SQLiteStorage
 	wait func()
+}
+
+// slowRequest is a request that has not ended, but is slow to say so. The storage
+// asks it when its change is ready to be stored. So the change keeps the
+// database until free is closed; it closes busy when it has it.
+type slowRequest struct {
+	context.Context
+	busy, free chan struct{}
+	once       *sync.Once
+}
+
+func (r slowRequest) Err() error {
+	r.once.Do(func() { close(r.busy) })
+	<-r.free
+	return nil
+}
+
+// keepBusy starts a change that keeps the database of store busy, and returns
+// when it does. The change is finished when free is called.
+func keepBusy(t *testing.T, store *storage.SQLiteStorage) (free func()) {
+	request := slowRequest{context.Background(), make(chan struct{}), make(chan struct{}), new(sync.Once)}
+	result := make(chan error, 1)
+	go func() {
+		_, err := store.CreateToken(storage.ForRequest(context.Background(), request), "other", false, "other")
+		result <- err
+	}()
+	<-request.busy
+	return sync.OnceFunc(func() {
+		close(request.free)
+		if err := <-result; err != nil {
+			t.Errorf("the other change: %v", err)
+		}
+	})
+}
+
+// endingRequest is the context of a request that ends with err when done is
+// closed.
+type endingRequest struct {
+	context.Context
+	done chan struct{}
+	err  error
+}
+
+func (r endingRequest) Done() <-chan struct{} { return r.done }
+func (r endingRequest) Err() error {
+	select {
+	case <-r.done:
+		return r.err
+	default:
+		return nil
+	}
 }
 
 func (s *busyStore) CreateTokenWithPermissions(ctx context.Context, name string, isAdmin bool, keyHash string, expiresAt *time.Time, perms []*storage.Permission) (*storage.Token, error) {
@@ -97,22 +150,15 @@ func TestChanges_EndWhileWaiting(t *testing.T) {
 		for _, end := range []struct {
 			name   string
 			status int
-			after  func(context.Context) (context.Context, context.CancelFunc)
+			err    error // of the request, nil if it does not end
 		}{
-			{"no time left", http.StatusServiceUnavailable, func(ctx context.Context) (context.Context, context.CancelFunc) {
-				return context.WithTimeout(ctx, 500*time.Millisecond)
-			}},
-			{"client leaves", middleware.StatusClientClosedRequest, func(ctx context.Context) (context.Context, context.CancelFunc) {
-				ctx, cancel := context.WithCancel(ctx)
-				time.AfterFunc(500*time.Millisecond, cancel)
-				return ctx, cancel
-			}},
-			{"in time", 0, func(ctx context.Context) (context.Context, context.CancelFunc) { return ctx, func() {} }},
+			{"no time left", http.StatusServiceUnavailable, context.DeadlineExceeded},
+			{"client leaves", middleware.StatusClientClosedRequest, context.Canceled},
+			{"in time", 0, nil},
 		} {
 			t.Run(tc.name+", "+end.name, func(t *testing.T) {
 				t.Parallel()
-				path := filepath.Join(t.TempDir(), "proxy.db")
-				store, err := storage.New(path)
+				store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -128,30 +174,12 @@ func TestChanges_EndWhileWaiting(t *testing.T) {
 				}
 				before := content(t, store)
 
-				// Another process writes, so the change "other" cannot go on, and
-				// everything else waits for it.
-				process, err := sql.Open("sqlite", path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = process.Close() }()
-				process.SetMaxOpenConns(1)
-				other := make(chan error, 1)
+				request := endingRequest{auth.WithMasterKey(auth.WithAdmin(t.Context(), true), tc.first), make(chan struct{}), end.err}
+				waiting := make(chan func(), 1)
 				busy := &busyStore{store, func() {
-					if _, err := process.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
-						t.Error(err)
-					}
-					go func() {
-						_, err := store.CreateToken(t.Context(), "other", false, "other")
-						other <- err
-					}()
-					for { // until "other" has the connection
-						ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-						err := store.Ping(ctx)
-						cancel()
-						if err != nil {
-							return
-						}
+					waiting <- keepBusy(t, store)
+					if end.err != nil {
+						time.AfterFunc(50*time.Millisecond, func() { close(request.done) })
 					}
 				}}
 
@@ -164,29 +192,26 @@ func TestChanges_EndWhileWaiting(t *testing.T) {
 				r.Post("/api/tokens/{id}/permissions", h.HandleAddTokenPermission)
 				r.Delete("/api/tokens/{id}/permissions/{pid}", h.HandleDeleteTokenPermission)
 
-				ctx, cancel := end.after(auth.WithMasterKey(auth.WithAdmin(t.Context(), true), tc.first))
-				defer cancel()
 				w := httptest.NewRecorder()
 				answered := make(chan struct{})
 				go func() {
 					defer close(answered)
-					r.ServeHTTP(w, httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body)))
+					r.ServeHTTP(w, httptest.NewRequestWithContext(request, tc.method, tc.path, strings.NewReader(tc.body)))
 				}()
-				if end.status != 0 {
-					select {
-					case <-answered: // while the database is still busy
-					case <-time.After(3 * time.Second):
+				var free func()
+				select {
+				case free = <-waiting:
+				case <-answered:
+					t.Fatalf("status %d before the change", w.Code)
+				}
+				select {
+				case <-answered: // while the database is still busy
+				case <-time.After(map[bool]time.Duration{true: 100 * time.Millisecond, false: 10 * time.Second}[end.err == nil]):
+					if end.err != nil {
 						t.Error("no answer while the database is busy")
 					}
-				} else {
-					time.Sleep(time.Second) // longer than the others wait
 				}
-				if _, err := process.ExecContext(t.Context(), "ROLLBACK"); err != nil {
-					t.Fatal(err)
-				}
-				if err := <-other; err != nil {
-					t.Errorf("the other change: %v", err)
-				}
+				free()
 				<-answered
 
 				changed := !slices.Equal(content(t, store), before)
@@ -206,6 +231,107 @@ func TestChanges_EndWhileWaiting(t *testing.T) {
 					t.Errorf("the log says that something was changed: %s", logs.String())
 				}
 			})
+		}
+	}
+}
+
+// lookupStore calls lookup when a token is looked up by its hash or ID.
+type lookupStore struct {
+	*storage.SQLiteStorage
+	lookup func(ctx context.Context, by string)
+}
+
+func (s *lookupStore) GetTokenByHash(ctx context.Context, hash string) (*storage.Token, error) {
+	s.lookup(ctx, "hash")
+	return s.SQLiteStorage.GetTokenByHash(ctx, hash)
+}
+
+func (s *lookupStore) GetTokenByID(ctx context.Context, id int64) (*storage.Token, error) {
+	s.lookup(ctx, "ID")
+	return s.SQLiteStorage.GetTokenByID(ctx, id)
+}
+
+// TestChanges_ClientLeavesDuringLookup: a client disconnects while the proxy
+// looks up its key, or the token to change. The proxy must notice that and not
+// make the change. Before, it did not notice it as long as it had not read the
+// body.
+func TestChanges_ClientLeavesDuringLookup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, by, method, path, body string }{
+		{"create token, key", "hash", http.MethodPost, "/api/tokens", `{"name":"n","is_admin":true}`},
+		{"add permission, key", "hash", http.MethodPost, "/api/tokens/2/permissions", `{"zone_id":2,"allowed_actions":["add_record"],"record_types":["TXT"]}`},
+		{"add permission, token", "ID", http.MethodPost, "/api/tokens/2/permissions", `{"zone_id":2,"allowed_actions":["add_record"],"record_types":["TXT"]}`},
+		{"delete token, key", "hash", http.MethodDelete, "/api/tokens/2", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, err := storage.New(filepath.Join(t.TempDir(), "proxy.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			for i, name := range []string{"admin", "scoped"} {
+				if _, err := store.CreateToken(t.Context(), name, i == 0, auth.HashToken(name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := content(t, store)
+
+			lookups := make(chan struct{})
+			left := make(chan struct{})
+			lookup := &lookupStore{store, func(ctx context.Context, by string) {
+				if by != tc.by {
+					return
+				}
+				close(lookups)
+				<-left
+				if tc.by == "ID" || tc.body == "" { // the body has been read
+					select {
+					case <-ctx.Done():
+					case <-time.After(5 * time.Second):
+						t.Error("the proxy did not notice that the client left")
+					}
+				}
+			}}
+			h := NewHandler(lookup, nil, slog.New(slog.DiscardHandler))
+			h.SetBootstrapService(auth.NewBootstrapService(store, "master-key"))
+			server := httptest.NewServer(http.StripPrefix("/admin", h.NewRouter()))
+
+			client, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(client, "%s /admin%s HTTP/1.1\r\nHost: proxy\r\nAccessKey: admin\r\nContent-Length: %d\r\n\r\n%s",
+				tc.method, tc.path, len(tc.body), tc.body); err != nil {
+				t.Fatal(err)
+			}
+			<-lookups
+			_ = client.Close()
+			close(left)
+			server.Close() // waits for the request
+
+			if after := content(t, store); !slices.Equal(after, before) {
+				t.Errorf("changed for a client that had left: %v, before %v", after, before)
+			}
+		})
+	}
+}
+
+// TestReadBodyFirst verifies that the handler still gets the whole body, also a
+// large one, and the error of one that is too large.
+func TestReadBodyFirst(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	for _, size := range []int{0, 10, limit, limit + 1} {
+		body := strings.Repeat("x", size)
+		var got []byte
+		var err error
+		handler := middleware.MaxBodySize(limit)(readBodyFirst(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			got, err = io.ReadAll(r.Body)
+		})))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		if _, tooLarge := middleware.BodyTooLarge(err); tooLarge != (size > limit) || (!tooLarge && (err != nil || string(got) != body)) {
+			t.Errorf("size %d: got %d bytes, error %v", size, len(got), err)
 		}
 	}
 }
