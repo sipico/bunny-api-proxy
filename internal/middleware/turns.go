@@ -121,7 +121,7 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 func writeError(w http.ResponseWriter, status int, text string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client is gone
+	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client may be gone
 }
 
 func logNoTurn(r *http.Request, logger *slog.Logger) {
