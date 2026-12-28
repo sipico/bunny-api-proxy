@@ -64,10 +64,14 @@ type stats struct {
 	writeErr error // the first
 	steps    map[string]*histogram
 	recent   histogram // since the last call of interval
+	all      histogram // like recent, since the start
 	start    time.Time
 	since    time.Time
 	wrong    int
 	problems map[string]int // number of wrong answers per step and kind
+
+	limit      bool // with -steps: requests that fail because of too much load are no mistakes
+	unexpected int  // with limit: wrong answers for another reason, not in wrong
 }
 
 func newStats(out io.Writer) *stats {
@@ -103,6 +107,14 @@ func (s *stats) printfLocked(format string, args ...any) {
 func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if problem != nil && s.limit && !overloaded(problem) {
+		// Not the details: the log of a run on GitHub is public, and the proxy may
+		// have given an answer that it should not.
+		if s.unexpected++; s.unexpected == 1 {
+			s.printfLocked("WRONG after %.0f s, and not because of too much load. The details are not shown here.\n", time.Since(s.start).Seconds())
+		}
+		return
+	}
 	if problem != nil {
 		kind := "no answer"
 		if w, ok := errors.AsType[*wrongAnswer](problem); ok {
@@ -123,6 +135,7 @@ func (s *stats) add(step string, d time.Duration, problem error, slow bool) {
 	h.add(d)
 	if !slow {
 		s.recent.add(d)
+		s.all.add(d)
 	}
 }
 
@@ -141,6 +154,20 @@ func (s *stats) wrongCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.wrong
+}
+
+// step returns the result of a step of -steps with this number of clients.
+func (s *stats) step(clients int) stepResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := stepResult{clients: clients, failed: s.wrong, seconds: s.since.Sub(s.start).Seconds(), times: s.all}
+	for _, h := range s.steps {
+		result.right += h.count
+	}
+	for _, problem := range slices.Sorted(maps.Keys(s.problems)) {
+		s.printfLocked("%10d  %s\n", s.problems[problem], problem)
+	}
+	return result
 }
 
 // report writes the totals per step. It returns an error if an answer was
@@ -215,6 +242,7 @@ func (l *load) proxyState() string {
 	if err := lines.Err(); err != nil {
 		return err.Error()
 	}
+	l.memory = max(l.memory, values["process_resident_memory_bytes"]/(1<<20))
 	columns := make([]string, len(proxyColumns))
 	for i, c := range proxyColumns {
 		value, ok := values[c.metric]

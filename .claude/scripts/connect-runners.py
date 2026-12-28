@@ -17,6 +17,7 @@ Azure, not in Amazon's cloud): else the others cannot know where to send to.
 import itertools
 import json
 import os
+import platform
 import secrets
 import socket
 import struct
@@ -60,25 +61,28 @@ def write(name, content):
     os.rename(name + ".tmp", name)
 
 
-def choose_roles(delays, wanted, direct):
+def choose_roles(delays, wanted, direct, for_proxy=()):
     """Chooses the machines for mockbunny, the proxy, and the clients.
 
     delays[a][b] is the delay in ms from a to b; it is missing if they cannot
     reach each other. As many clients as wanted come first, then a short delay
     between the proxy and mockbunny: the proxy waits for mockbunny in nearly every
     request. Then the clients closest to the proxy. With direct there is no proxy:
-    the clients use mockbunny. Returns {} if there is no way to have even one client.
+    the clients use mockbunny. for_proxy are the machines that were started for the
+    proxy: if there are any, one of them gets it, and the others do nothing.
+    Returns {} if there is no way to have even one client.
     """
 
     def delay(a, b):
         return max(delays.get(a, {}).get(b, float("inf")), delays.get(b, {}).get(a, float("inf")))
 
     best, roles = None, {}
-    for mock, target in itertools.product(sorted(delays), repeat=2):
+    normal = [machine for machine in sorted(delays) if machine not in for_proxy]
+    for mock, target in itertools.product(normal, sorted(for_proxy) or normal):
         if (mock == target) != direct:
             continue
         between = 0 if direct else delay(mock, target)
-        clients = [c for c in delays if c not in (mock, target) and max(delay(c, target), delay(c, mock)) < float("inf")]
+        clients = [c for c in normal if c not in (mock, target) and max(delay(c, target), delay(c, mock)) < float("inf")]
         clients = sorted(clients, key=lambda c: (delay(c, target), c))[:wanted]
         if not clients or between == float("inf"):
             continue
@@ -88,7 +92,7 @@ def choose_roles(delays, wanted, direct):
     return roles
 
 
-def agree(sock, me, peers, wanted, direct):
+def agree(sock, me, peers, wanted, direct, for_proxy=()):
     """Opens the paths to all peers, and returns the roles that all agree on."""
     addresses = {tuple(peer["address"]): peer["machine"] for peer in peers}
     chooser = min([me, *addresses.values()])
@@ -104,7 +108,7 @@ def agree(sock, me, peers, wanted, direct):
         now = time.monotonic()
         if me == chooser and roles is None and now > start + CHOOSE_AFTER:
             reached = {me, *delays[me]}
-            roles = choose_roles({machine: row for machine, row in delays.items() if machine in reached}, wanted, direct)
+            roles = choose_roles({machine: row for machine, row in delays.items() if machine in reached}, wanted, direct, for_proxy)
         if now >= send_at:
             send_at = now + 0.3
             for address in addresses:
@@ -143,14 +147,17 @@ def main():
     print("Same public port for all destinations:", reachable, flush=True)
     with open("wg.pub") as file:
         key = file.read().strip()
-    write("info.json", {"machine": me, "reachable": reachable, "address": seen[0] if seen else None, "key": key})
+    write("info.json", {"machine": me, "reachable": reachable, "address": seen[0] if seen else None, "key": key, "processor": platform.machine()})
 
     while not os.path.exists("peers.json"):
         public_address(sock, STUN_SERVERS[0])  # NAT forgets a port that is not used
         time.sleep(3)
     with open("peers.json") as file:
-        peers = [peer for peer in json.load(file) if peer["reachable"] and peer["machine"] != me]
-    roles = agree(sock, me, peers, wanted, direct) if reachable else {}
+        machines = json.load(file)
+    # ARM machines are started only for the proxy
+    for_proxy = [machine["machine"] for machine in machines if machine["processor"] == "aarch64"]
+    peers = [machine for machine in machines if machine["reachable"] and machine["machine"] != me]
+    roles = agree(sock, me, peers, wanted, direct, for_proxy) if reachable else {}
     sock.close()  # WireGuard needs the port
     write("roles.json", roles)
 

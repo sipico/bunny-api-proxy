@@ -268,6 +268,98 @@ func TestRun_SetupFails(t *testing.T) {
 	}
 }
 
+// stepLine is a line of the table of -steps, with these last columns.
+func stepLine(clients int, failed, recovered string) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`(?m)^step %d +\d+ +\d+ +[\d.]+ +[\d.]+ +[\d.]+ +%s +\d+ +%s$`, clients, failed, recovered))
+}
+
+// startCrowded starts something before the proxy that answers 503 if there are
+// more than 20 requests at the same time, and then calls full.
+func startCrowded(t *testing.T, proxy string, full func(http.ResponseWriter)) string {
+	t.Helper()
+	target, err := url.Parse(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	forward.ErrorLog = log.New(io.Discard, "", 0) // clients that leave early
+	var now atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer now.Add(-1)
+		if now.Add(1) > 20 {
+			full(w)
+			return
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestRun_Steps(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	crowded := startCrowded(t, proxy, func(w http.ResponseWriter) { http.Error(w, "too busy", http.StatusServiceUnavailable) })
+	code, out := runClient(t, "-proxy", crowded, "-mock", mock, "-metrics", metrics, "-steps", "2,60", "-recovery", "2s")
+	if code != 0 || !stepLine(2, "0", `\d+\.\d`).MatchString(out) || !stepLine(60, `[1-9]\d*`, `\d+\.\d`).MatchString(out) {
+		t.Errorf("exit code %d:\n%s", code, out)
+	}
+}
+
+// An answer that does not come from too much load is a mistake, also in a run
+// with -steps. The details are not in the output, because that can be public.
+func TestRun_StepsFindMistakes(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	crowded := startCrowded(t, proxy, func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"secret":1}`)) })
+	code, out := runClient(t, "-proxy", crowded, "-mock", mock, "-metrics", metrics, "-steps", "60", "-recovery", "2s")
+	if code != 1 || !strings.Contains(out, "not because of too much load") || strings.Contains(out, "secret") || strings.Contains(out, "instead of") {
+		t.Errorf("exit code %d:\n%s", code, out)
+	}
+}
+
+// When the proxy has ended, the steps after that make no sense.
+func TestRun_StepsNoRecovery(t *testing.T) {
+	mock := startMock(t)
+	proxy, metrics := startProxy(t, mock)
+	var requests atomic.Int64
+	broken := startBroken(t, proxy, func(r *http.Request, _ string) {
+		if requests.Add(1) > 500 {
+			r.URL.Host = "127.0.0.1:1" // nothing there: the answer is 502
+		}
+	}, nil)
+	code, out := runClient(t, "-proxy", broken, "-mock", mock, "-metrics", metrics, "-steps", "8,9", "-recovery", "1s")
+	if code != 0 || !stepLine(8, `[1-9]\d*`, "never").MatchString(out) || strings.Contains(out, "step 9") {
+		t.Errorf("exit code %d:\n%s", code, out)
+	}
+}
+
+func TestStepList(t *testing.T) {
+	var s stepList
+	if err := s.Set("64, 256,1024"); err != nil || !slices.Equal(s, []int{64, 256, 1024}) {
+		t.Errorf("got %v, %v", s, err)
+	}
+	for _, text := range []string{"", "0", "64,", "64,-1", "many"} {
+		if err := s.Set(text); err == nil {
+			t.Errorf("%q is accepted", text)
+		}
+	}
+}
+
+func TestOverloaded(t *testing.T) {
+	for kind, expected := range map[string]bool{
+		"status 503 instead of 200": true, "status 504 instead of 200": true, "status 429 instead of 200": true,
+		"status 200 instead of 403": false, "status 404 instead of 204": false, "another zone": false,
+	} {
+		if got := overloaded(&wrongAnswer{kind, ""}); got != expected {
+			t.Errorf("%s: got %v", kind, got)
+		}
+	}
+	if !overloaded(io.ErrUnexpectedEOF) {
+		t.Error("no answer: got false")
+	}
+}
+
 func TestRun_StoppedBeforeStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()

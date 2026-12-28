@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +34,8 @@ import (
 type options struct {
 	proxy, mock, metrics, key string
 	startFile                 string
+	ramp                      stepList
+	recovery                  time.Duration
 	direct                    bool
 	workers, zones, records   int
 	rate                      float64
@@ -66,11 +69,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&o.mockPID, "mock-pid", 0, "process ID of mockbunny, to show its use of the processor and its memory")
 	fs.DurationVar(&o.interval, "interval", 10*time.Second, "time between two lines of the report")
 	fs.StringVar(&o.startFile, "start-file", "", "after the setup, wait until this file exists: to start several load clients at the same time")
+	fs.Var(&o.ramp, "steps", "instead of -workers: numbers of clients, for example 64,256,1024, each for the -duration, to find how many the proxy can serve")
+	fs.DurationVar(&o.recovery, "recovery", 45*time.Second, "with -steps: how long the proxy gets after each step to answer normally again")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if o.workers < 1 || o.zones < 2 || o.zones > maxZones || o.records < 0 || o.records > maxRecords || o.rate < 0 || o.duration <= 0 || o.interval <= 0 {
-		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -duration and -interval must be above 0, -rate not below 0, -records from 0 to", maxRecords, "and -zones from 2 to", maxZones) //nolint:errcheck // nothing to do if stderr fails
+	if len(o.ramp) > 0 {
+		o.workers = slices.Max(o.ramp)
+	}
+	if o.workers < 1 || o.zones < 2 || o.zones > maxZones || o.records < 0 || o.records > maxRecords || o.rate < 0 || o.duration <= 0 || o.interval <= 0 || o.recovery <= 0 {
+		_, _ = fmt.Fprintln(stderr, "loadclient: -workers, -duration, -interval and -recovery must be above 0, -rate not below 0, -records from 0 to", maxRecords, "and -zones from 2 to", maxZones) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
 	if o.workers > o.zones*maxPerZone {
@@ -94,8 +102,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 2
 	}
-	l.drive(ctx)
-	if err := l.stats.report(); err != nil {
+	var err error
+	if len(l.ramp) > 0 {
+		err = l.findLimit(ctx)
+	} else {
+		l.drive(ctx)
+		err = l.stats.report()
+	}
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "loadclient:", err) //nolint:errcheck // nothing to do if stderr fails
 		return 1
 	}
@@ -122,6 +136,8 @@ type load struct {
 	limited zone   // mockbunny answers 429
 	failing zone   // mockbunny answers 503
 	zone    []zone
+
+	memory float64 // the most that the proxy used since the start of the step, in MB
 }
 
 // waitForStart waits until the file of -start-file exists.

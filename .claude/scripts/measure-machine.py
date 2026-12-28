@@ -111,6 +111,48 @@ def read_client(path):
     return statistics.mean(float(rate) for rate, _ in lines), statistics.median(float(p50) for _, p50 in lines)
 
 
+STEP = ["clients", "right", "speed", "p50", "p99", "max", "failed", "memory", "recovered"]
+
+
+def read_steps(path):
+    """Returns the lines "step ..." at the end of a load client with -steps."""
+    lines = re.findall(r"^step (\d.*)$", path.read_text(), re.MULTILINE) if path.exists() else []
+    return [{name: float("inf") if value == "never" else float(value) for name, value in zip(STEP, line.split())} for line in lines]
+
+
+def add_up(all_steps):
+    """Makes one list of steps from those of each client machine."""
+    result = []
+    for lines in zip(*all_steps):
+        step = {name: max(line[name] for line in lines) for name in STEP}
+        for name in ("clients", "right", "speed", "failed"):
+            step[name] = sum(line[name] for line in lines)
+        step["percent"] = 100 * step["failed"] / max(step["right"] + step["failed"], 1)
+        result.append(step)
+    return result
+
+
+def conclude_steps(steps, no_memory):
+    """Says in words what the breaking point of the proxy is."""
+    best = max(steps, key=lambda step: step["speed"])
+    text = [f"The most right answers per second were {best['speed']:.0f}, with {best['clients']:.0f} clients."]
+    good = [step for step in steps if step["failed"] == 0]
+    if bad := next((step for step in steps if step["failed"] > 0), None):
+        if good and good[0] is steps[0]:
+            last = steps[steps.index(bad) - 1]
+            text.append(f"With up to {last['clients']:.0f} clients, all answers were right.")
+        text.append(f"With {bad['clients']:.0f} clients, {bad['percent']:.1f}% of the requests failed.")
+    else:
+        text.append(f"All answers were right, up to {steps[-1]['clients']:.0f} clients: the breaking point is higher.")
+    if no_memory:
+        text.append(f"With {steps[-1]['clients']:.0f} clients, the proxy was stopped for lack of memory.")
+    elif steps[-1]["recovered"] == float("inf"):
+        text.append(f"After {steps[-1]['clients']:.0f} clients, the proxy did not answer normally again in time.")
+    else:
+        text.append(f"The proxy recovered after each step, within {max(step['recovered'] for step in steps):.0f} seconds.")
+    return " ".join(text)
+
+
 def conclude(machines, limits, clients, delays, missing):
     """Says in words what limited the speed.
 
@@ -147,12 +189,15 @@ def conclude(machines, limits, clients, delays, missing):
 def report(directory):
     """Reads the artifacts load-test-<attempt>-<machine>-<role>."""
     rows, tunnels, machines, limits, missing = [], [], [], [], []
-    clients, delays, mock = {}, {}, None
+    clients, delays, mock, all_steps, group = {}, {}, None, [], ""
     for path in sorted(pathlib.Path(directory).glob("load-test-*-*-*"), key=lambda path: path.name.split("-")[3]):
         number, role = path.name.split("-")[3:5]
         name = f"{number}: {NAMES.get(role, role)}"
         if role == "client" and (client := read_client(path / "result.txt")):
             clients[number] = client
+            all_steps.append(read_steps(path / "result.txt"))
+        if role == "proxy" and (path / "group.txt").exists():
+            group = (path / "group.txt").read_text()
         if role == "mock":
             mock = number
         if not (path / "busiest.json").exists():
@@ -183,6 +228,16 @@ def report(directory):
         for line in lines:
             print("|" + "|".join(line) + "|")
         print()
+
+    if steps := add_up(all_steps):
+        print("### Breaking point of the proxy\n")
+        print(conclude_steps(steps, "LACK OF MEMORY" in group) + "\n")
+        print(group.replace("\n", "\n\n"))
+        table(["Clients", "Right answers per second", "Half of them within, ms", "99% within, ms", "Slowest, ms", "Failed", "Failed %",
+               "Memory of the proxy, MB", "Normal again after, s"],
+              [["%.0f" % step[name] for name in ("clients", "speed", "p50", "p99", "max", "failed")] + ["%.1f" % step["percent"], "%.0f" % step["memory"],
+               "never" if step["recovered"] == float("inf") else "%.1f" % step["recovered"]] for step in steps])
+        print("The times are of the slowest client machine. Memory is that of the program, as far as it could still tell.\n")
 
     print("### What was the limit?\n")
     print(conclude(machines, limits, clients, delays, missing) + "\n")

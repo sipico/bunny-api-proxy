@@ -82,7 +82,7 @@ connect() {
     tail -1 paths.log
   fi
   if [ "$usable" -lt 3 ] || { [ "$(jq -c . roles.json)" = "{}" ] && jq -e --argjson me "$machine" 'map(select(.reachable))[0].machine == $me' peers.json > /dev/null; }; then
-    echo "::error::Fewer than 3 machines can reach each other. Use \"Re-run all jobs\": GitHub then gives other machines."
+    echo "::error::Not enough machines can reach each other: at least one for mockbunny, one for the proxy, and one for a client. Use \"Re-run all jobs\": GitHub then gives other machines."
     return 1
   fi
   mock=$(jq -r '.mock // empty' roles.json)
