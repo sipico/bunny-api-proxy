@@ -245,6 +245,10 @@ func internalError(w http.ResponseWriter, r *http.Request, msg string, err error
 		return
 	}
 	logging.FromContext(r.Context(), slog.Default()).Error(msg, "error", err)
+	if text, late := middleware.OutOfTime(w, err); late {
+		writeJSONError(w, http.StatusServiceUnavailable, text)
+		return
+	}
 	writeJSONError(w, http.StatusInternalServerError, "internal error")
 }
 

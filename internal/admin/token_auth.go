@@ -112,12 +112,17 @@ func (h *Handler) TokenAuthMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// authError logs a failure of the storage and answers 500.
+// authError logs a failure of the storage and answers 500, or 503 if there was no
+// time left, see middleware.OutOfTime.
 func (h *Handler) authError(w http.ResponseWriter, r *http.Request, msg string, err error) {
 	if middleware.ClientGone(w, r, h.logger, err) {
 		return
 	}
 	h.log(r.Context()).Error(msg, "error", err)
+	if text, late := middleware.OutOfTime(w, err); late {
+		WriteError(w, http.StatusServiceUnavailable, ErrCodeTimeout, text)
+		return
+	}
 	WriteError(w, http.StatusInternalServerError, ErrCodeInternalError, "Internal error")
 }
 
