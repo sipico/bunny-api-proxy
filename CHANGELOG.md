@@ -1,26 +1,113 @@
 # Changelog
 
-## Unreleased
+## Release 2026.12.2
 
-### Features
-- **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [docs/API.md](docs/API.md#record-names).
+**Release Date:** December 29, 2026
 
-**A field that does not exist is refused** in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`, with `400` and the name of the field. The same is true for a field that is there twice, and for anything after the JSON object. Before, a typo such as `record_name` was ignored, and the token had more access than intended. **Scripts that send an extra field to these endpoints now get `400`: remove the field.**
+This release can limit a scoped token to certain record names, logs which token did what, and handles many requests at the same time much better. It also fixes a security problem with deleted admin tokens. Some answers, log lines and metrics changed: see **Upgrading**.
 
-**If you use the proxy with the bunny.net key and never made a token, create an admin token.** Without one, every other request with that key now gets `403`, see "Extra safety measure" below. The answer says how to create the token.
+### Upgrading
+What you may have to do. The sections below say more.
 
-**A database that this version has opened cannot be used by an older release.** The proxy writes a backup before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations).
+**Everyone**
+- **Make a backup.** An older release cannot use a database that this version has opened. The proxy also writes a backup itself before it changes the database, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#database-migrations). Restoring a backup makes tokens work again that you deleted after it was made: [what to do then](docs/DEPLOYMENT.md#recovery-procedure).
+
+**If this is about you**
+- **You deleted an admin token because it was leaked:** look for tokens (`GET /admin/api/tokens`) and permissions (`GET /admin/api/tokens/{id}`) that you did not create. See [Security](#security).
+- **You use the proxy with the bunny.net key and never made a token:** create an admin token. Without one, every other request with that key gets `403`, and the answer says how to create the token.
+- **You have dashboards or alerts on the metrics:** the label `status` is now the code. An alert with the old text stays silent. If you copied our example alerts, replace them. See [Metrics](#metrics).
+- **You have alerts or scripts that read the log:** see the table under [Logging](#logging).
+- **You copied our example files for Docker Compose or Kubernetes:** add `GOGC` and `GOMEMLIMIT`, see [Memory](docs/DEPLOYMENT.md#memory). If you allow less than one processor core, also add `GOMAXPROCS=1`, see [Processor](docs/DEPLOYMENT.md#processor).
+- **You make backups on Kubernetes:** check them. The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. The guide has [new steps](docs/DEPLOYMENT.md#backup-procedure) for backup, restore and going back.
+- **You go back to an older release on Kubernetes:** name the old version. `kubectl rollout undo` can start the new version again if the old image was `latest`. See [DEPLOYMENT.md](docs/DEPLOYMENT.md#kubernetes-upgrade).
+
+**Scripts that use the admin API**
+- **An unknown field gives `400`** with its name, in `POST /admin/api/tokens` and `POST /admin/api/tokens/{id}/permissions`. Remove such fields. The same is true for a field that is there twice, and for anything after the JSON object. Before, a typo such as `record_name` was ignored, and the token had more access than intended.
+- **The permissions of a token have the documented names** in `GET /admin/api/whoami` and `GET /admin/api/tokens/{id}`, as they already had in `POST /admin/api/tokens/{id}/permissions`:
+
+  | Before | Now |
+  |--------|-----|
+  | `ID` | `id` |
+  | `ZoneID` | `zone_id` |
+  | `AllowedActions` | `allowed_actions` |
+  | `RecordTypes` | `record_types` |
+  | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
+  | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
+- **A missing, invalid or expired key gets an answer in JSON**, like all other errors. The status codes are the same:
+
+  | Before (plain text) | Now |
+  |--------|-----|
+  | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
+  | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
+
+### Added
+- **A scoped token can be limited to record names** with the new optional field `record_names`, for example `["_acme-challenge", "_acme-challenge.*"]` for an ACME client. The token cannot see, change or delete other records, such as the `TXT` records for mail. Existing tokens keep working without a limit; to limit one, replace its permission or make a new token. See [API.md](docs/API.md#record-names).
+- **The setting `MAX_CONNECTIONS`** for the maximum number of connections, see [Speed, memory and limits](#speed-memory-and-limits).
+- **Two example alerts about refused requests**, see [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example).
+- **New documentation:** [which tools work with the proxy](docs/TOOLS.md) and [which machine you need](docs/DEPLOYMENT.md#which-machine-do-you-need).
+
+### Security
+- **Deleting a token now also stops its requests that are still running** ([#563](https://github.com/sipico/bunny-api-proxy/issues/563), all earlier releases). The proxy checked a token only at the start of a request. Someone with a stolen admin token could keep a request open, and still create a new admin token with it up to 15 seconds after the stolen one was deleted. Any deleted token could also finish a change in the DNS that had already started, within 30 seconds. Now the token is checked again when the change is made, also whether it has expired and still has its permission.
+- **Response times no longer say whether a hidden record matches a search.** `GET /dnszone/{zoneID}/records` never showed hidden records to a scoped token, but took slightly longer if there were any: less than 0.1 ms for one record. By trying many texts, a token could in theory find out their names and values, and estimate how many there are of a type. Now the proxy searches itself for scoped tokens, with the same result as bunny.net, and what it asks bunny.net for no longer depends on a `type` with hidden records. Roughly how many records a zone has can still be guessed, see [SECURITY.md](docs/SECURITY.md#timing-attacks-on-hidden-records).
+- **An error message no longer shows internal addresses** ([#634](https://github.com/sipico/bunny-api-proxy/issues/634), also in 2026.12.1). If a scoped token added or updated a record and the body did not arrive within 15 seconds, the answer had the IP addresses and ports of both ends of the connection, for example those of the proxy and the reverse proxy in Docker. It had no keys, records or addresses of other clients. Now the reason is only in the log.
+- **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
+- **Debug logs also hide the environment variables of edge scripts in an unusual form**: if a client writes the name with escaped characters, or sends something other than a list. Only the level `debug` logs bodies.
+
+Extra safety, not known leaks:
+- **Before the first admin token exists, the bunny.net key can only be used for the first setup**, that is for `POST /admin/api/tokens` and `GET /admin/api/whoami`. All other requests with it, also to the DNS API, get `403` with the code `no_admin_token_exists`. Whoever has the key can use bunny.net directly, so this is defense in depth. Nothing changes once there is an admin token.
+- **The proxy's bunny.net key is replaced by `[REDACTED]` in error texts of bunny.net** before they go to a client. There is no sign that bunny.net ever repeats a key.
+- **The proxy checks that an answer of bunny.net is about what was asked for** ([#548](https://github.com/sipico/bunny-api-proxy/issues/548)). We have never seen bunny.net send a wrong one. If the answer has another zone, or if a scoped token adds or updates a record and the answer has one that the token may not see, the client now gets `502`. A record without a type is no longer read as an `A` record.
+
+### Fixed
+- **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1, adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. Updates with bunny.net's own CLI had the same problem. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. See [API.md](docs/API.md).
+- **A list of more than 100,000 records is no longer cut off without an error** (`GET /dnszone/{zoneID}/records`). Now the list is complete, or the answer is `504` if reading it takes longer than 30 seconds. This only concerns accounts with a higher limit than bunny.net's default of 5,000 records per zone.
+- **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
+- **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
+- **A token is stored with all of its permissions or not at all.** If a client disconnected while it created a token, a token with only some of them, or none, could stay behind. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
+- **A change of a token or permission is not made anymore after its client has got no answer.** With very many requests at the same time, such a change could wait for the database without a limit, also when its client had left, and was then made. A new token was then stored, but nobody received its value. Now a change that is not stored yet when its 30 seconds are over gets `503`, and nothing is changed. The same is true if the proxy notices before that moment that the client has disconnected. If the connection breaks at the moment of the change itself, it may still have been made: [API.md](docs/API.md#changes-without-an-answer) says how to check and correct that.
+- **`/ready` answers `503` if the proxy cannot read the tokens in its database**, for example because the file is damaged. It said `ok`, while every request with a token failed.
+- **A client that sends its request too slowly is told so.** If the body does not arrive within 15 seconds, the answer is now `400` with `failed to read request body`, also from the admin API. ([#636](https://github.com/sipico/bunny-api-proxy/issues/636), [#638](https://github.com/sipico/bunny-api-proxy/issues/638))
+- **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
+
+### Speed, memory and limits
+A few ACME clients will not notice the new limits.
+
+**New limits**
+
+| Limit | Value | Above it |
+|--------|-----|-----|
+| Body of a request with a scoped token | 64 KiB (65,536 bytes). It was 1 MiB, as it still is for admin tokens | `413` |
+| Connections | 2,048 with the `GOMEMLIMIT=200MiB` of the examples. `MAX_CONNECTIONS` changes it. Without both there is no maximum, as before | The connection that has waited longest for a request is closed. If all are busy, new ones get `503`; `/health` and `/ready` still work |
+| Requests that the DNS API works on at the same time | 256, or 200 with `GOMEMLIMIT=200MiB` | The others wait for their turn, and get `503` if their 30 seconds are over before that. The log then says `no time left: too many requests at the same time` (`WARN`) |
+| Large zones that are read at the same time | Fewer with less memory (`GOMEMLIMIT`) | The other requests for large zones wait, and get `503` if their 30 seconds are over before that |
+
+- **After each such `503`, nothing was changed.** It has a `Retry-After` header, and the client can try again. See [API.md](docs/API.md#too-many-requests-at-the-same-time) and [DEPLOYMENT.md](docs/DEPLOYMENT.md#memory).
+- The same `503` now comes instead of `500` if the time is over before the proxy has looked up the token, for example because the database hangs. The admin API gives the code `timeout`, also if the time is over at a later lookup, or before it starts to change a token or permission.
+- 64 KiB is enough for normal use: a scoped token sends one record per request, and bunny.net allows at most 4,000 characters in a TXT record.
+
+**Many requests at the same time**
+- **Single requests no longer fail by bad luck.** The proxy uses its database for one request at a time, and now serves the others in the order in which they came. Before, it picked one at random, so a few waited until their 30 seconds were over and got `500` or `504`. We tested this with up to 16,384 clients; with still more, all requests can become too slow.
+- **`/ready` no longer waits behind all other requests**, so a busy proxy is not taken for a broken one.
+- **The proxy is much faster on a small machine**, because it no longer starts thousands of requests at once and then uses most of its processor time to clean up memory. A token is checked when it is the turn of its request.
+- **Over HTTP/1.1, a busy proxy now reuses its connections to bunny.net.** Before, it kept only two unused ones. That can make requests slower, and under extreme load the proxy could run out of ports and answer `502`. We did not measure whether bunny.net uses HTTP/1.1 or HTTP/2, which does not have this problem.
+
+**Less processor time and memory**
+- **Processor:** the proxy reads the text of bunny.net's answers once instead of up to three times. That takes more than a third less processor time, and made it about 15% faster in our load test. It also prepares its database queries only once, and many tokens no longer make every request slower. Every request still looks up its token in the database, so a deleted token is refused at once, as before.
+- **Memory:** the proxy reads answers of bunny.net above 1 MB, and writes all of its own, in parts. For a scoped token, it no longer has all records of the zone in memory together. To add, change or delete a record, such a token does not wait for the memory that large zones need. An answer above 32 MiB still gives `502`.
+- **The example files set `GOGC` and `GOMEMLIMIT`**, two settings of Go that make the proxy faster and keep its memory under the limit of 256 MB. Without them, it reached that limit with about 2,000 clients at the same time, and could be stopped.
+- **The example files set `GOMAXPROCS=1`**, because they allow half a processor core. In our tests, the proxy then answered 3 to 15% more requests. Do not add it if you allow one core or more.
 
 ### Logging
 - **The log says which token did what.** All lines of a request now have `request_id`, `token_id` and `token_name`, also warnings and errors. Before, no line said which token changed a record. The setup with the bunny.net key has `master_key` instead of a token.
 - **Requests with a missing, invalid or expired key, and requests that a token may not do, are logged** at level `WARN` with a `reason`. In the DNS API they were not logged at all. [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerts-on-the-log) says how to alert on them.
 - **Every line is JSON.** One line per request was coloured plain text and ignored the log level. Errors that end the proxy were plain text too.
 - **A client that disconnects no longer looks like a failure of bunny.net.** It was logged as `bunny.net unreachable` at level `ERROR` and counted as status `502`.
-- **Changes of records with an unknown result are logged** as `change not confirmed` at level `WARN`, with the token: for example if the client disconnects or bunny.net does not answer. Changes of tokens and permissions are now completed if the client disconnects, so that the log always says what happened.
-- **Not even a part of a token or key is logged.** At level `debug`, the last four characters were visible, and for bunny.net's key also the first four.
+- **Changes of records with an unknown result are logged** as `change not confirmed` at level `WARN`, with the token: for example if the client disconnects or bunny.net does not answer. A change of a token or permission that has started is completed if the client disconnects, so that the log always says what happened.
 - **The text of an error from bunny.net is only in the log at level `debug`**, without the proxy's bunny.net key. bunny.net, or a gateway, can repeat a request in it, with the values of records. Where the proxy logs such an error at another level, the line has the status or `error_key`. A 4xx answer that is passed on to the client has no line of its own, only the status in `Bunny API call` and `Request completed`.
-- Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
 - **The log says why `/ready` or `/admin/ready` answers `503`**: `database unavailable` (`ERROR`) with the reason, once and not for every check, and `database available again` (`INFO`) when it works. The answers are the same as before.
+- **A body that arrives too slowly is logged** as `the request body did not arrive in time` (`INFO`). At level `debug`, which reads the body of every request with a valid key for the log, `Failed to read request body` now has level `DEBUG` instead of `ERROR`, because it is not a failure of the proxy.
+- Long texts are cut off after 500 bytes, so that a request without a token cannot write long lines.
+- `/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
 
 **If you have alerts or scripts that read the log, check these changes.** Message texts that are not in the list are the same.
 
@@ -50,16 +137,8 @@
 
 New messages: `could not read the request body`, `the request body did not arrive in time`, `bunny.net key used for something other than the first setup`, `authentication failed` (DNS API), `missing admin token`, `permission denied`, `change not confirmed`. If the database fails, the DNS API now logs `failed to check bootstrap state`, `failed to look up the token` or `failed to get permissions` (`ERROR`). `invalid admin token attempt`, `expired token used`, `record type not permitted for this token` and `master API key used after bootstrap; ...` keep their text and get the new attributes.
 
-`/health`, `/ready` and unknown paths now also answer with an `X-Request-ID` header.
-
-### Security
-- **Deleting a token now also stops its requests that are still running.** The proxy checked a token only at the start of a request. Someone with a stolen admin token could keep a request open, and still create a new admin token with it up to 15 seconds after the stolen one was deleted. Any deleted token could also finish a change in the DNS that had already started, within 30 seconds. Now the token is checked again when the change is made, also whether it has expired and still has its permission. All earlier releases have this problem. **If you ever deleted an admin token because it was leaked, look for tokens (`GET /admin/api/tokens`) and permissions (`GET /admin/api/tokens/{id}`) that you did not create.** ([#563](https://github.com/sipico/bunny-api-proxy/issues/563))
-- **Response times no longer say whether a hidden record matches a search.** For `GET /dnszone/{zoneID}/records`, the proxy passed the `search` and `type` of a scoped token to bunny.net and removed hidden records from the answer. The answer never showed them, but it took slightly longer if there were any: less than 0.1 ms for one record. By trying many texts, a token could in theory find out names and values of hidden records. In the same way, it could estimate how many hidden records of a type there are. Now the proxy searches itself for scoped tokens, with the same result as bunny.net, and what it asks bunny.net for no longer depends on a `type` with hidden records. Roughly how many records a zone has can still be guessed, see [SECURITY.md](docs/SECURITY.md#timing-attacks-on-hidden-records).
-- **Debug logs also hide the environment variables of edge scripts in an unusual form**: if a client writes the name with escaped characters, or sends something other than a list. Only the level `debug` logs bodies.
-- **An error message no longer shows internal addresses.** If a scoped token added or updated a record and the body of the request did not arrive within 15 seconds, the answer contained the IP addresses and ports of both ends of the connection, for example those of the proxy and the reverse proxy in Docker. It had no keys, records or addresses of other clients. Now the answer never contains the reason. It is only `failed to read request body`, and the log has the reason: `the request body did not arrive in time` (`INFO`). Release 2026.12.1 has this problem. ([#634](https://github.com/sipico/bunny-api-proxy/issues/634))
-
 ### Metrics
-- **Change your dashboards and alerts: the label `status` is now the status code**, `502` instead of `Bad Gateway`. A query with the old text finds nothing and gives no error, so an alert stays silent. This is about `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds`:
+- **The label `status` is now the status code**, `502` instead of `Bad Gateway`. A query with the old text finds nothing and gives no error. This is about `bunny_proxy_requests_total` and `bunny_proxy_request_duration_seconds`:
 
   | Before | Now |
   |--------|-----|
@@ -71,54 +150,7 @@ New messages: `could not read the request body`, `the request body did not arriv
   For a graph that also shows the time before the upgrade, use both: `status=~"Bad Gateway|502"`.
 - **`bunny_proxy_auth_failures_total` now counts.** It never did. It counts every request that is refused because of its key or its permissions, by the same `reason` as in the log.
 - **`bunny_proxy_info` has the version of the proxy.** It always said `1.0.0`.
-- **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) use metrics that exist.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. If you copied them, replace them. `HighErrorRate` now also fires when one short run of a certificate client fails. Prometheus cannot see the first errors of a kind after a start of the proxy, so also alert on level `ERROR` in the log. There are two new alerts about refused requests.
-
-### Fixes
-- **A client that sends its request too slowly is told so.** If the body of a request does not arrive within 15 seconds, the answer is now `400` with `failed to read request body`, also from the admin API, and the log says `the request body did not arrive in time` (`INFO`). The same is true at log level `debug`, which reads the body of every request with a valid key for the log. There, `Failed to read request body` now has level `DEBUG` instead of `ERROR`, because it is not a failure of the proxy. ([#636](https://github.com/sipico/bunny-api-proxy/issues/636), [#638](https://github.com/sipico/bunny-api-proxy/issues/638))
-- **With thousands of requests at the same time, single requests no longer fail by bad luck.** The proxy uses its database for one request at a time, and now serves the others in the order in which they came. Before, it picked one at random, so a few waited until their 30 seconds were over and got `500` or `504`, while newer ones were answered. We tested this with up to 16,384 clients; with still more, all requests can become too slow. `/ready` no longer waits behind all other requests, so a busy proxy is not taken for a broken one. With a few clients at a time, nothing changes.
-- **A change of a token or permission is not made anymore after its client has got no answer.** With very many requests at the same time, such a change could wait for the database without a limit, also when its client had left, and was then made. A new token was stored, but nobody received its value. Now a change that is not stored yet when its 30 seconds are over gets `503`, and nothing is changed. The same is true if the proxy notices before that moment that the client has disconnected. If the connection breaks at the moment of the change itself, it may still have been made: [docs/API.md](docs/API.md#changes-without-an-answer) says how to check and correct that.
-- **The proxy needs less processor time per request**, because it no longer prepares the same database queries again for each one. Every request still looks up its token in the database, so a deleted token is refused at once, as before.
-- **The example files for Docker Compose and Kubernetes also set `GOMAXPROCS=1`**, because they allow half a processor core. In our tests, the proxy then answered 3 to 15% more requests. If you copied a file and allow one core or more, do not add it. See [DEPLOYMENT.md](docs/DEPLOYMENT.md#processor).
-- **The example files for Docker Compose and Kubernetes set `GOGC` and `GOMEMLIMIT`**, two settings of Go that make the proxy faster and keep its memory under the limit of 256 MB. Without them, the proxy reached that limit with about 2,000 clients at the same time, and could be stopped. **If you copied these files, add both settings:** see [DEPLOYMENT.md](docs/DEPLOYMENT.md#memory).
-- **With thousands of requests at the same time, the proxy is much faster on a small machine.** The DNS API now works on at most 256 requests at the same time (200 with the `GOMEMLIMIT=200MiB` of the examples), and the others wait for their turn. Before, it started all at once, and then used most of its processor time to clean up memory. A token is checked when it is the turn of its request. If the 30 seconds of a request are over before that, it gets `503` with `Retry-After`, nothing was changed, and the log says `no time left: too many requests at the same time` (`WARN`). See [API.md](docs/API.md#too-many-requests-at-the-same-time).
-- **Large zones and lists need much less memory.** The proxy had the whole text of an answer of bunny.net in memory, and then the whole text of its own answer. It now reads answers above 1 MB, and writes all of its own, in parts. The less memory there is (`GOMEMLIMIT`), the fewer large zones it reads at the same time; the other requests for them wait. An answer above 32 MiB still gives `502`. See [API.md](docs/API.md#too-many-requests-at-the-same-time).
-- **A scoped token needs less memory with a large zone.** The proxy reads the whole zone to find the records that the token may see or change, but no longer has the others in memory together. To add, change or delete a record, it does not wait for the memory that large zones need.
-- **Over HTTP/1.1, a busy proxy now reuses its connections to bunny.net.** Before, it kept only two unused connections and closed the others after one request. That can make requests slower, and under extreme load the proxy could run out of ports and answer `502`. We did not measure whether bunny.net uses HTTP/1.1 or HTTP/2, which does not have this problem.
-- **The proxy reads bunny.net's answers in more than a third less processor time.** It read the text of each record up to three times, and now once, by the same rules. In our load test, that makes it about 15% faster.
-- **`/ready` answers `503` if the proxy cannot read the tokens in its database**, for example because the file is damaged. It said `ok`, while every request with a token failed.
-- **Many tokens no longer make every request slower.** For each request, the proxy looks whether there is an admin token. It counted all admin tokens for that, and so read all tokens; now it stops at the first one, normally the oldest token.
-- **With a memory limit, the proxy has a maximum number of connections**, so that very many of them no longer fill its memory: 2,048 with the `GOMEMLIMIT=200MiB` of the examples. The new setting `MAX_CONNECTIONS` changes it. Above it, the connection that has waited longest for a request is closed. If all are busy, new ones get `503` with `Retry-After`, and `/health` and `/ready` still work. Without `GOMEMLIMIT` and `MAX_CONNECTIONS` there is no maximum, as before. See [DEPLOYMENT.md](docs/DEPLOYMENT.md#memory).
-- **A list of more than 100,000 records is no longer cut off without an error** (`GET /dnszone/{zoneID}/records`). Now the list is complete, or the answer is `504` if reading it takes longer than 30 seconds. This only concerns accounts with a higher limit than bunny.net's default of 5,000 records per zone.
-- **The last admin token can no longer be deleted by two requests at the same time.** When two admin tokens deleted each other, both could disappear. The proxy was then back in its first-setup state, in which it accepts the bunny.net key of its configuration. Now one request succeeds and the other gets `409` or `401`.
-- **The first setup creates exactly one admin token.** Several requests with the bunny.net key at the same time could each create a token, also a scoped one. Now one succeeds, and the others get the same `401` as after the setup.
-- **A client that disconnects while it creates a token leaves no incomplete token behind.** Such a token had only some of its permissions, or none. Now a token is stored with all of them or not at all. Leftovers of earlier versions stay in the list of tokens. Nobody received their value, so you can delete them.
-- **Adding a permission to a token that is deleted at that moment gets `404`** instead of `500`.
-- **Scoped tokens work with bunny.net's Terraform provider again.** Since 2026.12.1 adding or updating a record failed with `Only an admin token may set these fields: Accelerated, MonitorType`, because the provider always sends these fields. The proxy now accepts admin-only fields with the value that the record has anyway, and does not send them to bunny.net. A value that would change something still gets `400`. Updates with bunny.net's own CLI had the same problem. See `docs/API.md`.
-- **Extra safety measure: the proxy's bunny.net key is replaced by `[REDACTED]` in error texts of bunny.net** before they go to a client. This is not a known leak: there is no sign that bunny.net ever repeats a key.
-- **Extra safety measure: before the first admin token exists, the bunny.net key can only be used for the first setup**, that is for `POST /admin/api/tokens` and `GET /admin/api/whoami`. All other requests with it, also to the DNS API, get `403` with the code `no_admin_token_exists` and how to create the token. This is defense in depth, not a known leak: whoever has the key can use bunny.net directly. Nothing changes once there is an admin token.
-- **The permissions of a token have the documented names in all answers.** `GET /admin/api/whoami` and `GET /admin/api/tokens/{id}` used other names than the documentation and `POST /admin/api/tokens/{id}/permissions`. **If a script reads the old names, change them:**
-
-  | Before | Now |
-  |--------|-----|
-  | `ID` | `id` |
-  | `ZoneID` | `zone_id` |
-  | `AllowedActions` | `allowed_actions` |
-  | `RecordTypes` | `record_types` |
-  | `TokenID` | Removed: it is `token_id` or `id` of the token itself |
-  | `CreatedAt` | Removed: it was always `0001-01-01T00:00:00Z` |
-- **The admin API answers a missing, invalid or expired key in JSON**, like all its other errors. **If a client compares the whole answer with the old plain text, change it.** The status codes are the same, and the text is now in `message`:
-
-  | Before (plain text) | Now |
-  |--------|-----|
-  | `401`: `missing API key`, `Invalid token` or `Token expired` | `401`: `{"error":"invalid_credentials","message":"Invalid token"}`, with the same three texts in `message` |
-  | `500`: `Internal error` | `500`: `{"error":"internal_error","message":"Internal error"}` |
-- **Requests of scoped tokens can have at most 64 KiB (65,536 bytes) in their body**, and get `413` above it. The limit was 1 MiB, as it still is for admin tokens. The proxy has each body in memory, so many large ones at the same time could fill it. Nothing changes for normal use: a scoped token sends one record per request, and bunny.net allows at most 4,000 characters in a TXT record.
-- **A request that runs out of time before the proxy has looked up its token gets `503` with `Retry-After`** instead of `500`. This only happens with thousands of requests at the same time, or if the database hangs. Nothing was changed, so clients can try again. The admin API gives the code `timeout`, also if the time is over at a later lookup, or before it starts to change a token or permission.
-
-### Documentation
-- **Backups on Kubernetes: check yours.** The `kubectl cp` command in older versions of the guide never worked with the image of the proxy, so there may be no backup. [DEPLOYMENT.md](docs/DEPLOYMENT.md#backup-procedure) has new steps for backup, restore and going back to an older release.
-- **Restoring a backup, also to go back to an older release, makes deleted tokens work again.** [DEPLOYMENT.md](docs/DEPLOYMENT.md#recovery-procedure) now says so, and what to do.
-- **Going back on Kubernetes: name the old version** instead of using `kubectl rollout undo`, which can start the new version again if the old image was `latest`. See [DEPLOYMENT.md](docs/DEPLOYMENT.md#kubernetes-upgrade).
+- **The example alerts in [DEPLOYMENT.md](docs/DEPLOYMENT.md#alerting-rules-example) use metrics that exist.** `BunnyAPIProxyNotReady` and `HighErrorRate` used metrics that do not exist, so they never fired. `HighErrorRate` now also fires when one short run of a certificate client fails. Prometheus cannot see the first errors of a kind after a start of the proxy, so also alert on level `ERROR` in the log.
 
 ## Release 2026.12.1
 
