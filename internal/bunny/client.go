@@ -124,7 +124,7 @@ var answerRules = jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsW
 func decodeAnswer(statusCode int, body []byte, v any) error {
 	err := jsonv2.Unmarshal(body, v, answerRules)
 	if err != nil {
-		// For the text in the log, which is then the same as everywhere else
+		// The error of json.Unmarshal says which field it is, in the usual words
 		if same := json.Unmarshal(body, v); same != nil {
 			err = same
 		}
