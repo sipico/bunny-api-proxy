@@ -106,9 +106,12 @@ services:
     # Lets Go use the memory below for speed, and keeps it under the limit there.
     # If you change that limit, change GOMEMLIMIT too, here: a value in .env does
     # not count. See "Memory" in docs/DEPLOYMENT.md
+    # GOMAXPROCS is for the limit of half a processor core below: remove it if you
+    # allow one core or more. See "Processor" in docs/DEPLOYMENT.md
     environment:
       GOGC: "400"
       GOMEMLIMIT: "200MiB"
+      GOMAXPROCS: "1"
 
     # Don't expose port directly - Traefik handles traffic
     # (Traefik connects to port 8080 internally)
@@ -152,7 +155,7 @@ services:
           cpus: '0.1'
           memory: 128M
         limits:
-          cpus: '0.5'
+          cpus: '0.5'   # see GOMAXPROCS above
           memory: 256M  # see GOMEMLIMIT above
 
     # Traefik labels: service discovery and routing configuration

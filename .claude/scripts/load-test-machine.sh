@@ -173,11 +173,11 @@ make_group() {
     "whole machine") ;;
     "1 core, 5 GB") cpu=100000 memory=5G settings=(GOMEMLIMIT=4000MiB) ;;
     "1 core, 512 MB") cpu=100000 memory=512M settings=(GOMEMLIMIT=400MiB) ;;
-    "1/2 core, 256 MB") cpu=50000 memory=256M settings=(GOMEMLIMIT=200MiB) ;;
-    "1/4 core, 128 MB") cpu=25000 memory=128M settings=(GOMEMLIMIT=100MiB) ;;
+    "1/2 core, 256 MB") cpu=50000 memory=256M settings=(GOMEMLIMIT=200MiB GOMAXPROCS=1) ;;
+    "1/4 core, 128 MB") cpu=25000 memory=128M settings=(GOMEMLIMIT=100MiB GOMAXPROCS=1) ;;
     *) fail "Unknown size of the proxy: $SIZE" ;;
   esac
-  # With a limit of the memory, as "Memory" in docs/DEPLOYMENT.md says
+  # With limits, as "Memory" and "Processor" in docs/DEPLOYMENT.md say
   if [ "$memory" != max ]; then settings+=(GOGC=400); fi
   sudo mkdir "$group"
   echo "$cpu 100000" | sudo tee "$group/cpu.max" > /dev/null

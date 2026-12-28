@@ -24,9 +24,12 @@ services:
     # Lets Go use the memory below for speed, and keeps it under the limit there.
     # If you change that limit, change GOMEMLIMIT too, here: a value in .env does
     # not count. See "Memory" in docs/DEPLOYMENT.md
+    # GOMAXPROCS is for the limit of half a processor core below: remove it if you
+    # allow one core or more. See "Processor" in docs/DEPLOYMENT.md
     environment:
       GOGC: "400"
       GOMEMLIMIT: "200MiB"
+      GOMAXPROCS: "1"
 
     # Port mapping: HOST:CONTAINER
     # Only this machine can reach it. For other machines, put a reverse proxy
@@ -93,7 +96,7 @@ services:
           cpus: '0.1'        # Reserve 100m CPU
           memory: 128M       # Reserve 128MB RAM
         limits:
-          cpus: '0.5'        # Max 500m CPU
+          cpus: '0.5'        # Max 500m CPU; see GOMAXPROCS above
           memory: 256M       # Max 256MB RAM; see GOMEMLIMIT above
 
     # Labels for documentation and tooling
