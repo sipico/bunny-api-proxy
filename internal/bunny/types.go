@@ -3,6 +3,8 @@ package bunny
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
 	"time"
@@ -75,17 +77,16 @@ type Record struct {
 	AccelerationStatus    int                `json:"AccelerationStatus"` // 0 = None, 1 = Pending, 2 = Processing, 3 = Completed, 4 = Failed
 }
 
-// UnmarshalJSON implements json.Unmarshaler for Record. A record without a type
-// gets -1, which is no type: with Go's 0 it would be an A record, and a token
-// for A records could see it.
-func (r *Record) UnmarshalJSON(b []byte) error {
+// UnmarshalJSONFrom implements jsonv2.UnmarshalerFrom for Record. A record
+// without a type gets -1, which is no type: with Go's 0 it would be an A record,
+// and a token for A records could see it.
+//
+// An UnmarshalJSON would get the text of the record, and read it a second and
+// third time. This way, a record in a zone is read once, by the rules of the zone.
+func (r *Record) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	type plain Record // without this method
-	p := plain{Type: -1}
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*r = Record(p)
-	return nil
+	*r = Record{Type: -1}
+	return jsonv2.UnmarshalDecode(dec, (*plain)(r))
 }
 
 // RecordVariable is a setting for the edge script of a Script record
