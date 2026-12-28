@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -110,13 +109,12 @@ func TestTurns_NoTimeLeft(t *testing.T) {
 			}
 		}
 		var wg sync.WaitGroup
-		slow := func(spaces int) io.Reader {
-			return &hookBody{Reader: strings.NewReader(recordBody + strings.Repeat(" ", spaces)), hook: func() { time.Sleep(10 * time.Second) }}
-		}
-		wg.Go(func() { check("scoped token, slow body", p.scoped, slow(0)) })
-		wg.Go(func() { check("scoped token, slow large body", p.scoped, slow(5000)) })
-		wg.Go(func() { check("admin token, slow body", p.admin, slow(0)) })
-		wg.Go(func() { check("admin token, slow large body", p.admin, slow(5000)) })
+		wait := func() { time.Sleep(10 * time.Second) }
+		small := func() io.Reader { return &hookBody{Reader: strings.NewReader(recordBody), hook: wait} }
+		wg.Go(func() { check("scoped token, slow body", p.scoped, small()) })
+		wg.Go(func() { check("scoped token, slow large body", p.scoped, lateBody(recordBody, wait)) })
+		wg.Go(func() { check("admin token, slow body", p.admin, small()) })
+		wg.Go(func() { check("admin token, slow large body", p.admin, lateBody(recordBody, wait)) })
 		time.Sleep(time.Second)
 		p.fill(t, &wg, http.StatusGatewayTimeout)
 		wg.Wait()
@@ -199,68 +197,45 @@ func TestTurns_Change(t *testing.T) {
 	}
 }
 
-// TestLargeAnswers: with little memory, one request at a time has a zone above
-// 1 MB. The others wait, or get 503 if their time is over, and small requests go
-// on.
-func TestLargeAnswers(t *testing.T) {
-	before := debug.SetMemoryLimit(100 << 20)
-	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+// TestTurns_LargeBodies: a client whose large body waits for others has as much
+// time to send it as they had. One that stops in the middle loses its place after
+// 15 seconds.
+func TestTurns_LargeBodies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/2") {
-				_, _ = io.WriteString(w, `{"Id":2}`)
+		p := newTimeoutProxy(t, "error", func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(20 * time.Second)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":10,"Type":3}`)
+		})
+		large := recordBody + strings.Repeat(" ", 5000)
+		add := func(want int, after time.Duration, body io.Reader) {
+			start := time.Now()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "http://proxy.example/dnszone/1/records", body)
+			if err != nil {
+				t.Error(err)
 				return
 			}
-			_, _ = io.WriteString(w, `{"New":"`+strings.Repeat("x", 1<<20))
-			_ = http.NewResponseController(w).Flush()
-			select {
-			case <-time.After(time.Until(start.Add(28 * time.Second))):
-				_, _ = io.WriteString(w, `","Id":1}`)
-			case <-r.Context().Done():
+			req.Header.Set("AccessKey", p.admin)
+			resp, err := p.client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
 			}
-		})
+			defer resp.Body.Close()
+			if took := time.Since(start).Round(time.Second); resp.StatusCode != want || took != after {
+				t.Errorf("status %d after %v, want %d after %v", resp.StatusCode, took, want, after)
+			}
+		}
 		var wg sync.WaitGroup
-		var refused atomic.Int32
-		for i := range 20 {
-			wg.Go(func() {
-				time.Sleep(time.Duration(i%2) * time.Second) // half of them has more time
-				status, header, answer, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", "")
-				switch {
-				case err == nil && status == http.StatusOK:
-				case err == nil && status == http.StatusServiceUnavailable && header.Get("Retry-After") == "10" &&
-					strings.Contains(answer, "Too many requests for large zones at the same time. Nothing was changed."):
-					refused.Add(1)
-				default:
-					t.Errorf("large zone: %d %.200s %v", status, answer, err)
-				}
-			})
+		for range 64 { // all places
+			wg.Go(func() { add(http.StatusCreated, 20*time.Second, strings.NewReader(large)) })
 		}
-		time.Sleep(5 * time.Second)
-		before := time.Now()
-		if status, answer, err := p.do(t, p.admin, http.MethodGet, "/dnszone/2", ""); err != nil || status != http.StatusOK || time.Since(before) >= time.Second {
-			t.Errorf("small zone: %d %s %v after %v", status, answer, err, time.Since(before))
-		}
+		synctest.Wait()
+		wg.Go(func() { add(http.StatusGatewayTimeout, 30*time.Second, strings.NewReader(large)) }) // 20s for its body, 10s of the 20s at bunny.net
 		wg.Wait()
-		if refused.Load() != 0 {
-			t.Errorf("%d requests refused, although the first one was done in time", refused.Load())
-		}
 
-		start = time.Now().Add(time.Hour) // the zone never comes
-		status, _, _, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", "")
-		if err != nil || status != http.StatusGatewayTimeout {
-			t.Errorf("without the end of the zone: %d %v", status, err)
-		}
-		for range 2 {
-			wg.Go(func() {
-				if status, _, _, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", ""); err == nil && status == http.StatusServiceUnavailable {
-					refused.Add(1)
-				}
-			})
-		}
-		wg.Wait()
-		if refused.Load() != 1 {
-			t.Errorf("%d of 2 refused because the other one has the only place, want 1", refused.Load())
-		}
+		stops := lateBody(recordBody, func() { time.Sleep(time.Minute) })
+		add(http.StatusBadRequest, 15*time.Second, stops)
+		time.Sleep(time.Minute) // the end of its body
 	})
 }
