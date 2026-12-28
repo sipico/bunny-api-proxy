@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -56,12 +57,12 @@ func waiting(t *testing.T, n int, read, also func(context.Context, *SQLiteStorag
 	return order
 }
 
-// TestReadsInOrder verifies that who comes first is served first. Without that,
+// TestInOrder verifies that who comes first is served first. Without that,
 // requests failed under heavy load, because they waited until their deadline
 // while thousands of newer ones were served.
-func TestReadsInOrder(t *testing.T) {
+func TestInOrder(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]func(context.Context, *SQLiteStorage) error{
+	for name, call := range map[string]func(context.Context, *SQLiteStorage) error{
 		"GetTokenByHash": func(ctx context.Context, s *SQLiteStorage) error {
 			_, err := s.GetTokenByHash(ctx, "hash")
 			return err
@@ -82,15 +83,27 @@ func TestReadsInOrder(t *testing.T) {
 			_, err := s.GetPermissionsForToken(ctx, 1)
 			return err
 		},
+		"CreateFirstAdminToken": func(ctx context.Context, s *SQLiteStorage) error {
+			if _, err := s.CreateFirstAdminToken(ctx, "admin", "admin"); !errors.Is(err, ErrAdminExists) {
+				return err
+			}
+			return nil
+		},
+		"a change": func(ctx context.Context, s *SQLiteStorage) error {
+			if err := s.DeleteToken(ctx, 1000); !errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("DeleteToken: %w", err)
+			}
+			return nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				const readers = 500
-				for position, i := range waiting(t, readers, read, nil) {
+				const callers = 500
+				for position, i := range waiting(t, callers, call, nil) {
 					// Not exact: the next one can be faster to note its answer.
-					if off := position - i; off > readers/5 || off < -readers/5 {
-						t.Fatalf("caller %d of %d was answered as number %d", i, readers, position)
+					if off := position - i; off > callers/5 || off < -callers/5 {
+						t.Fatalf("caller %d of %d was answered as number %d", i, callers, position)
 					}
 				}
 			})
@@ -178,4 +191,48 @@ func TestQueueWaitEnds(t *testing.T) {
 			t.Errorf("Ping after the change: %v", err)
 		}
 	})
+}
+
+// TestChangeTurn verifies that a change has its turn until it ends, and that
+// one that cannot start gives its turn back: otherwise no request would ever
+// get the database again.
+func TestChangeTurn(t *testing.T) {
+	t.Parallel()
+	s, err := New(filepath.Join(t.TempDir(), "proxy.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	for name, end := range map[string]func(*change) error{"Commit": (*change).Commit, "Rollback": (*change).Rollback} {
+		tx, err := s.beginChange(t.Context())
+		if err != nil {
+			t.Fatalf("beginChange: %v", err)
+		}
+		if len(s.turns) != 1 {
+			t.Errorf("%s: the change has no turn", name)
+		}
+		if err := end(tx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(s.turns) != 0 {
+			t.Fatalf("%s did not end the turn", name)
+		}
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 50 { // half of them get a turn, and then cannot start
+		if _, err := s.beginChange(ended); !errors.Is(err, context.Canceled) {
+			t.Fatalf("beginChange with a context that has ended: %v", err)
+		}
+		if len(s.turns) != 0 {
+			t.Fatal("a change that could not start kept its turn")
+		}
+	}
+	if _, err := s.beginChange(ByAdmin(t.Context(), 1)); !errors.Is(err, ErrActorGone) {
+		t.Errorf("beginChange for a token that does not exist: %v", err)
+	}
+	if len(s.turns) != 0 {
+		t.Error("a change that was refused kept its turn")
+	}
 }
