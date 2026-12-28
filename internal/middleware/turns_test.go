@@ -1,12 +1,15 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +176,32 @@ func TestTurns_BrokenBody(t *testing.T) {
 		})
 		tt.send(t.Context(), "/", io.MultiReader(strings.NewReader("te"), failingReader{io.ErrUnexpectedEOF}), 4)
 	})
+}
+
+// TestTurns_LateBody: a request whose small body does not arrive in time is
+// answered at once, and does not reach the handler. The log has the reason, and
+// the answer does not.
+func TestTurns_LateBody(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	handler := Turns(1, slog.New(slog.NewTextHandler(&logs, nil)))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the request reached the handler")
+	}))
+	late := fmt.Errorf("read from 172.18.0.2: %w", os.ErrDeadlineExceeded)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/x", io.MultiReader(strings.NewReader("{"), failingReader{late})))
+	if want := `{"error":"failed to read request body"}` + "\n"; w.Code != http.StatusBadRequest || w.Body.String() != want {
+		t.Errorf("status %d, body %s; want 400, %s", w.Code, w.Body, want)
+	}
+	if got := logs.String(); !strings.Contains(got, "the request body did not arrive in time") || !strings.Contains(got, "172.18.0.2") {
+		t.Errorf("log: %s", got)
+	}
+
+	logs.Reset()
+	LogBodyError(httptest.NewRequest(http.MethodPut, "/x", nil), slog.New(slog.NewTextHandler(&logs, nil)), io.ErrUnexpectedEOF)
+	if got := logs.String(); !strings.Contains(got, "could not read the request body") {
+		t.Errorf("log for another reason: %s", got)
+	}
 }
 
 // TestTurns_BodyWithoutTurn: the time is over, or the client gone, while the
