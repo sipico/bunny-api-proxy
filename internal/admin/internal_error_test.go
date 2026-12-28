@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +20,12 @@ import (
 
 // TestStorageErrors: a failure of the database is logged and gives 500, also
 // while the token is looked up (not 401: the token may be fine, and the log
-// must not call it invalid). If the client has disconnected, it is no failure.
+// must not call it invalid). If the time was over before the database answered,
+// it is 503, and the client may try again. If the client has disconnected, it is
+// no failure.
 func TestStorageErrors(t *testing.T) {
 	t.Parallel()
+	noTime := fmt.Errorf("failed to query: %w", context.DeadlineExceeded)
 	for _, tc := range []struct {
 		name          string
 		key           string
@@ -33,6 +37,8 @@ func TestStorageErrors(t *testing.T) {
 		{"token lookup", "some-token", errors.New("disk error"), nil, false, 500, "ERROR", "failed to look up the token"},
 		{"token lookup, master key", "master-key", errors.New("disk error"), nil, false, 500, "ERROR", "failed to look up the token"},
 		{"handler", "some-token", nil, errors.New("disk error"), false, 500, "ERROR", "failed to list tokens"},
+		{"token lookup, no time left", "some-token", noTime, nil, false, 503, "ERROR", "failed to look up the token"},
+		{"handler, no time left", "some-token", nil, noTime, false, 503, "ERROR", "failed to list tokens"},
 		{"token lookup, client gone", "some-token", context.Canceled, nil, true, 499, "INFO", "client disconnected before the answer"},
 		{"handler, client gone", "some-token", nil, context.Canceled, true, 499, "INFO", "client disconnected before the answer"},
 		{"real failure, client gone", "some-token", nil, errors.New("disk error"), true, 500, "ERROR", "failed to list tokens"},
@@ -59,6 +65,12 @@ func TestStorageErrors(t *testing.T) {
 			h.NewRouter().ServeHTTP(w, req)
 			if w.Code != tc.status {
 				t.Errorf("status %d, want %d", w.Code, tc.status)
+			}
+			if retry := w.Header().Get("Retry-After"); (retry != "") != (tc.status == 503) {
+				t.Errorf("status %d has Retry-After %q", w.Code, retry)
+			}
+			if timeout := strings.Contains(w.Body.String(), `"error":"timeout"`); timeout != (tc.status == 503) {
+				t.Errorf("status %d has the body %s", w.Code, w.Body)
 			}
 			if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"level":"`+tc.level+`","msg":"`+tc.inLogs+`"`) {
 				t.Errorf("log %s, want one line %s %q", got, tc.level, tc.inLogs)
@@ -162,8 +174,8 @@ func TestChanges_NoTimeLeft(t *testing.T) {
 		req.Header.Set("AccessKey", "some-token")
 		w := httptest.NewRecorder()
 		h.NewRouter().ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Nothing was changed.") {
-			t.Errorf("%s: %d %s, want 500 and that nothing was changed", tc.name, w.Code, w.Body.String())
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "Nothing was changed.") {
+			t.Errorf("%s: %d %s, want 503 with Retry-After, and that nothing was changed", tc.name, w.Code, w.Body.String())
 		}
 		if !strings.Contains(logs.String(), `"level":"ERROR","msg":"no time left for the change"`) {
 			t.Errorf("%s: log %s", tc.name, logs.String())

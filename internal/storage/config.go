@@ -10,6 +10,19 @@ import (
 // SQLiteStorage keeps tokens and permissions in a SQLite database.
 type SQLiteStorage struct {
 	db *sql.DB
+
+	// Everything that uses db waits in one of these first. Ping has its own, so
+	// that /ready does not wait behind all requests: at most one of them and one
+	// Ping compete for the connection.
+	turns, pings queue
+
+	// The statements of prepared, by query. Only for whose turn it is.
+	statements map[string]*sql.Stmt
+}
+
+// newStorage returns the storage for a database that is ready to use.
+func newStorage(db *sql.DB) *SQLiteStorage {
+	return &SQLiteStorage{db: db, turns: newQueue(), pings: newQueue(), statements: map[string]*sql.Stmt{}}
 }
 
 // New creates a new SQLiteStorage instance.
@@ -43,9 +56,24 @@ func New(dbPath string) (*SQLiteStorage, error) {
 		return nil, fmt.Errorf("failed to set WAL mode: %w", err)
 	}
 
-	return &SQLiteStorage{
-		db: db,
-	}, nil
+	return newStorage(db), nil
+}
+
+// prepared returns the statement for a query that every request needs: SQLite
+// then compiles it once, which takes longer than running it. It must be the
+// caller's turn. database/sql prepares the statement again by itself when it
+// replaces the connection. query must be a constant: statements are kept until
+// Close.
+func (s *SQLiteStorage) prepared(ctx context.Context, query string) (*sql.Stmt, error) {
+	if stmt := s.statements[query]; stmt != nil {
+		return stmt, nil
+	}
+	stmt, err := s.db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	s.statements[query] = stmt
+	return stmt, nil
 }
 
 // backupBaseFor returns the path prefix for pre-migration backups, or "" for

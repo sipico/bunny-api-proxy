@@ -24,16 +24,22 @@ func ByAdmin(ctx context.Context, tokenID int64) context.Context {
 
 // beginChange starts the transaction of a change, and checks in it the token of
 // ByAdmin, if there is one. So the token cannot be deleted between the check
-// and the change.
+// and the change. The change has its turn until Commit or Rollback.
 //
 // The check is an UPDATE that changes nothing, not a SELECT: a transaction that
 // starts with a read fails at once if another process is writing, because
 // SQLite then ignores busy_timeout.
-func (s *SQLiteStorage) beginChange(ctx context.Context) (*sql.Tx, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (s *SQLiteStorage) beginChange(ctx context.Context) (*change, error) {
+	done, err := s.turns.wait(ctx)
 	if err != nil {
 		return nil, err
 	}
+	begun, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	tx := &change{Tx: begun, done: done}
 	actor, ok := ctx.Value(actorKey{}).(int64)
 	if !ok {
 		return tx, nil
@@ -49,6 +55,24 @@ func (s *SQLiteStorage) beginChange(ctx context.Context) (*sql.Tx, error) {
 		return nil, errors.Join(err, tx.Rollback())
 	}
 	return tx, nil
+}
+
+// change is a transaction that ends its turn when it ends.
+type change struct {
+	*sql.Tx
+	done func()
+}
+
+// Commit commits the transaction.
+func (c *change) Commit() error {
+	defer c.done()
+	return c.Tx.Commit()
+}
+
+// Rollback ends the transaction without the change. It does nothing after Commit.
+func (c *change) Rollback() error {
+	defer c.done()
+	return c.Tx.Rollback()
 }
 
 // CreateToken creates a new token (admin or scoped) that never expires and has
@@ -100,6 +124,12 @@ func (s *SQLiteStorage) CreateTokenWithPermissions(ctx context.Context, name str
 // time only one succeeds.
 // Returns ErrAdminExists if there is an admin token.
 func (s *SQLiteStorage) CreateFirstAdminToken(ctx context.Context, name, keyHash string) (*Token, error) {
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
+	}
+	defer done()
+
 	result, err := s.db.ExecContext(ctx,
 		`INSERT INTO tokens (key_hash, name, is_admin)
 		SELECT ?, ?, TRUE WHERE NOT EXISTS (SELECT 1 FROM tokens WHERE is_admin = TRUE)`,
@@ -134,11 +164,19 @@ func createTokenError(err error) error {
 // This is used during authentication to look up the token.
 // Returns ErrNotFound if the hash doesn't exist.
 func (s *SQLiteStorage) GetTokenByHash(ctx context.Context, keyHash string) (*Token, error) {
-	var t Token
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get token by hash: %w", err)
+	}
+	defer done()
 
-	err := s.db.QueryRowContext(ctx,
-		"SELECT id, key_hash, name, is_admin, created_at, expires_at FROM tokens WHERE key_hash = ?",
-		keyHash).
+	stmt, err := s.prepared(ctx, //nolint:sqlclosecheck // kept until Close
+		"SELECT id, key_hash, name, is_admin, created_at, expires_at FROM tokens WHERE key_hash = ?")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get token by hash: %w", err)
+	}
+	var t Token
+	err = stmt.QueryRowContext(ctx, keyHash).
 		Scan(&t.ID, &t.KeyHash, &t.Name, &t.IsAdmin, &t.CreatedAt, expiryScanner{&t.ExpiresAt})
 
 	if err != nil {
@@ -155,9 +193,15 @@ func (s *SQLiteStorage) GetTokenByHash(ctx context.Context, keyHash string) (*To
 // This is used in the admin UI to view token details.
 // Returns ErrNotFound if the token doesn't exist.
 func (s *SQLiteStorage) GetTokenByID(ctx context.Context, id int64) (*Token, error) {
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get token by ID: %w", err)
+	}
+	defer done()
+
 	var t Token
 
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		// key_hash is deliberately not loaded: only authentication
 		// (GetTokenByHash) needs it (issue #397).
 		"SELECT id, name, is_admin, created_at, expires_at FROM tokens WHERE id = ?",
@@ -177,6 +221,12 @@ func (s *SQLiteStorage) GetTokenByID(ctx context.Context, id int64) (*Token, err
 // ListTokens returns all tokens (for admin UI).
 // Returns empty slice if no tokens exist.
 func (s *SQLiteStorage) ListTokens(ctx context.Context) ([]*Token, error) {
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query tokens: %w", err)
+	}
+	defer done()
+
 	rows, err := s.db.QueryContext(ctx,
 		// key_hash is deliberately not loaded: only authentication
 		// (GetTokenByHash) needs it (issue #397).
@@ -262,11 +312,18 @@ func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
 // HasAnyAdminToken checks if there are any admin tokens.
 // Returns true if at least one admin token exists.
 func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
-	var count int64
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check admin tokens: %w", err)
+	}
+	defer done()
 
-	err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE").
-		Scan(&count)
+	stmt, err := s.prepared(ctx, "SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE") //nolint:sqlclosecheck // kept until Close
+	if err != nil {
+		return false, fmt.Errorf("failed to check admin tokens: %w", err)
+	}
+	var count int64
+	err = stmt.QueryRowContext(ctx).Scan(&count)
 
 	if err != nil {
 		return false, fmt.Errorf("failed to check admin tokens: %w", err)
@@ -298,7 +355,7 @@ func (s *SQLiteStorage) AddPermissionForToken(ctx context.Context, tokenID int64
 }
 
 // insertPermission is AddPermissionForToken inside a transaction.
-func insertPermission(ctx context.Context, tx *sql.Tx, tokenID int64, perm *Permission) (*Permission, error) {
+func insertPermission(ctx context.Context, tx *change, tokenID int64, perm *Permission) (*Permission, error) {
 	// Validate input
 	if perm.ZoneID <= 0 {
 		return nil, fmt.Errorf("invalid zone ID: must be greater than 0")
@@ -403,9 +460,18 @@ func (s *SQLiteStorage) RemovePermissionForToken(ctx context.Context, tokenID, p
 // The AllowedActions, RecordTypes and RecordNames are JSON-decoded. Record
 // names that cannot be read become an empty list, which allows no records.
 func (s *SQLiteStorage) GetPermissionsForToken(ctx context.Context, tokenID int64) ([]*Permission, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, token_id, zone_id, allowed_actions, record_types, record_names FROM permissions WHERE token_id = ? ORDER BY id ASC",
-		tokenID)
+	done, err := s.turns.wait(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query permissions: %w", err)
+	}
+	defer done()
+
+	stmt, err := s.prepared(ctx, //nolint:sqlclosecheck // kept until Close
+		"SELECT id, token_id, zone_id, allowed_actions, record_types, record_names FROM permissions WHERE token_id = ? ORDER BY id ASC")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query permissions: %w", err)
+	}
+	rows, err := stmt.QueryContext(ctx, tokenID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query permissions: %w", err)
 	}
