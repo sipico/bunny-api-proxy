@@ -89,15 +89,18 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	answers, large := answersAtOnce()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			isLarge := readSmallBody(r)
+			isLarge, err := readSmallBody(r)
+			if BodyLate(err) {
+				LogBodyError(r, logger, err)
+				writeError(w, http.StatusBadRequest, BodyNotRead)
+				return
+			}
 			t := &turn{places: places, answers: newAnswerPlaces(answers, large)}
 			if err := t.take(r.Context()); err != nil {
 				if !ClientGone(w, r, logger, err) {
 					logNoTurn(r, logger)
 					text, _ := OutOfTime(w, err)
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client is gone
+					writeError(w, http.StatusServiceUnavailable, text)
 				}
 				return
 			}
@@ -114,6 +117,13 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+// writeError writes an error in the format of the DNS API.
+func writeError(w http.ResponseWriter, status int, text string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n") //nolint:errcheck // the client may be gone
+}
+
 func logNoTurn(r *http.Request, logger *slog.Logger) {
 	logging.FromContext(r.Context(), logger).Warn("no time left: too many requests at the same time",
 		"method", r.Method, "path", r.URL.Path)
@@ -126,26 +136,26 @@ type body struct {
 }
 
 // readSmallBody reads the body of r if it has at most smallBody bytes, and reports
-// whether it is larger. The handler can read all of it, and gets the error if
+// whether it is larger. The handler can read all of it, and gets the same error if
 // there was one.
-func readSmallBody(r *http.Request) (isLarge bool) {
+func readSmallBody(r *http.Request) (isLarge bool, err error) {
 	if r.Body == nil || r.Body == http.NoBody {
-		return false
+		return false, nil
 	}
 	if r.ContentLength > smallBody {
-		return true
+		return true, nil
 	}
 	start, err := io.ReadAll(io.LimitReader(r.Body, smallBody+1)) // the client may not say the length
 	if err != nil {
 		r.Body = body{io.MultiReader(bytes.NewReader(start), failingReader{err}), r.Body}
-		return false
+		return false, err
 	}
 	if isLarge = len(start) > smallBody; isLarge {
 		r.Body = body{io.MultiReader(bytes.NewReader(start), r.Body), r.Body}
 	} else {
 		r.Body = body{bytes.NewReader(start), r.Body}
 	}
-	return isLarge
+	return isLarge, nil
 }
 
 // largeBody is a request body that is read without the place of its request. At

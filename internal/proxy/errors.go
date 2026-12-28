@@ -39,6 +39,11 @@ func writeBodyError(w http.ResponseWriter, r *http.Request, err error) {
 	if middleware.ClientGone(w, r, slog.Default(), err) {
 		return
 	}
+	if middleware.BodyLate(err) {
+		middleware.LogBodyError(r, slog.Default(), err)
+		writeError(w, http.StatusBadRequest, middleware.BodyNotRead)
+		return
+	}
 	writeError(w, http.StatusBadRequest, "invalid request body")
 }
 

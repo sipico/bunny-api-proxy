@@ -158,8 +158,7 @@ func (m *Authenticator) CheckPermissions(next http.Handler) http.Handler {
 			return
 		}
 		if unread, ok := errors.AsType[*bodyReadError](err); ok {
-			logging.FromContext(ctx, slog.Default()).Info("could not read the request body",
-				"method", r.Method, "path", r.URL.Path, "error", unread.cause)
+			middleware.LogBodyError(r, slog.Default(), unread.cause)
 		}
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())

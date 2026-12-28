@@ -44,10 +44,10 @@ func TestBodyReadError(t *testing.T) {
 		if body == "" {
 			continue
 		}
-		scopedReads := strings.Contains(c.route, "/records") && !strings.HasSuffix(c.route, "/scan")
+		readsBody := strings.Contains(c.route, "/records") && !strings.HasSuffix(c.route, "/scan")
 		for _, role := range allRoles {
-			// Bodies above 4 KB are read later than the others. (If a small one does
-			// not arrive in time, the server also ends the request: status 499.)
+			// Bodies above 4 KB are read later than the others. Small ones
+			// come before the authentication: see TestSlowBody for a real connection.
 			for _, size := range []int{1, 5000} {
 				t.Run(fmt.Sprintf("%s/%s/%s/%d", c.route, c.name, role, size), func(t *testing.T) {
 					tested++
@@ -68,7 +68,7 @@ func TestBodyReadError(t *testing.T) {
 							t.Errorf("the answer contains %q: %s %v", internal, answer, w.Header())
 						}
 					}
-					if (role != roleScoped && role != roleNamed) || !scopedReads {
+					if (role != roleScoped && role != roleNamed && role != roleAdmin) || !readsBody {
 						return
 					}
 					if want := `{"error":"failed to read request body"}` + "\n"; w.Code != http.StatusBadRequest || answer != want {
@@ -76,14 +76,14 @@ func TestBodyReadError(t *testing.T) {
 					}
 					var entry map[string]any
 					for _, line := range parseLog(t, e.logs()[logged:]) {
-						if line["msg"] == "could not read the request body" {
+						if line["msg"] == "the request body did not arrive in time" {
 							entry = line
 						}
 					}
 					if got := fmt.Sprint(entry["error"]); !strings.Contains(got, "172.18.0.3:8080->172.18.0.2:54321") {
 						t.Errorf("the log does not have the error: %v", entry)
 					}
-					if entry["request_id"] == nil || entry["token_name"] == nil {
+					if entry["request_id"] == nil || size > 1 && entry["token_name"] == nil {
 						t.Errorf("the log does not say which request and token: %v", entry)
 					}
 				})

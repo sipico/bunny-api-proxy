@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sipico/bunny-api-proxy/internal/middleware"
 )
 
 // readBodyFirst reads the whole body before the handler starts, and gives the
@@ -19,8 +21,13 @@ import (
 // after the authentication: nothing is read of a body from a stranger.
 func (h *Handler) readBodyFirst(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// An error is not lost: MaxBytesReader returns it again to the handler.
-		body, _ := io.ReadAll(r.Body) //nolint:errcheck // see above
+		body, err := io.ReadAll(r.Body)
+		if middleware.BodyLate(err) {
+			middleware.LogBodyError(r, h.logger, err)
+			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, middleware.BodyNotRead)
+			return
+		}
+		// Another error is not lost: MaxBytesReader returns it again to the handler.
 		r.Body = struct {
 			io.Reader
 			io.Closer
