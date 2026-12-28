@@ -156,7 +156,13 @@ kill $PROXY $MOCK
 - `-workers` is the number of clients at the same time. More than about 100 give hardly more requests per second, but longer waiting times. For thousands, also use `-zones 1000`: the clients share the zones, and each has records in one, so with few zones the answers get large.
 - With `TLS_CERT_FILE`, mockbunny makes a new certificate at each start, writes it to that file, and serves HTTPS. The proxy then uses HTTP/2, as with the real bunny.net. `SSL_CERT_FILE` is a setting of Go on Linux: only programs started with it trust this certificate. To test HTTP/1.1, leave out both, and use `http://`.
 - `-direct` sends the same DNS requests to mockbunny alone. The proxy sends up to a few requests to mockbunny for each one that it gets, so mockbunny must be several times faster, or it is the limit.
-- Run everything on one Linux machine, as above. Elsewhere, the proxy can run out of ports for connections to mockbunny ([issue 586](https://github.com/sipico/bunny-api-proxy/issues/586)), and answers `502`.
+- The workflow "Load test, multiple machines" (`.github/workflows/load-test-machines.yml`) runs mockbunny, the proxy and the load clients each on a GitHub runner of their own, so that they do not take processor time from each other.
+  - The runners reach each other directly through WireGuard, see `.claude/scripts/connect-runners.sh`. Each client machine uses 200 addresses in that tunnel, so the proxy sees many different clients.
+  - GitHub chooses where each runner is. The delay between them is from 1 to about 70 ms, and is in the report. So use this test to find mistakes and leaks, and do not compare its speed with that of another run.
+  - Not every runner can be reached, so two spare ones are started. If still fewer than three can be reached, the run stops: start it again.
+  - `TLS_CERT_IPS` is a setting of mockbunny, a list of addresses with commas in between. Its certificate is then also valid for those, and not only for this machine.
+  - `-key` is also for an admin token: the proxy takes its master key only until there is one, so the second load client cannot use it.
+- When you start it yourself, run everything on one Linux machine, as above. Elsewhere, the proxy can run out of ports for connections to mockbunny ([issue 586](https://github.com/sipico/bunny-api-proxy/issues/586)), and answers `502`.
 - The log of the proxy has about 1 KB per request. Do not keep it for a long run.
 
 ## MVP Scope

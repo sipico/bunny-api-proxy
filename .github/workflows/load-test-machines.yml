@@ -29,7 +29,7 @@ on:
         description: Clients at the same time, on each client machine
         default: '64'
       zones:
-        description: Zones for each client machine, 2 to 1000. Use 1000 for thousands of clients
+        description: Zones for each client machine, at least 2. For thousands of clients, 1000 divided by the number of machines
         default: '32'
       rate:
         description: Requests per second of each client machine, 0 is as fast as possible
@@ -230,7 +230,7 @@ jobs:
             echo '```'
             cat load/result.txt "$RUNNER_TEMP/net/delays.txt"
             echo "Processor of this machine, the 30 seconds with the least idle time, and the average:"
-            grep CPU load/processor.txt | head -1
+            grep -m 1 '%idle' load/processor.txt
             grep -E '^[0-9:]+ +all' load/processor.txt | sort -n -k 12 | head -1
             tail -1 load/processor.txt
             echo '```'
