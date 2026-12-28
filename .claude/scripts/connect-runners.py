@@ -1,15 +1,20 @@
-"""Opens a direct UDP path between GitHub-hosted runners, for connect-runners.sh.
+"""Opens direct UDP paths between GitHub-hosted runners, for connect-runners.sh.
+
+    connect-runners.py <machine> <number of client machines> <direct: true or false>
 
 A runner has no public address of its own: NAT gives each of its UDP ports a
 public address and port. This asks STUN servers which one, writes it to
 info.json, and waits for peers.json, with those of all machines. Then all
 machines send to each other at the same time, which opens their NAT for each
-other. The result is in paths.json.
+other, and measure the delay between them. The machine with the lowest number
+chooses who does what, and tells the others. The result is in roles.json; it is
+{} if this machine did not hear of a choice.
 
 It works only if NAT uses the same public port for all destinations (true in
 Azure, not in Amazon's cloud): else the others cannot know where to send to.
 """
 
+import itertools
 import json
 import os
 import secrets
@@ -21,7 +26,9 @@ import time
 PORT = 51820  # WireGuard takes over this port, and so the open path
 STUN_SERVERS = [("stun.l.google.com", 19302), ("stun1.l.google.com", 19302), ("stun.cloudflare.com", 3478)]
 MAGIC = 0x2112A442
-SEND_SECONDS = 25  # more than the machines differ in noticing that all are there
+# The machines notice up to 15 seconds after each other that all are there
+CHOOSE_AFTER = 20  # seconds, for the machine that chooses
+SEND_SECONDS = 50
 
 
 def public_address(sock, server):
@@ -53,28 +60,77 @@ def write(name, content):
     os.rename(name + ".tmp", name)
 
 
-def open_paths(sock, me, peers):
-    """Sends to all peers, and returns the address at which each one answers."""
-    paths = {}
+def choose_roles(delays, wanted, direct):
+    """Chooses the machines for mockbunny, the proxy, and the clients.
+
+    delays[a][b] is the delay in ms from a to b; it is missing if they cannot
+    reach each other. As many clients as wanted come first, then a short delay
+    between the proxy and mockbunny: the proxy waits for mockbunny in nearly every
+    request. Then the clients closest to the proxy. With direct there is no proxy:
+    the clients use mockbunny. Returns {} if there is no way to have even one client.
+    """
+
+    def delay(a, b):
+        return max(delays.get(a, {}).get(b, float("inf")), delays.get(b, {}).get(a, float("inf")))
+
+    best, roles = None, {}
+    for mock, target in itertools.product(sorted(delays), repeat=2):
+        if (mock == target) != direct:
+            continue
+        between = 0 if direct else delay(mock, target)
+        clients = [c for c in delays if c not in (mock, target) and max(delay(c, target), delay(c, mock)) < float("inf")]
+        clients = sorted(clients, key=lambda c: (delay(c, target), c))[:wanted]
+        if not clients or between == float("inf"):
+            continue
+        score = (-len(clients), between, sum(delay(c, target) for c in clients))
+        if best is None or score < best:
+            best, roles = score, {"mock": mock, "proxy": None if direct else target, "clients": sorted(clients)}
+    return roles
+
+
+def agree(sock, me, peers, wanted, direct):
+    """Opens the paths to all peers, and returns the roles that all agree on."""
+    addresses = {tuple(peer["address"]): peer["machine"] for peer in peers}
+    chooser = min([me, *addresses.values()])
+    delays = {me: {}}  # what each machine measured
+    roles = None
+
+    def send(address, **message):
+        sock.sendto(json.dumps(message).encode(), address)
+
     sock.settimeout(0.05)
-    end, send_at = time.time() + SEND_SECONDS, 0
-    while time.time() < end:
-        if time.time() >= send_at:
-            send_at = time.time() + 0.3
-            for peer in peers:
-                sock.sendto(b"load-test %d" % me, tuple(paths.get(peer["machine"], peer["address"])))
+    start, send_at = time.monotonic(), 0
+    while time.monotonic() < start + SEND_SECONDS:
+        now = time.monotonic()
+        if me == chooser and roles is None and now > start + CHOOSE_AFTER:
+            reached = {me, *delays[me]}
+            roles = choose_roles({machine: row for machine, row in delays.items() if machine in reached}, wanted, direct)
+        if now >= send_at:
+            send_at = now + 0.3
+            for address in addresses:
+                send(address, ping=now, delays=delays[me], roles=roles)
         try:
-            data, address = sock.recvfrom(2048)
+            data, address = sock.recvfrom(4096)
         except OSError:
             continue
-        for peer in peers:
-            if data == b"load-test %d" % peer["machine"]:
-                paths[peer["machine"]] = list(address)
-    return paths
+        machine = addresses.get(address)
+        if machine is None:  # not one of us, for example a late answer of a STUN server
+            continue
+        message = json.loads(data)
+        if "pong" in message:
+            measured = (time.monotonic() - message["pong"]) * 1000
+            delays[me][machine] = min(measured, delays[me].get(machine, measured))
+            continue
+        send(address, pong=message["ping"])
+        delays[machine] = {int(other): ms for other, ms in message["delays"].items()}
+        if machine == chooser and message["roles"] is not None:
+            roles = message["roles"]
+    print("Delays in ms:", json.dumps(delays[me]), flush=True)
+    return roles or {}
 
 
 def main():
-    me = int(sys.argv[1])
+    me, wanted, direct = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "true"
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", PORT))
     sock.settimeout(1)
@@ -92,7 +148,10 @@ def main():
         time.sleep(3)
     with open("peers.json") as file:
         peers = [peer for peer in json.load(file) if peer["reachable"] and peer["machine"] != me]
-    write("paths.json", open_paths(sock, me, peers) if reachable else {})
+    roles = agree(sock, me, peers, wanted, direct) if reachable else {}
+    sock.close()  # WireGuard needs the port
+    write("roles.json", roles)
 
 
-main()
+if __name__ == "__main__":
+    main()
