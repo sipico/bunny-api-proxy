@@ -2,7 +2,7 @@
 
 This document tracks features and improvements deferred from MVP to keep scope manageable. Items here may migrate to GitHub Issues for better tracking.
 
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-28
 
 ---
 
@@ -19,7 +19,7 @@ _Note: These are out of MVP scope. The project focuses on DNS operations only._
 
 ### Additional DNS Operations
 
-_Tracked in GitHub Issues: Update DNS Record (#235), Import/Export (#238, #239). Opening zone-level operations to scoped keys depends on the permission groups design below (#246)._
+_Update DNS Record (#235) and Import/Export (#238, #239) are done. Opening zone-level operations to scoped keys depends on the permission groups design below (#246)._
 
 - [ ] **Resolve zone by domain** - bunny.net added `GET /dnszone/resolve?domain=...` in December 2026 (returns the zone ID). If proxied for scoped tokens, it must only resolve zones the token may see, with authorization matrix cases
 
@@ -84,7 +84,6 @@ _Note: Out of MVP scope. Current admin token model is sufficient for single-oper
 
 _Note: Multiple API tokens with names/labels already implemented in v2026.02.1_
 
-- [ ] **Token expiration** - Auto-expire tokens after N days
 - [ ] **Token scoping** - Limit what each admin token can do
 
 ### Built-in TLS
@@ -120,7 +119,6 @@ _Note: TLS typically handled by reverse proxy. See `examples/docker-compose.trae
 
 _Note: Distroless base image already implemented in v2026.02.1. Traefik TLS example exists in `examples/docker-compose.traefik.yml`._
 
-- [ ] **Multi-arch builds** - ARM64 support (Raspberry Pi, M1 Mac, ARM servers)
 - [ ] **Docker Compose example with nginx** - Alternative to Traefik for TLS termination
 - [ ] **Kubernetes Helm chart** - Easy K8s deployment (K8s manifests exist in `examples/kubernetes/`)
 
@@ -155,6 +153,10 @@ _Note: Out of MVP scope. SQLite is sufficient for single-instance deployments._
 - ✅ **Comprehensive documentation** - README.md, API.md, CONTRIBUTING.md, DEPLOYMENT.md
 
 ### Post v2026.02.1
+- ✅ **Token expiration** - Optional `expires_at` for scoped tokens
+- ✅ **Multi-arch builds** - Images and binaries for amd64 and arm64
+- ✅ **Versioned database migrations** (#301)
+- ✅ **Audit trail in the log** - Which token did what
 - ✅ **Prometheus metrics** - `/metrics` endpoint with request counters, latency histograms, error rates (#189-#193)
 - ✅ **Debug logging** - Structured JSON logging, sensitive data masking, request ID correlation, runtime log level adjustment (#189-#193)
 
@@ -196,16 +198,7 @@ These topics need dedicated design sessions:
 
 ## Recommended Next Steps
 
-### Phase 1: Quick Wins
-1. **Multi-arch Docker builds** (MEDIUM - ARM64 support)
-
-### Phase 2: Security Enhancements
-2. **Token expiration** (Security enhancement)
-3. **Advanced permission patterns** (Flexibility)
-
-### Phase 3: Operations
-4. **Audit trail** (Compliance and debugging)
-5. **Versioned database migrations** (Schema evolution)
+1. **Advanced permission patterns** (Flexibility)
 
 ---
 

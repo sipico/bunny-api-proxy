@@ -67,7 +67,7 @@ Only this machine can reach the proxy now. For other machines, put a reverse pro
 
 Keep `-v bunny-proxy-data:/data`: without it, all tokens are lost when the container is replaced, for example by an update.
 
-The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries.
+The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi with a 64-bit OS). Without Docker, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the release binaries. A small machine is enough: see [Which Machine Do You Need?](docs/DEPLOYMENT.md#which-machine-do-you-need)
 
 ### 2. First steps
 
@@ -217,6 +217,18 @@ govulncheck ./...
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for technical details.
+
+### Load test
+
+You can see for yourself how much the proxy can do, and that its answers stay right under load. The load test needs no bunny.net key and never contacts bunny.net: it uses mockbunny, our mock of it. On GitHub it is [free in a public repository](https://docs.github.com/en/actions/concepts/billing-and-usage):
+
+1. Fork this repository, and enable the workflows in the tab **Actions** of your fork.
+2. Choose a workflow there, and then **Run workflow**:
+   - **Load test** runs everything on one machine, for example for 5 hours, to find slow leaks.
+   - **Load test, multiple machines** gives the proxy a machine of its own, or a part of one such as half a core with 256 MB. With `steps`, for example `32,128,512` clients on each client machine, it raises the number of clients step by step, to find how many the proxy can serve. Use a `duration` of `1m` and an `interval` of `10s` for that.
+3. The result is on the page of the run.
+
+[ARCHITECTURE.md](ARCHITECTURE.md#load-test) explains the settings, how to read the report, and how to run the test on your own Linux machine.
 
 ## License
 

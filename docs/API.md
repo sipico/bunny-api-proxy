@@ -598,7 +598,7 @@ Retrieve a single DNS zone by ID, including all its records.
 **Permissions Required:** any permission for this zone
 **Path Parameters:** `zoneID` - The zone ID
 
-**Scoped tokens** only see the records of their record types. They do not need `list_records` for that.
+**Scoped tokens** only see the records of their record types and, with a limit to them, [names](#record-names). They do not need `list_records` for that.
 
 **Example Request:**
 ```bash
@@ -922,6 +922,18 @@ Three errors have a code in `error` and the text in `message`: `admin_required` 
 
 The URL and headers of a request are together limited to about 32 KB. The answer is plain text, not JSON.
 
+### 503 or 504?
+
+| Answer | API | When | Was something changed? |
+|--------|-----|------|------------------------|
+| `503`, with `Retry-After` | Both | Too many requests or connections at the same time, or the database did not answer in time: [see below](#too-many-requests-at-the-same-time) | No. Send the request again after that number of seconds |
+| `503`, without `Retry-After` | `/ready`, `/admin/ready` | The proxy cannot read its database | - |
+| `504` | DNS | bunny.net did not answer in time, or the 30 seconds were over after the request had its turn: [see below](#upstream-api-errors) | Perhaps. The message says `Nothing was changed.` or `it may have been applied` |
+
+The admin API never answers `504`. If its 30 seconds are over, it answers `503` with the code `timeout`, and nothing was changed.
+
+**No answer at all** says nothing about the result, in both APIs. If the connection breaks, or your client stops waiting, the change may have been made just before that, or still be made. Check it before you try again: for tokens and permissions see [Changes Without an Answer](#changes-without-an-answer), for records list them. Let your client wait longer than 30 seconds, for example 45. A reverse proxy in front can also answer `502`, `503` or `504` itself, normally without the JSON of the proxy: that says nothing about the result either.
+
 ### Too Many Requests at the Same Time
 
 The DNS API works on 256 requests at the same time, or on one for each MB of `GOMEMLIMIT` if that is less. More requests wait for their turn, in the order in which they came. A request does not count before the proxy tries bunny.net again, or while it waits for the rest of a body above 4 KB; after such a body, it waits for its turn once more. `/health`, `/ready` and the admin API do not wait.
@@ -1009,7 +1021,7 @@ See [Configuration](../README.md#configuration) in the README.
 
 ## Rate Limiting
 
-Currently, there are no built-in rate limits. A `429` comes from bunny.net, see [Upstream API Errors](#upstream-api-errors): wait before you try again. Listing the zones of a scoped token costs one request to bunny.net per zone; a `429` for one of them gives `429` for the whole list. Consider deploying behind a reverse proxy with rate limiting for production use.
+The proxy has no limit to the number of requests per second. It does limit [how many it works on at the same time](#too-many-requests-at-the-same-time). A `429` comes from bunny.net, see [Upstream API Errors](#upstream-api-errors): wait before you try again. Listing the zones of a scoped token costs one request to bunny.net per zone; a `429` for one of them gives `429` for the whole list. Consider deploying behind a reverse proxy with rate limiting for production use.
 
 ---
 

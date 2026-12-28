@@ -70,23 +70,28 @@ This project uses **Calendar Versioning (CalVer)** with the format `YYYY.0M.MICR
 ```
 bunny-api-proxy/
 ├── cmd/
-│   ├── bunny-api-proxy/
-│   │   └── main.go              # Entry point
-│   └── loadclient/              # Load test, see Testing Strategy
+│   ├── bunny-api-proxy/         # The proxy: start, routes, connections
+│   ├── mockbunny/               # Mock of bunny.net as a program
+│   ├── loadclient/              # Load test, see Testing Strategy
+│   ├── apiprobe/                # Compares the real bunny.net API with its documentation
+│   └── scopedkeys/              # Tests bunny.net's own scoped keys
 ├── internal/
-│   ├── proxy/                   # Core proxy logic
+│   ├── proxy/                   # DNS API: handlers, what a token may see
+│   ├── admin/                   # Admin API handlers
 │   ├── auth/                    # Key validation, permissions
 │   ├── storage/                 # SQLite operations
-│   ├── admin/                   # Admin API handlers
 │   ├── bunny/                   # bunny.net API client
-│   └── testutil/
-│       └── mockbunny/           # Stateful mock server for testing
-├── .github/
-│   └── workflows/               # CI/CD
-├── go.mod
-├── go.sum
-├── Dockerfile
-└── README.md
+│   ├── middleware/              # Limits, deadline, queue, access log
+│   ├── config/                  # Environment variables
+│   ├── logging/                 # JSON log, hides secrets
+│   ├── metrics/                 # Prometheus metrics
+│   ├── apiprobe/, scopedkeys/   # The logic of the two programs above
+│   └── testutil/                # mockbunny (stateful mock server), mockstore
+├── docs/                        # Documentation for users
+├── examples/                    # Docker Compose, Kubernetes, systemd, certbot
+├── .github/workflows/           # CI/CD
+├── docker-compose.yml
+└── Dockerfile
 ```
 
 ## Development & CI/CD
@@ -98,14 +103,15 @@ bunny-api-proxy/
 
 ### GitHub Actions Pipeline
 
-Every push runs:
+Every pull request to `main`, and every push to `main` and `claude/**`, runs these checks. If only documentation changed, only number 6 runs. Pushes to `main` skip 7 and 8, because the pull request has already run them:
 1. `gofmt` check - fails if code isn't formatted
 2. `go fix` check - fails if it has something to modernise
 3. `golangci-lint` - strict linting
-4. `go test -race -cover` - tests with race detection and coverage
+4. `go test -race -cover` - tests with race detection, and a minimum coverage of 85%
 5. `govulncheck` - security vulnerability check
-6. Minimum test coverage threshold (85%)
-7. Docker build validation
+6. The deployment examples: syntax, start, and the allow list and rate limits of Traefik and nginx
+7. Docker build, and E2E tests with that image against mockbunny
+8. E2E tests against the real bunny.net API: only for pull requests (not those of Dependabot), or started by hand
 
 ## Testing Strategy
 
@@ -113,7 +119,7 @@ Every push runs:
 
 ```
          /\
-        /  \      E2E Tests (optional, real bunny.net)
+        /  \      E2E Tests (mockbunny and real bunny.net)
        /────\
       /      \    Integration Tests (mock bunny.net server)
      /────────\
@@ -125,7 +131,7 @@ Every push runs:
 
 - **Unit tests (90%)**: Test business logic with no network calls
 - **Integration tests**: Use internal mock bunny.net server
-- **E2E tests**: Optional, scheduled, against real bunny.net (free tier)
+- **E2E tests**: Against mockbunny and, for pull requests, the real bunny.net
 
 ### Mock Server
 
@@ -174,15 +180,7 @@ kill $PROXY $MOCK
 
 ### Supported Endpoints (DNS only)
 
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/dnszone` | GET | List zones |
-| `/dnszone` | POST | Create zone |
-| `/dnszone/{id}` | GET | Get zone details |
-| `/dnszone/{id}` | DELETE | Delete zone |
-| `/dnszone/{id}/records` | GET | List records |
-| `/dnszone/{id}/records` | POST | Add record |
-| `/dnszone/{id}/records/{id}` | DELETE | Delete record |
+18 of the 19 DNS zone endpoints of bunny.net, at the same paths. Scoped tokens can list and read zones, and list, add, update and delete records; the others are for admin tokens. [docs/API.md](docs/API.md#implemented-endpoints) has the list.
 
 ### Permission Model (MVP)
 
@@ -210,18 +208,14 @@ kill $PROXY $MOCK
 - `get_zone` - Get zone details
 - `list_records` - List records in a zone
 - `add_record` - Add DNS records
+- `update_record` - Update DNS records
 - `delete_record` - Delete DNS records
 
 ## Configuration
 
 ### Environment Variables
 
-| Variable | Purpose | Default |
-|----------|---------|---------|
-| `LOG_LEVEL` | Logging verbosity | `info` |
-| `LISTEN_ADDR` | Listen address | `:8080` |
-| `DATABASE_PATH` | Database location | `/data/proxy.db` |
-| `BUNNY_API_URL` | bunny.net API URL (for testing) | `https://api.bunny.net` |
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#environment-variables) has the list. Only `BUNNY_API_KEY` is required. The size of the machine is set with Go's own settings (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`); the proxy derives its limits from `GOMEMLIMIT`.
 
 **Admin API** (configured after deployment via bootstrap):
 - bunny.net master API key (used to create first admin token)
@@ -257,10 +251,21 @@ docker run -d \
 
 | Secret | Storage |
 |--------|---------|
-| bunny.net master API key | Hashed in memory only (SHA-256, never stored in DB) |
+| bunny.net master API key | In memory only: the key itself for the calls to bunny.net, and its SHA-256 for the comparison. Never stored in the DB |
 | All tokens (admin & scoped) | Hashed in SQLite (SHA-256) |
 
-All secrets are stored as one-way hashes. The master API key is hashed in memory for validation during bootstrap - the actual key is never stored in the database and must be provided via environment variable.
+Tokens are stored as one-way hashes. The master API key is not stored at all: it must be provided via the environment variable.
+
+### Limits Under Load
+
+The proxy limits what it keeps in memory: the size of requests, the requests that it works on at the same time (the others wait), and the number of connections. [docs/SECURITY.md](docs/SECURITY.md#too-many-large-or-slow-requests) has the list.
+
+| Decision | Why | Cost |
+|----------|-----|------|
+| Requests wait for their turn, instead of an error at once | Clients that try again at once would take most of the processor time | Longer waiting times. After 30 seconds, `503` |
+| The limits follow `GOMEMLIMIT` | One setting for the size of the machine | Without it, there is no maximum number of connections, unless `MAX_CONNECTIONS` is set |
+| No limits per client | Behind a reverse proxy, all clients have the same address | The reverse proxy must have them |
+| Every request looks up its token in the database | A deleted token is refused at once | Some processor time per request |
 
 ## Logging
 

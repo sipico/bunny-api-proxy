@@ -16,7 +16,7 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
                      • DDoS protection
 ```
 
-**Key assumption**: Infrastructure concerns (TLS, rate limiting, DDoS) are handled by the reverse proxy layer, not by this application. The proxy only handles application logic: authentication, authorization, and API proxying.
+**Key assumption**: Infrastructure concerns (TLS, rate limiting, DDoS) are handled by the reverse proxy layer, not by this application. The proxy handles application logic: authentication, authorization, and API proxying. It also has [limits that protect its own memory](SECURITY.md#too-many-large-or-slow-requests), but they do not replace a reverse proxy.
 
 ---
 
@@ -43,6 +43,8 @@ Bunny API Proxy is designed to operate **behind a reverse proxy** with TLS termi
 - No additional dependencies (everything is included in the distroless-based image)
 - The image is for `linux/amd64` and `linux/arm64`, such as a Raspberry Pi with a 64-bit OS. 32-bit ARM does not work
 - The tag `latest` follows the `main` branch. For a fixed version, use the tag of a [release](https://github.com/sipico/bunny-api-proxy/releases), without a "v": `ghcr.io/sipico/bunny-api-proxy:2026.12.1`
+
+For the memory and processor, see [Which Machine Do You Need?](#which-machine-do-you-need)
 
 ### Go (Source Build)
 
@@ -363,6 +365,34 @@ BUNNY_API_URL=http://mock-bunny:9999
 LOG_LEVEL=debug
 ```
 
+### Which Machine Do You Need?
+
+**For normal use, we advise the limits of our examples: half a core and 256 MB.** That is much more than a few ACME clients need, because each sends only a few requests for a certificate. The smallest size also worked in our test, but had little memory left. Choose a larger size if more than a thousand clients send requests at the same time, or if you have zones with thousands of records.
+
+| Processor and memory limit | Settings | Most connections | Clients at the same time without errors | Right answers per second | Most memory used |
+|---|---|---|---|---|---|
+| 1/4 core, 128 MB | `GOMEMLIMIT=100MiB` `GOGC=400` `GOMAXPROCS=1` | 1,024 | 256 (at 1,024: 3% failed) | about 750 | 121 MB |
+| **1/2 core, 256 MB** (our examples) | `GOMEMLIMIT=200MiB` `GOGC=400` `GOMAXPROCS=1` | 2,048 | 1,024 (at 2,048: 1% failed) | about 1,300 | 220 MB |
+| 1 core, 512 MB | `GOMEMLIMIT=400MiB` `GOGC=400` | 4,096 | 2,048 (at 4,096: 1% failed) | about 1,900 | 427 MB |
+| 4 cores, 16 GB, no limits | None | No maximum | 8,192, the most we tried | about 3,500 | 712 MB |
+
+How to read this table:
+
+- We measured it on 28 December 2026, with the code of commit [`ba258a0`](https://github.com/sipico/bunny-api-proxy/commit/ba258a035e15569dc38b9cb29e0ad024ef135517), one run for each size, with 2 client machines, 500 zones on each and 1 minute for each step: [1/4 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343907497), [1/2 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52343921007), [1 core](https://github.com/sipico/bunny-api-proxy/actions/runs/52345500656), [4 cores](https://github.com/sipico/bunny-api-proxy/actions/runs/52345504417). Other versions can give other numbers.
+- **The numbers help you to compare sizes; they are not a promise.** The machines of GitHub differ much from each other, and so will yours. You can [run the test yourself](../README.md#load-test).
+- These clients are much busier than real ones: each sends its next request as soon as it has an answer. The number of clients was doubled or more at each step, so the real limit is somewhere between two steps.
+- The test uses mockbunny, not bunny.net. The real bunny.net can take longer to answer and has its own limits, so expect fewer answers per second.
+- The most memory is over the whole test, also with more clients than the size can handle. With twice the maximum number of connections, or more, most requests failed, but the proxy was never stopped for lack of memory.
+
+If you need more:
+
+- **Errors or a full memory:** give more memory first, and raise `GOMEMLIMIT` with it. The [limits of the proxy](SECURITY.md#too-many-large-or-slow-requests) follow `GOMEMLIMIT`.
+- **Slow answers, and the processor is always busy:** give more processor. From one core, remove `GOMAXPROCS=1`.
+- **Zones with thousands of records** need more memory for each request than the zones in our test.
+- **Do not start a second instance on the same database:** always run one, and make it larger.
+
+The next two parts explain the settings.
+
 ### Memory
 
 The proxy is written in Go, which cleans up its memory from time to time. Two settings of Go, not of the proxy itself, decide how often. Set them together if the container has a memory limit:
@@ -372,7 +402,7 @@ The proxy is written in Go, which cleans up its memory from time to time. Two se
 
 The example files for Docker Compose and Kubernetes have both settings, for their limit of 256 MB. Change them in those files: in the Docker Compose files, a value in `.env` does not count, because `environment` goes before `env_file`.
 
-We measured this with the limits of the examples (256 MB and half a processor core), for clients that send their next request as soon as they have an answer:
+We measured this earlier than the table above, with an older version, so the numbers differ a little. It shows what the settings do, with the limits of the examples (256 MB and half a processor core), for clients that send their next request as soon as they have an answer:
 
 | Clients at the same time | Most memory without the settings | Most memory with the settings |
 |---|---|---|
@@ -490,7 +520,7 @@ More requests get `429 Too Many Requests`. An ACME client needs only a few reque
 - Separation of concerns: proxy handles logic, reverse proxy handles infrastructure
 - Per-IP tracking is more accurate at the edge (before load balancers)
 
-See [SECURITY.md](SECURITY.md#ddos-attacks--rate-limiting) for additional security rationale.
+**These limits count requests per second, not requests at the same time or slow connections.** If anyone on the internet can reach your reverse proxy, limit those too: [SECURITY.md](SECURITY.md#ddos-attacks--rate-limiting) says what to use in nginx and Traefik, and why the proxy cannot do it.
 
 ## Production Deployment Patterns
 
@@ -1222,7 +1252,7 @@ services:
 | `bunny_proxy_auth_failures_total` | Counter | `reason` | Requests refused because of their key or its permissions. The reasons are [the same as in the log](#alerts-on-the-log) |
 | `bunny_proxy_info` | Gauge | `version` | Always 1. `version` is the version of the proxy |
 
-**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
+**Labels**: `status` is the HTTP status code, for example `200`; `499` means that the client disconnected before the answer, or did not send its whole request in time. `path` is the route, not the requested URL: `/dnszone/:id/records` for every zone. Requests that match no route, or use a method the route does not have, are counted as `unmatched`. Exceptions are `/admin`, `/admin/`, `/admin/api` and `/admin/api/`, which are counted under that path. Non-standard HTTP methods are counted as `other`.
 
 ### Key Metrics to Monitor
 
@@ -1340,7 +1370,7 @@ The log goes to standard output. Every line is one JSON object:
 - `token_id` and `token_name` say which token made the request. Requests with the bunny.net key, which only the first setup accepts, have `master_key` instead. Lines about managing tokens also name the token that was changed, as `id` or `target_token_id`.
 - `Request completed` comes once per request, also for health checks and for requests without a token. It has the path without the query. **Do not put a key into a URL**: a key that a client pastes into the path ends up in the log. `aborted` is `true` if the proxy closed the connection instead of completing the answer, for example after a crash in the middle of it; `status` is then the one already sent, or `0`.
 - `remote_addr` is the address of the connection. **Behind a reverse proxy, that is the reverse proxy**: use its own log for the addresses of your clients.
-- Status `499` means that the client disconnected before the answer. That is not a failure of the proxy or of bunny.net.
+- Status `499` means that the client disconnected before the answer, or did not send its whole request in time. That is not a failure of the proxy or of bunny.net.
 - A text of more than 500 bytes is cut off, except bodies and query parameters at level `debug`, and the stack of a panic. Line breaks and control characters are escaped, so nobody can forge a line. Read the lines with a JSON parser, and do not rely on the order of the attributes.
 - At level `info` and above, the proxy logs no headers, queries and bodies, and so no tokens, keys and values of records. The names of records and zones are logged. Of an error that bunny.net returns, only the status, `error_key` and the name of the field are logged: its text can repeat the request.
 - Level `debug` also logs headers, queries and bodies, with the values of records and bunny.net's error texts. Tokens and keys in them are masked: see [API.md](API.md#log-level-management).
@@ -1375,6 +1405,10 @@ docker logs bunny-api-proxy | jq -c 'select(.reason)'
 
 - **Alert on each `permission_denied` and `expired`.** They need a token that exists (or, before the first setup, the bunny.net key): it is configured wrongly, or someone else has it.
 - **Alert on the rate of `missing` and `invalid`, not on each line.** Anyone who can reach the proxy can cause them, for example a scanner. Such a request writes at most two short lines at level `info`. Limit the number of requests [in the reverse proxy](#allow-list-and-rate-limiting), and the size of the log [in Docker](https://docs.docker.com/engine/logging/configure/).
+- **Look at these lines (`WARN`) if clients get `503`.** They mean that the proxy is too busy, or that someone opens very many connections. See [Which Machine Do You Need?](#which-machine-do-you-need)
+  - `no time left: too many requests at the same time`
+  - `no time left: too many large answers of bunny.net at the same time`
+  - `maximum number of connections reached`
 - **Alert on level `ERROR`**: bunny.net or the proxy has a problem, for example `upstream authentication failed` (the bunny.net key is invalid).
 
 ## Troubleshooting
