@@ -444,22 +444,34 @@ func TestLimits(t *testing.T) {
 }
 
 func TestAllZones(t *testing.T) {
-	l := &load{options: options{zones: 65}}
+	const total = 65
+	l := &load{options: options{zones: total}}
 	seeds := make([]record, 2*len(recordTypes))
 	for i := range seeds {
 		seeds[i] = record{Name: "host1", Value: seedValue}
 	}
-	for _, tc := range []struct {
-		page, zones int
-		right       bool
-	}{{1, 32, true}, {2, 32, true}, {3, 1, true}, {1, 31, false}, {3, 0, false}, {3, 2, false}} {
-		zones := zoneList{Items: slices.Repeat([]zoneAnswer{{Records: seeds}}, tc.zones)}
-		if err := l.allZones(zones, tc.page); (err == nil) != tc.right {
-			t.Errorf("page %d with %d zones: %v", tc.page, tc.zones, err)
-		}
+	all := make([]zoneAnswer, total+1) // one more than there should be
+	for i := range all {
+		all[i] = zoneAnswer{ID: int64(i + 1), Records: seeds}
+		l.zone = append(l.zone, zone{id: int64(i + 1)})
 	}
-	if err := l.allZones(zoneList{Items: []zoneAnswer{{Records: seeds[1:]}}}, 3); err == nil {
-		t.Error("a missing record is not found")
+	for name, tc := range map[string]struct {
+		page  int
+		zones []zoneAnswer
+		right bool
+	}{
+		"first page":     {1, all[:32], true},
+		"second page":    {2, all[32:64], true},
+		"last page":      {3, all[64:65], true},
+		"zone missing":   {1, all[:31], false},
+		"nothing":        {3, nil, false},
+		"zone too many":  {3, all[64:], false},
+		"wrong page":     {2, all[:32], false},
+		"record missing": {3, []zoneAnswer{{ID: 65, Records: seeds[1:]}}, false},
+	} {
+		if err := l.allZones(zoneList{Items: tc.zones}, tc.page); (err == nil) != tc.right {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
