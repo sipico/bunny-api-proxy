@@ -1,8 +1,8 @@
 """Trial: find this runner's public UDP address with STUN, then try to reach
 the other runners from the same port. Only used on a trial branch."""
-import json, os, secrets, socket, struct, subprocess, sys, threading, time
+import json, os, secrets, socket, struct, subprocess, sys, time
 
-NODE, PORT, TCP = sys.argv[1], 51820, 8099
+NODE, PORT = sys.argv[1], 51820
 STUN = [("stun.l.google.com", 19302), ("stun1.l.google.com", 19302), ("stun.cloudflare.com", 3478)]
 
 
@@ -29,34 +29,19 @@ def stun(sock, server):
     return None
 
 
-def tcp_listener():
-    s = socket.create_server(("0.0.0.0", TCP))
-    while True:
-        c, _ = s.accept()
-        c.sendall(b"hello " + NODE.encode())
-        c.close()
-
-
-def tcp_try(ip):
-    try:
-        with socket.create_connection((ip, TCP), 4) as c:
-            c.settimeout(4)
-            return c.recv(64).decode()
-    except OSError as e:
-        return "no: %s" % e
-
-
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(("0.0.0.0", PORT))
 sock.settimeout(1)
-threading.Thread(target=tcp_listener, daemon=True).start()
 
 seen = [stun(sock, s) for s in STUN]
 print("public address per STUN server:", seen, flush=True)
 first = next((s for s in seen if s), None)
 local = subprocess.check_output(["hostname", "-I"], text=True).split()
 pub = open("wg.pub").read().strip()
-json.dump({"node": NODE, "seen": seen, "endpoint": first, "local": local, "pub": pub}, open("info.tmp", "w"))
+# One port for every destination: only then can the others find this runner
+ok = len({tuple(s) for s in seen if s}) == 1
+print("can be reached with hole punching:", ok, flush=True)
+json.dump({"node": NODE, "ok": ok, "seen": seen, "endpoint": first, "local": local, "pub": pub}, open("info.tmp", "w"))
 os.rename("info.tmp", "info.json")
 
 while not os.path.exists("peers.json"):  # keep the NAT mapping open
@@ -66,7 +51,7 @@ while not os.path.exists("peers.json"):  # keep the NAT mapping open
 peers = [p for p in json.load(open("peers.json")) if p["node"] != NODE]
 result = {p["node"]: {"heard_from": None, "they_hear_me": False} for p in peers}
 sock.settimeout(0.05)
-end, nxt = time.time() + 40, 0
+end, nxt = time.time() + 25, 0
 while time.time() < end:
     if time.time() > nxt:
         nxt = time.time() + 0.3
@@ -90,11 +75,6 @@ while time.time() < end:
         r = result[part[1].decode()]
         r["heard_from"] = list(addr)
         r["they_hear_me"] |= part[2] == b"1"
-for p in peers:
-    if p["endpoint"]:
-        result[p["node"]]["tcp_public"] = tcp_try(p["endpoint"][0])
-    result[p["node"]]["tcp_private"] = tcp_try(p["local"][0])
-time.sleep(10)  # the others may still try TCP
 print("RESULT", json.dumps(result, indent=1), flush=True)
 json.dump(result, open("result.tmp", "w"))
 os.rename("result.tmp", "result.json")

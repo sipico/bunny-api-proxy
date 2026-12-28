@@ -10,11 +10,11 @@ jobs:
   node:
     name: Node ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 11
     strategy:
       fail-fast: false
       matrix:
-        node: [1, 2, 3]
+        node: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -qqy wireguard-tools iperf3 wrk hey nginx-light sysstat > /dev/null
-          nproc; lscpu | grep 'Model name'
+          nproc; echo "cloud: $(cat /sys/class/dmi/id/sys_vendor)"; lscpu | grep 'Model name'
       - name: Find the public address
         run: |
           # The private key is new for each run and stays on this machine
@@ -42,7 +42,7 @@ jobs:
         run: |
           for i in $(seq 80); do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" > list.json
-            [ "$(jq '[.artifacts[]|select(.name|startswith("info-"))]|length' list.json)" = 3 ] && break
+            [ "$(jq '[.artifacts[]|select(.name|startswith("info-"))]|length' list.json)" = 5 ] && break
             sleep 3
           done
           for id in $(jq -r '.artifacts[]|select(.name|startswith("info-"))|.id' list.json); do
