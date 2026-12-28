@@ -3,6 +3,9 @@ package bunny
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -23,8 +26,8 @@ func (r *oldRecord) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// TestDecodeAnswer_SameRules verifies that decodeAnswer and Record read an
-// answer as json.Unmarshal and a normal UnmarshalJSON do. The package behind them
+// TestDecodeAnswer_SameRules verifies that decodeAnswer, readInto and Record read
+// an answer as json.Unmarshal and a normal UnmarshalJSON do. The package behind them
 // has other rules of its own: with those, a field in other capitals or a double
 // one would be read differently, and the type and the name of a record decide who
 // may see it.
@@ -90,6 +93,24 @@ func TestDecodeAnswer_SameRules(t *testing.T) {
 					if !reflect.DeepEqual(record, want.Items[i].record) {
 						t.Errorf("record %d: got %+v, want %+v", i, record, want.Items[i].record)
 					}
+				}
+			}
+
+			// The same as a part of a large answer, which is read while it comes in
+			if rest, ok := strings.CutPrefix(body, `{"`); ok {
+				var got ListRecordsResponse
+				large := `{"New":"` + strings.Repeat("x", wholeAnswer) + `","` + rest
+				err := NewClient("key").readInto(httptest.NewRequest(http.MethodGet, "/", nil),
+					&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(large))}, &got)
+				if (err == nil) != (wantErr == nil) {
+					t.Fatalf("large: error %v, want %v", err, wantErr)
+				}
+				if unreadable := new(UnreadableAnswerError); err != nil && !errors.As(err, &unreadable) {
+					t.Errorf("large: error %v is not an UnreadableAnswerError", err)
+				}
+				var small ListRecordsResponse
+				if err == nil && (json.Unmarshal([]byte(body), &small) != nil || !reflect.DeepEqual(got, small)) {
+					t.Errorf("large: got %+v, want %+v", got, small)
 				}
 			}
 

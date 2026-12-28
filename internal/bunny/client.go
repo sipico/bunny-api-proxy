@@ -26,6 +26,13 @@ const (
 	// so this is enough for about 70,000 records in one answer: a full page of
 	// 1000 zones with 70 records each. An exported record is much smaller.
 	MaxResponseSize = 32 << 20
+
+	// smallAnswer is the size of the start of a list or zone that the Client reads
+	// without asking, see WithLargeAnswers: about 140 records.
+	smallAnswer = 64 << 10
+	// wholeAnswer is up to which size it has the whole text in memory before it
+	// reads the JSON in it. That is faster than reading it while it comes in.
+	wholeAnswer = 1 << 20
 )
 
 // Client is an HTTP client for the bunny.net DNS API.
@@ -33,6 +40,8 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+	waitRead   func(context.Context) (done func(), err error)
+	waitLarge  func(context.Context) error
 }
 
 // Option configures a Client.
@@ -53,12 +62,25 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
+// WithLargeAnswers sets two functions that can wait until there is enough memory
+// for an answer with a list or zone. The Client calls read before it reads more
+// than the first 64 KB, and done when it does not need the text any more. For more
+// than 1 MB, it also calls large. If one of them returns an error, the call returns
+// the same.
+func WithLargeAnswers(read func(context.Context) (done func(), err error), large func(context.Context) error) Option {
+	return func(c *Client) {
+		c.waitRead, c.waitLarge = read, large
+	}
+}
+
 // NewClient creates a new bunny.net API client.
 func NewClient(apiKey string, opts ...Option) *Client {
 	c := &Client{
 		baseURL:    DefaultBaseURL,
 		apiKey:     apiKey,
 		httpClient: http.DefaultClient,
+		waitRead:   func(context.Context) (func(), error) { return func() {}, nil },
+		waitLarge:  func(context.Context) error { return nil },
 	}
 
 	for _, opt := range opts {
@@ -137,6 +159,74 @@ func decodeAnswer(statusCode int, body []byte, v any) error {
 	return nil
 }
 
+// readInto reads an answer with a list or zone into the value v points to, with
+// the same errors as readBody and decodeAnswer. It never has the whole text of a
+// large answer in memory: that is several times the size of the records in it.
+func (c *Client) readInto(req *http.Request, resp *http.Response, v any) error {
+	broken := func(err error) error {
+		return &url.Error{Op: req.Method, URL: urlForLog(req), Err: err}
+	}
+	start, err := io.ReadAll(io.LimitReader(resp.Body, smallAnswer))
+	if err != nil {
+		return broken(err)
+	}
+	if len(start) < smallAnswer {
+		return decodeAnswer(resp.StatusCode, start, v)
+	}
+
+	done, err := c.waitRead(req.Context())
+	if err != nil {
+		return err
+	}
+	defer done()
+	more, err := io.ReadAll(io.LimitReader(resp.Body, wholeAnswer-smallAnswer))
+	if err != nil {
+		return broken(err)
+	}
+	if start = append(start, more...); len(start) < wholeAnswer {
+		return decodeAnswer(resp.StatusCode, start, v)
+	}
+
+	if err := c.waitLarge(req.Context()); err != nil {
+		return err
+	}
+	rest := &answerRest{body: resp.Body, left: MaxResponseSize - wholeAnswer}
+	err = jsonv2.UnmarshalRead(io.MultiReader(bytes.NewReader(start), rest), v, answerRules)
+	switch {
+	case rest.left < 0:
+		return &TooLargeError{StatusCode: resp.StatusCode}
+	case rest.err != nil:
+		return broken(rest.err)
+	case err == nil && len(bytes.TrimSpace(start)) == 0: // so not checked for null
+		err = errors.New("the answer starts with too much white space")
+	}
+	if err != nil {
+		return &UnreadableAnswerError{StatusCode: resp.StatusCode, Err: err}
+	}
+	return nil
+}
+
+// answerRest is the rest of a large answer. It remembers why it ended: the error
+// of the JSON decoder does not say it.
+type answerRest struct {
+	body io.Reader
+	left int   // below 0: the answer is larger than MaxResponseSize
+	err  error // of the connection
+}
+
+// Read implements io.Reader.
+func (r *answerRest) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	r.left -= n
+	if r.left < 0 {
+		return 0, &TooLargeError{}
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
+}
+
 // isUnusable returns true for a status with which bunny.net's API never
 // answers: every 3xx, and 1xx. The only 1xx that http.Client returns is 101
 // (Switching Protocols). Its body is the open connection, which no deadline
@@ -155,6 +245,10 @@ type request struct {
 	json        any
 	raw         io.Reader
 	contentType string
+
+	// into is for a list or zone: the value that gets the JSON of a successful
+	// answer, see readInto. The answer then has no body.
+	into any
 
 	// action is what the log says when the request cannot be sent: "failed to
 	// <action>". With it, errors about encoding or creating the request and
@@ -218,6 +312,12 @@ func (c *Client) do(ctx context.Context, r request, success ...int) (*answer, er
 		//nolint:errcheck
 		resp.Body.Close()
 	}()
+	if r.into != nil && slices.Contains(success, resp.StatusCode) {
+		if err := c.readInto(req, resp, r.into); err != nil {
+			return nil, failed("read response", err)
+		}
+		return &answer{statusCode: resp.StatusCode, header: resp.Header}, nil
+	}
 	respBody, err := readBody(req, resp)
 	if err != nil {
 		return nil, failed("read response", err)
@@ -318,6 +418,16 @@ func decoded[T any](a *answer, err error) (*T, error) {
 	return &v, nil
 }
 
+// get sends a request for a list or zone.
+func get[T any](ctx context.Context, c *Client, r request) (*T, error) {
+	v := new(T)
+	r.method, r.into = http.MethodGet, v
+	if _, err := c.do(ctx, r, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 // listQuery returns the query parameters that the lists of zones and records
 // share. It leaves out what is not given.
 func listQuery(page, perPage int, search string) url.Values {
@@ -340,12 +450,11 @@ func (c *Client) ListZones(ctx context.Context, opts *ListZonesOptions) (*ListZo
 	if opts == nil {
 		opts = &ListZonesOptions{}
 	}
-	return decoded[ListZonesResponse](c.do(ctx, request{
-		method:   http.MethodGet,
+	return get[ListZonesResponse](ctx, c, request{
 		path:     "/dnszone",
 		query:    listQuery(opts.Page, opts.PerPage, opts.Search),
 		plain404: true,
-	}, http.StatusOK))
+	})
 }
 
 // ListRecords retrieves one page of a zone's DNS records with bunny.net's
@@ -358,19 +467,15 @@ func (c *Client) ListRecords(ctx context.Context, zoneID int64, opts *ListRecord
 	if opts.Type != nil {
 		query.Set("type", strconv.Itoa(*opts.Type))
 	}
-	return decoded[ListRecordsResponse](c.do(ctx, request{
-		method: http.MethodGet,
-		path:   fmt.Sprintf("/dnszone/%d/records", zoneID),
-		query:  query,
-	}, http.StatusOK))
+	return get[ListRecordsResponse](ctx, c, request{
+		path:  fmt.Sprintf("/dnszone/%d/records", zoneID),
+		query: query,
+	})
 }
 
 // GetZone retrieves a single DNS zone by ID, including all its records.
 func (c *Client) GetZone(ctx context.Context, id int64) (*Zone, error) {
-	return decoded[Zone](c.do(ctx, request{
-		method: http.MethodGet,
-		path:   fmt.Sprintf("/dnszone/%d", id),
-	}, http.StatusOK))
+	return get[Zone](ctx, c, request{path: fmt.Sprintf("/dnszone/%d", id)})
 }
 
 // AddRecord adds a new DNS record to a zone.

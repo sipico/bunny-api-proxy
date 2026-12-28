@@ -2,12 +2,16 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sipico/bunny-api-proxy/internal/bunny"
@@ -91,11 +95,33 @@ func (h *Handler) log(ctx context.Context) *slog.Logger {
 func writeJSON(w http.ResponseWriter, r *http.Request, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(data); err != nil && r.Context().Err() == nil {
+	if err := encode(w, data); err != nil && r.Context().Err() == nil {
 		// Log encoding errors but don't fail the response. If the request has
 		// ended, the client is gone: not an error of the proxy.
 		logging.FromContext(r.Context(), slog.Default()).Error("failed to encode JSON response", "error", err)
 	}
+}
+
+// writers are the buffers of encode, for the next answers.
+var writers = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 64<<10) }}
+
+// encode writes data like json.Encoder, but not only when it has the whole text: a
+// large zone then needs that memory a second time.
+func encode(w io.Writer, data any) error {
+	out, ok := writers.Get().(*bufio.Writer)
+	if !ok { // coverage-ignore: the pool has nothing else
+		return errors.New("not a writer")
+	}
+	defer writers.Put(out)
+	defer out.Reset(nil) // does not keep w
+	out.Reset(w)
+	if err := jsonv2.MarshalWrite(out, data, json.DefaultOptionsV1()); err != nil {
+		return err
+	}
+	if err := out.WriteByte('\n'); err != nil {
+		return err
+	}
+	return out.Flush()
 }
 
 // parseID returns the ID of a zone or record (what) in the path. If it cannot

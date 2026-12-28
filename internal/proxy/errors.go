@@ -74,6 +74,12 @@ func writeBunnyError(w http.ResponseWriter, r *http.Request, err error, result s
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal error. "+result)
+	case errors.Is(err, middleware.ErrLargeAnswers):
+		// Only for lists and zones, which are never read after a change
+		logger.Warn(err.Error(), "method", r.Method, "route", chi.RouteContext(r.Context()).RoutePattern())
+		w.Header().Set("Retry-After", "10")
+		writeError(w, http.StatusServiceUnavailable,
+			"Too many requests for large zones at the same time. Nothing was changed. Try again later.")
 	case errors.Is(err, bunny.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, bunny.ErrUnauthorized):
