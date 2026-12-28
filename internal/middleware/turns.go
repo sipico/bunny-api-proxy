@@ -6,10 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
-	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,15 +19,6 @@ const (
 	smallBody = 4 << 10
 	// largeBodies is how many larger bodies the proxy has at the same time.
 	largeBodies = 64
-	// memoryPerLargeAnswer is what a request with large answers of bunny.net
-	// counts for: the records of the largest one need about this.
-	memoryPerLargeAnswer = 80 << 20
-	// maxLargeAnswers is how many of these requests there are without a memory
-	// limit.
-	maxLargeAnswers = 64
-	// waitingPerLargeAnswer is how many more requests may wait for each of them.
-	// These have the first 1 MB of their answer in memory already.
-	waitingPerLargeAnswer = 32
 	// bodyTimeout is the time to receive a larger body, from the turn of its
 	// request: the ReadTimeout of the server can be over by then.
 	bodyTimeout = 15 * time.Second
@@ -41,12 +29,9 @@ type turnKey struct{}
 
 // turn is the place of one request among those that may work.
 type turn struct {
-	places chan struct{}
-	held   atomic.Bool
-
-	answers  *largeAnswers
-	largeMu  sync.Mutex // a list of zones reads several at the same time
-	hasLarge bool
+	places  chan struct{}
+	held    atomic.Bool
+	answers answerPlaces
 }
 
 // take waits for a place, or until ctx ends. If a place is free it does not look
@@ -98,11 +83,11 @@ func (t *turn) release() bool {
 func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 	places := make(chan struct{}, n)
 	bodies := make(chan struct{}, largeBodies)
-	answers := newLargeAnswers()
+	answers, large := answersAtOnce()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			isLarge := readSmallBody(r)
-			t := &turn{places: places, answers: answers}
+			t := &turn{places: places, answers: newAnswerPlaces(answers, large)}
 			if err := t.take(r.Context()); err != nil {
 				if !ClientGone(w, r, logger, err) {
 					logNoTurn(r, logger)
@@ -114,7 +99,7 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 				return
 			}
 			defer t.release()
-			defer t.largeDone()
+			defer t.answers.done()
 			r = r.WithContext(context.WithValue(r.Context(), turnKey{}, t))
 			if isLarge {
 				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) //nolint:errcheck // then the server's own deadline counts
@@ -231,78 +216,4 @@ func WaitWithoutTurn(ctx context.Context, d time.Duration) error {
 		return t.take(ctx)
 	}
 	return nil
-}
-
-// ErrLargeAnswers means that there are too many requests with large answers of
-// bunny.net at the same time.
-var ErrLargeAnswers = errors.New("too many requests with large answers of bunny.net at the same time")
-
-// largeAnswers has a place for each request that may have large answers of
-// bunny.net in memory, and for each that waits for that.
-type largeAnswers struct {
-	places, waiting chan struct{}
-}
-
-// newLargeAnswers makes as many places as fit in GOMEMLIMIT, but at least one.
-func newLargeAnswers() *largeAnswers {
-	n := maxLargeAnswers
-	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 { // only reads it
-		n = min(n, max(1, int(limit/memoryPerLargeAnswer)))
-	}
-	return &largeAnswers{places: make(chan struct{}, n), waiting: make(chan struct{}, n*waitingPerLargeAnswer)}
-}
-
-// LargeAnswer waits until the request of ctx may have large answers of bunny.net
-// in memory, which it then may until its end. Meanwhile, its place in the queue is
-// for others, so that small requests go on. It returns ErrLargeAnswers if too many
-// wait already, or if the time of the request is over, and context.Canceled if its
-// client has gone. A ctx without a turn does not wait.
-func LargeAnswer(ctx context.Context) error {
-	t, ok := ctx.Value(turnKey{}).(*turn)
-	if !ok {
-		return nil
-	}
-	t.largeMu.Lock()
-	defer t.largeMu.Unlock()
-	if t.hasLarge {
-		return nil
-	}
-	select {
-	case t.answers.places <- struct{}{}:
-		t.hasLarge = true
-		return nil
-	default:
-	}
-	select {
-	case t.answers.waiting <- struct{}{}:
-		defer func() { <-t.answers.waiting }()
-	default:
-		return ErrLargeAnswers
-	}
-	released := t.release()
-	select {
-	case t.answers.places <- struct{}{}:
-		t.hasLarge = true
-	case <-ctx.Done():
-		return noLargeAnswer(ctx)
-	}
-	if released && t.take(ctx) != nil {
-		return noLargeAnswer(ctx)
-	}
-	return nil
-}
-
-// noLargeAnswer returns the error of LargeAnswer when ctx has ended.
-func noLargeAnswer(ctx context.Context) error {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return ErrLargeAnswers
-	}
-	return ctx.Err()
-}
-
-// largeDone is for the end of the request. Nothing else uses t any more then.
-func (t *turn) largeDone() {
-	if t.hasLarge {
-		<-t.answers.places
-	}
 }

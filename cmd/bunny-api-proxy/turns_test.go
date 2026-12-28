@@ -200,7 +200,7 @@ func TestTurns_Change(t *testing.T) {
 }
 
 // TestLargeAnswers: with little memory, one request at a time has a zone above
-// 1 MB. The others wait, or get 503 if there are too many, and small requests go
+// 1 MB. The others wait, or get 503 if their time is over, and small requests go
 // on.
 func TestLargeAnswers(t *testing.T) {
 	before := debug.SetMemoryLimit(100 << 20)
@@ -214,13 +214,17 @@ func TestLargeAnswers(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"New":"`+strings.Repeat("x", 1<<20))
 			_ = http.NewResponseController(w).Flush()
-			time.Sleep(time.Until(start.Add(5 * time.Second)))
-			_, _ = io.WriteString(w, `","Id":1}`)
+			select {
+			case <-time.After(time.Until(start.Add(28 * time.Second))):
+				_, _ = io.WriteString(w, `","Id":1}`)
+			case <-r.Context().Done():
+			}
 		})
 		var wg sync.WaitGroup
 		var refused atomic.Int32
-		for range 40 {
+		for i := range 20 {
 			wg.Go(func() {
+				time.Sleep(time.Duration(i%2) * time.Second) // half of them has more time
 				status, header, answer, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", "")
 				switch {
 				case err == nil && status == http.StatusOK:
@@ -232,16 +236,31 @@ func TestLargeAnswers(t *testing.T) {
 				}
 			})
 		}
-		synctest.Wait()
-		if refused.Load() != 40-1-32 {
-			t.Errorf("%d requests refused at once, want 7", refused.Load())
-		}
-		if status, answer, err := p.do(t, p.admin, http.MethodGet, "/dnszone/2", ""); err != nil || status != http.StatusOK || time.Since(start) >= time.Second {
-			t.Errorf("small zone: %d %s %v after %v", status, answer, err, time.Since(start))
+		time.Sleep(5 * time.Second)
+		before := time.Now()
+		if status, answer, err := p.do(t, p.admin, http.MethodGet, "/dnszone/2", ""); err != nil || status != http.StatusOK || time.Since(before) >= time.Second {
+			t.Errorf("small zone: %d %s %v after %v", status, answer, err, time.Since(before))
 		}
 		wg.Wait()
-		if refused.Load() != 7 {
-			t.Errorf("%d requests refused, want 7", refused.Load())
+		if refused.Load() != 0 {
+			t.Errorf("%d requests refused, although the first one was done in time", refused.Load())
+		}
+
+		start = time.Now().Add(time.Hour) // the zone never comes
+		status, _, _, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", "")
+		if err != nil || status != http.StatusGatewayTimeout {
+			t.Errorf("without the end of the zone: %d %v", status, err)
+		}
+		for range 2 {
+			wg.Go(func() {
+				if status, _, _, err := p.doWithHeader(t, p.admin, http.MethodGet, "/dnszone/1", ""); err == nil && status == http.StatusServiceUnavailable {
+					refused.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if refused.Load() != 1 {
+			t.Errorf("%d of 2 refused because the other one has the only place, want 1", refused.Load())
 		}
 	})
 }

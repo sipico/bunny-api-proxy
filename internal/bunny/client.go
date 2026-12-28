@@ -27,9 +27,11 @@ const (
 	// 1000 zones with 70 records each. An exported record is much smaller.
 	MaxResponseSize = 32 << 20
 
-	// wholeAnswer is up to which size the Client has the whole text of an answer
-	// in memory before it reads the JSON in it. That is faster than reading it
-	// while it comes in, see readInto.
+	// smallAnswer is the size of the start of a list or zone that the Client reads
+	// without asking, see WithLargeAnswers: about 140 records.
+	smallAnswer = 64 << 10
+	// wholeAnswer is up to which size it has the whole text in memory before it
+	// reads the JSON in it. That is faster than reading it while it comes in.
 	wholeAnswer = 1 << 20
 )
 
@@ -38,7 +40,8 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
-	waitLarge  func(context.Context) error // nil does not wait
+	waitRead   func(context.Context) (done func(), err error)
+	waitLarge  func(context.Context) error
 }
 
 // Option configures a Client.
@@ -59,12 +62,14 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
-// WithLargeAnswers sets a function that the Client calls before it reads more
-// than 1 MB of a list or zone. It can wait until there is enough memory; if it
-// returns an error, the call returns the same.
-func WithLargeAnswers(wait func(context.Context) error) Option {
+// WithLargeAnswers sets two functions that can wait until there is enough memory
+// for an answer with a list or zone. The Client calls read before it reads more
+// than the first 64 KB, and done when it does not need the text any more. For more
+// than 1 MB, it also calls large. If one of them returns an error, the call returns
+// the same.
+func WithLargeAnswers(read func(context.Context) (done func(), err error), large func(context.Context) error) Option {
 	return func(c *Client) {
-		c.waitLarge = wait
+		c.waitRead, c.waitLarge = read, large
 	}
 }
 
@@ -74,6 +79,8 @@ func NewClient(apiKey string, opts ...Option) *Client {
 		baseURL:    DefaultBaseURL,
 		apiKey:     apiKey,
 		httpClient: http.DefaultClient,
+		waitRead:   func(context.Context) (func(), error) { return func() {}, nil },
+		waitLarge:  func(context.Context) error { return nil },
 	}
 
 	for _, opt := range opts {
@@ -159,17 +166,29 @@ func (c *Client) readInto(req *http.Request, resp *http.Response, v any) error {
 	broken := func(err error) error {
 		return &url.Error{Op: req.Method, URL: urlForLog(req), Err: err}
 	}
-	start, err := io.ReadAll(io.LimitReader(resp.Body, wholeAnswer))
+	start, err := io.ReadAll(io.LimitReader(resp.Body, smallAnswer))
 	if err != nil {
 		return broken(err)
 	}
-	if len(start) < wholeAnswer {
+	if len(start) < smallAnswer {
 		return decodeAnswer(resp.StatusCode, start, v)
 	}
-	if c.waitLarge != nil {
-		if err := c.waitLarge(req.Context()); err != nil {
-			return err
-		}
+
+	done, err := c.waitRead(req.Context())
+	if err != nil {
+		return err
+	}
+	defer done()
+	more, err := io.ReadAll(io.LimitReader(resp.Body, wholeAnswer-smallAnswer))
+	if err != nil {
+		return broken(err)
+	}
+	if start = append(start, more...); len(start) < wholeAnswer {
+		return decodeAnswer(resp.StatusCode, start, v)
+	}
+
+	if err := c.waitLarge(req.Context()); err != nil {
+		return err
 	}
 	rest := &answerRest{body: resp.Body, left: MaxResponseSize - wholeAnswer}
 	err = jsonv2.UnmarshalRead(io.MultiReader(bytes.NewReader(start), rest), v, answerRules)
