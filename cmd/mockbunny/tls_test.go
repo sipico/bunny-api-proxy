@@ -14,8 +14,8 @@ import (
 )
 
 // startTLS starts mockbunny with TLS and returns its port, and the file with
-// its certificate.
-func startTLS(t *testing.T) (port, certFile string) {
+// its certificate, which is also valid for certIPs.
+func startTLS(t *testing.T, certIPs string) (port, certFile string) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -29,7 +29,7 @@ func startTLS(t *testing.T) (port, certFile string) {
 	certFile = filepath.Join(t.TempDir(), "cert.pem")
 	server := createHTTPServer(port, mock.Handler())
 	ended := make(chan error, 1)
-	go func() { ended <- listenAndServe(server, certFile) }()
+	go func() { ended <- listenAndServe(server, certFile, certIPs) }()
 	t.Cleanup(func() {
 		_ = server.Close()
 		if err := <-ended; !errors.Is(err, http.ErrServerClosed) {
@@ -70,7 +70,7 @@ func get(t *testing.T, url, certFile string) (string, error) {
 }
 
 func TestTLS(t *testing.T) {
-	port, certFile := startTLS(t)
+	port, certFile := startTLS(t, "")
 	for _, host := range []string{"127.0.0.1", "localhost"} {
 		answer, err := get(t, "https://"+host+":"+port+"/admin/state", certFile)
 		if err != nil {
@@ -86,7 +86,7 @@ func TestTLS(t *testing.T) {
 		t.Errorf("client that does not know the certificate: %v", err)
 	}
 	// Each start has its own certificate.
-	_, otherFile := startTLS(t)
+	_, otherFile := startTLS(t, "")
 	if _, err := get(t, "https://127.0.0.1:"+port, otherFile); err == nil {
 		t.Error("the certificate of another mockbunny is accepted")
 	}
@@ -98,7 +98,7 @@ func TestTLS(t *testing.T) {
 }
 
 func TestTLS_HealthCheck(t *testing.T) {
-	port, certFile := startTLS(t)
+	port, certFile := startTLS(t, "")
 	t.Setenv("PORT", port)
 	t.Setenv("TLS_CERT_FILE", certFile)
 	if code := runHealthCheck(); code != 0 {
@@ -111,8 +111,34 @@ func TestTLS_HealthCheck(t *testing.T) {
 }
 
 func TestTLS_CertificateNotWritten(t *testing.T) {
-	err := listenAndServe(&http.Server{}, filepath.Join(t.TempDir(), "missing", "cert.pem"))
+	err := listenAndServe(&http.Server{}, filepath.Join(t.TempDir(), "missing", "cert.pem"), "")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("got %v, want an error for the missing directory", err)
+	}
+}
+
+// Another machine reaches mockbunny at an address that is not localhost.
+func TestTLS_OtherAddresses(t *testing.T) {
+	url := func(port string) string { return "https://127.0.0.2:" + port + "/admin/state" }
+
+	port, certFile := startTLS(t, "192.0.2.1, 127.0.0.2")
+	if answer, err := get(t, url(port), certFile); err != nil || answer != "HTTP/2.0 200 OK" {
+		t.Errorf("address in the list: got %q and %v, want 200 with HTTP/2", answer, err)
+	}
+	if _, err := get(t, "https://127.0.0.1:"+port+"/admin/state", certFile); err != nil {
+		t.Errorf("this machine itself: %v", err)
+	}
+
+	port, certFile = startTLS(t, "192.0.2.1")
+	var wrongHost x509.HostnameError
+	if _, err := get(t, url(port), certFile); !errors.As(err, &wrongHost) {
+		t.Errorf("address not in the list: got %v, want an error for the address", err)
+	}
+}
+
+func TestTLS_WrongAddress(t *testing.T) {
+	err := listenAndServe(&http.Server{}, filepath.Join(t.TempDir(), "cert.pem"), "127.0.0.2,mockbunny")
+	if err == nil || !strings.Contains(err.Error(), `"mockbunny" is not an IP address`) {
+		t.Errorf("got %v, want an error that names the wrong address", err)
 	}
 }

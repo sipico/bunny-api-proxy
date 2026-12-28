@@ -1,0 +1,248 @@
+name: Load test, multiple machines
+
+# Like "Load test", but one machine runs only mockbunny, one only the proxy, and
+# the others the load client, each with many IP addresses. The machines are
+# normal GitHub runners, connected with WireGuard (connect-runners.sh). Nothing
+# goes to bunny.net, and no key is needed. See "Load Test" in ARCHITECTURE.md.
+#
+# Two machines more than needed are started, because some cannot be reached
+# (those in Amazon's cloud). They stop at once if they are not needed.
+#
+# Started by hand: Actions -> Load test, multiple machines -> Run workflow.
+# GitHub stops a job after 6 hours, so more than 5h30m is not possible.
+
+on:
+  workflow_dispatch:
+    inputs:
+      clients:
+        description: Number of machines with the load client
+        type: choice
+        options: ['1', '2', '3', '4']
+        default: '2'
+      duration:
+        description: How long, for example 30m or 5h
+        default: 30m
+      interval:
+        description: Time between two lines of the report
+        default: 1m
+      workers:
+        description: Clients at the same time, on each client machine
+        default: '64'
+      zones:
+        description: Zones for each client machine, 2 to 1000. Use 1000 for thousands of clients
+        default: '32'
+      rate:
+        description: Requests per second of each client machine, 0 is as fast as possible
+        default: '0'
+
+permissions:
+  contents: read
+
+env:
+  BUNNY_API_KEY: load-test-key  # not a real key
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Build
+        run: |
+          mkdir load
+          CGO_ENABLED=0 go build -o load/ ./cmd/bunny-api-proxy ./cmd/mockbunny ./cmd/loadclient
+          tar -cf load.tar load  # an artifact does not keep the permission to execute
+
+      - name: Upload the programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: programs
+          path: load.tar
+          retention-days: 1
+
+  machine:
+    name: Machine ${{ matrix.machine }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: read  # to read the artifacts of the other machines during the run
+    strategy:
+      fail-fast: false
+      matrix:
+        # mockbunny, the proxy, the clients, and two spare machines
+        machine: ${{ fromJSON('{"1":[1,2,3,4,5],"2":[1,2,3,4,5,6],"3":[1,2,3,4,5,6,7],"4":[1,2,3,4,5,6,7,8]}')[inputs.clients] }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: programs
+
+      - name: Install tools
+        run: |
+          tar -xf load.tar
+          mkdir load/share  # for the other machines, see below
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qqy wireguard-tools nftables sysstat > /dev/null
+
+      - name: Find the public address
+        run: bash .claude/scripts/connect-runners.sh prepare ${{ matrix.machine }}
+
+      - name: Tell the others
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: machine-${{ github.run_attempt }}-${{ matrix.machine }}
+          path: ${{ runner.temp }}/net/info.json
+          retention-days: 1
+
+      - name: Connect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude/scripts/connect-runners.sh connect ${{ matrix.machine }} ${{ strategy.job-total }}
+
+      - name: Measure the processor
+        if: env.ROLE != 'spare'
+        run: LC_ALL=C nohup mpstat 30 > load/processor.txt 2>&1 & echo $! > load/mpstat.pid
+
+      # mockbunny and the proxy each have a small web server (port 8000, only in
+      # the tunnel) with what the other machines need. A file is there when the
+      # program is ready, so the others wait for it.
+
+      - name: mockbunny
+        if: env.ROLE == 'mock'
+        working-directory: load
+        env:
+          PORT: '8081'
+        run: |
+          TLS_CERT_FILE=cert.pem TLS_CERT_IPS=$MOCK_IP ./mockbunny > mockbunny.log 2>&1 & echo $! > mockbunny.pid
+          version=$(curl -sf --retry 20 --retry-delay 1 --retry-all-errors --cacert cert.pem -o /dev/null -w '%{http_version}' "https://$MOCK_IP:8081/admin/state") || { cat mockbunny.log; exit 1; }
+          echo "mockbunny answers with HTTP/$version"
+          [ "$version" = 2 ]
+          cp cert.pem share/
+          python3 -m http.server 8000 --bind "$MOCK_IP" --directory share > share.log 2>&1 &
+          proxy_machine=$(cut -d. -f3 <<< "$PROXY_IP")
+          until curl -sf -m 5 "http://$PROXY_IP:8000/end" > /dev/null; do
+            sleep 5
+            if bash ../.claude/scripts/connect-runners.sh gone "$proxy_machine"; then echo "::error::The machine of the proxy does not answer any more"; exit 1; fi
+          done
+          echo "Memory of mockbunny at the end: $(ps -o rss= -p "$(cat mockbunny.pid)") KB" | tee result.txt
+
+      - name: Proxy
+        if: env.ROLE == 'proxy'
+        working-directory: load
+        env:
+          BUNNY_API_URL: https://${{ env.MOCK_IP }}:8081
+          DATABASE_PATH: proxy.db
+          METRICS_LISTEN_ADDR: ${{ env.PROXY_IP }}:9090
+        # Only the errors in the log are kept: the rest would fill the disk.
+        # SSL_CERT_FILE is a setting of Go: the proxy trusts the certificate in
+        # that file, and still checks it.
+        run: |
+          curl -sf -m 5 --retry 60 --retry-delay 2 --retry-all-errors -o cert.pem "http://$MOCK_IP:8000/cert.pem"
+          SSL_CERT_FILE=cert.pem ./bunny-api-proxy > >(grep --line-buffered '"level":"ERROR"' > errors.log) 2> stderr.log & echo $! > proxy.pid
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused "http://$PROXY_IP:8080/ready"
+          state() { curl -s "http://$PROXY_IP:9090/metrics" | grep -E '^(go_goroutines|process_open_fds|process_resident_memory_bytes|go_memstats_heap_inuse_bytes) '; ls -l proxy.db*; }
+          { echo "Before the load:"; state; echo; } 2>&1 | tee result.txt
+
+          # The proxy takes its master key only until there is an admin token, so
+          # the load clients get this token instead. It is worth nothing: only
+          # this run has this proxy.
+          curl -sf -H "AccessKey: $BUNNY_API_KEY" -d '{"name":"load-machines","is_admin":true}' "http://$PROXY_IP:8080/admin/api/tokens" | jq -re .token > token
+          python3 -m http.server 8000 --bind "$PROXY_IP" --directory share > share.log 2>&1 &
+          mv token share/
+
+          for client in $CLIENTS; do
+            until grep -q "GET /done-$client " share.log; do
+              sleep 5
+              ss -Htn state established '( sport = :8080 )' | awk '{ print $4 }' | sed 's/:[0-9]*$//' >> addresses
+              sort -u -o addresses addresses
+              if bash ../.claude/scripts/connect-runners.sh gone "$client"; then echo "::error::Client machine $client does not answer any more"; touch failed; break; fi
+            done
+          done
+
+          sleep 90  # longer than the 60 seconds after which the proxy closes unused connections
+          {
+            echo "Different addresses of clients: $(wc -l < addresses)"
+            echo "After 90 seconds without load:"
+            state || true  # the proxy may have ended
+            echo "Errors in the log of the proxy, by message:"
+            jq -r .msg errors.log | sort | uniq -c
+            if kill "$(cat proxy.pid)"; then echo "The proxy was still running."; else echo "THE PROXY HAS ENDED."; touch failed; fi
+            sleep 5
+            head -n 100 stderr.log  # Go prints the reason first
+          } 2>&1 | tee -a result.txt
+          touch share/end  # for mockbunny
+          for _ in $(seq 60); do grep -q 'GET /end .* 200 ' share.log && break; sleep 1; done
+          [ ! -e failed ]
+
+      - name: Load
+        if: env.ROLE == 'client'
+        working-directory: load
+        env:
+          DURATION: ${{ inputs.duration }}
+          INTERVAL: ${{ inputs.interval }}
+          WORKERS: ${{ inputs.workers }}
+          ZONES: ${{ inputs.zones }}
+          RATE: ${{ inputs.rate }}
+          SSL_CERT_FILE: cert.pem
+        shell: bash  # with pipefail, for the exit code of the load client
+        run: |
+          curl -sf -m 5 --retry 100 --retry-delay 2 --retry-all-errors -o token "http://$PROXY_IP:8000/token"
+          curl -sf -m 5 --retry 5 --retry-all-errors -o cert.pem "http://$MOCK_IP:8000/cert.pem"
+          # Each new connection to the proxy comes from the next of 200 addresses
+          addresses=$(for i in $(seq 0 199); do echo -n "$i : 10.99.${{ matrix.machine }}.$((i + 1)), "; done)
+          sudo nft -f - <<EOF
+          table ip load {
+            chain addresses {
+              type nat hook postrouting priority srcnat;
+              ip daddr $PROXY_IP tcp dport 8080 snat to numgen inc mod 200 map { ${addresses%, } }
+            }
+          }
+          EOF
+          ./loadclient -proxy "http://$PROXY_IP:8080" -metrics "http://$PROXY_IP:9090/metrics" -mock "https://$MOCK_IP:8081" -key "$(cat token)" -duration "$DURATION" -interval "$INTERVAL" -workers "$WORKERS" -zones "$ZONES" -rate "$RATE" 2>&1 | tee result.txt
+
+      - name: Tell the proxy machine that this client is done
+        if: always() && env.ROLE == 'client'
+        run: curl -s -m 5 --retry 5 --retry-all-errors -o /dev/null "http://$PROXY_IP:8000/done-${{ matrix.machine }}"
+
+      - name: Job summary
+        if: always() && env.ROLE != 'spare'
+        run: |
+          kill -INT "$(cat load/mpstat.pid)" && sleep 1  # it then writes the average
+          {
+            echo "### Machine ${{ matrix.machine }}: ${ROLE:-not connected}"
+            echo '```'
+            cat load/result.txt "$RUNNER_TEMP/net/delays.txt"
+            echo "Processor of this machine, the 30 seconds with the least idle time, and the average:"
+            grep CPU load/processor.txt | head -1
+            grep -E '^[0-9:]+ +all' load/processor.txt | sort -n -k 12 | head -1
+            tail -1 load/processor.txt
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always() && env.ROLE != 'spare'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: load-test-${{ github.run_attempt }}-${{ matrix.machine }}-${{ env.ROLE }}
+          path: |
+            load/*.txt
+            load/*.log
+          retention-days: 90
+          if-no-files-found: warn

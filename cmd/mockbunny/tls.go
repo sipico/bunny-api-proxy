@@ -12,13 +12,32 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"strings"
 	"time"
 )
 
-// newCertificate makes a certificate for this machine only, with a new key
-// that is never written to disk. The certificate itself goes to certFile, for
-// the programs that must trust it: start them with SSL_CERT_FILE=certFile.
-func newCertificate(certFile string) (tls.Certificate, error) {
+// parseIPs reads a list of IP addresses with commas in between. It may be empty.
+func parseIPs(list string) ([]net.IP, error) {
+	if list == "" {
+		return nil, nil
+	}
+	var ips []net.IP
+	for text := range strings.SplitSeq(list, ",") {
+		ip := net.ParseIP(strings.TrimSpace(text))
+		if ip == nil {
+			return nil, fmt.Errorf("TLS_CERT_IPS: %q is not an IP address", text)
+		}
+		ips = append(ips, ip)
+	}
+	return ips, nil
+}
+
+// newCertificate makes a certificate for this machine, with a new key that is
+// never written to disk. It is valid for localhost, and for the addresses in
+// ips, at which other machines reach it. The certificate itself goes to
+// certFile, for the programs that must trust it: start them with
+// SSL_CERT_FILE=certFile.
+func newCertificate(certFile string, ips []net.IP) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil { // coverage-ignore: the random source of Go never fails
 		return tls.Certificate{}, err
@@ -34,10 +53,10 @@ func newCertificate(certFile string) (tls.Certificate, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true, // it signs itself
 		DNSNames:              []string{"localhost"},
-		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		IPAddresses:           append([]net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, ips...),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	if err != nil { // coverage-ignore: the template is always the same
+	if err != nil { // coverage-ignore: the template is always valid
 		return tls.Certificate{}, err
 	}
 	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
