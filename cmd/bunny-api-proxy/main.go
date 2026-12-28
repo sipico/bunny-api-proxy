@@ -174,6 +174,9 @@ func bunnyTransport() http.RoundTripper {
 	}
 	transport = transport.Clone()
 	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
+	// What it keeps of an answer that the proxy does not read yet, because others
+	// are first (see LargeAnswer). Go's default is 4 MB.
+	transport.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: 512 << 10}
 	return transport
 }
 
@@ -241,7 +244,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 		Transport: retryTransport,
 		Timeout:   requestDeadline,
 	}
-	bunnyOpts = append(bunnyOpts, bunny.WithHTTPClient(httpClient))
+	bunnyOpts = append(bunnyOpts, bunny.WithHTTPClient(httpClient), bunny.WithLargeAnswers(appmiddleware.LargeAnswer))
 
 	bunnyClient := bunny.NewClient(cfg.BunnyAPIKey, bunnyOpts...)
 

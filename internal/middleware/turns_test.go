@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -277,4 +279,94 @@ func TestWaitWithoutTurn(t *testing.T) {
 			t.Errorf("without a turn: %v", err)
 		}
 	})
+}
+
+// TestLargeAnswer: with little memory, one request at a time has large answers.
+// Those that wait leave their place to others.
+func TestLargeAnswer(t *testing.T) { // not parallel: it changes the memory limit
+	before := debug.SetMemoryLimit(100 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		start := time.Now()
+		done := map[string]time.Duration{}
+		tt := newTurnsTest(2, func(_ http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/small" {
+				for range 2 { // two zones of a list: together one request
+					err := LargeAnswer(r.Context())
+					if late := r.URL.Path == "/late"; late != errors.Is(err, context.DeadlineExceeded) || !late && err != nil {
+						t.Errorf("%s: error %v", r.URL.Path, err)
+					}
+				}
+				time.Sleep(20 * time.Second)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			done[r.URL.Path] = time.Since(start)
+		})
+		tt.send(t.Context(), "/first", nil, 0)
+		tt.send(t.Context(), "/second", nil, 0)
+		tt.send(t.Context(), "/late", nil, 0)
+		time.Sleep(time.Second)
+		tt.send(t.Context(), "/small", nil, 0)
+		tt.wg.Wait()
+		for path, want := range map[string]time.Duration{"/small": time.Second, "/first": 20 * time.Second, "/second": 40 * time.Second, "/late": 50 * time.Second} {
+			if done[path] != want {
+				t.Errorf("%s was done after %v, want %v", path, done[path], want)
+			}
+		}
+		// Nothing is left behind
+		for range 3 {
+			tt.send(t.Context(), "/again", nil, 0)
+			tt.wg.Wait()
+		}
+		if since := time.Since(start); since != 110*time.Second {
+			t.Errorf("three more after %v, want 1m50s", since)
+		}
+		if err := LargeAnswer(t.Context()); err != nil {
+			t.Errorf("without a turn: %v", err)
+		}
+	})
+}
+
+// TestLargeAnswer_SameRequest: a request that reads several zones at the same time
+// waits for one place, and gives it back.
+func TestLargeAnswer_SameRequest(t *testing.T) { // not parallel: it changes the memory limit
+	before := debug.SetMemoryLimit(100 << 20)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	working := 0
+	tt := newTurnsTest(1, func(_ http.ResponseWriter, r *http.Request) {
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() {
+				if err := LargeAnswer(r.Context()); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		working++ // the race detector says if there are two
+	})
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() { tt.handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil)) })
+	}
+	wg.Wait()
+	if working != 100 {
+		t.Errorf("%d requests worked, want 100", working)
+	}
+}
+
+// TestLargeAnswers: how many fit in the memory limit.
+func TestLargeAnswers(t *testing.T) { // not parallel: it changes the memory limit
+	before := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	for limit, want := range map[int64]int{math.MaxInt64: 64, 1 << 40: 64, 400 << 20: 5, 200 << 20: 2, 100 << 20: 1, 1 << 20: 1} {
+		debug.SetMemoryLimit(limit)
+		got := largeAnswers()
+		debug.SetMemoryLimit(before)
+		if got != want {
+			t.Errorf("limit %d: %d, want %d", limit, got, want)
+		}
+	}
 }

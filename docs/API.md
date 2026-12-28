@@ -944,6 +944,8 @@ The admin API answers:
 
 The admin API also answers this if the time is over at a later lookup, or before a change of a token or permission is stored. If you see a `503` without many requests, the database may hang: the proxy's log has a line at level `ERROR` for each one.
 
+Only a few requests at a time can have an answer of bunny.net above 1 MB, such as a zone with thousands of records: one for each 80 MB of `GOMEMLIMIT`, at least one. The others wait too, but small requests go on.
+
 If the time is over later in a request to the DNS API, the answer is `504`, see [Upstream API Errors](#upstream-api-errors).
 
 ### Upstream API Errors
