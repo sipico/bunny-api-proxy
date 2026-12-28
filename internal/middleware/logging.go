@@ -44,17 +44,24 @@ func RequestLogging(logger *slog.Logger) func(http.Handler) http.Handler {
 //   - logger: slog.Logger instance for writing logs
 //   - allowlist: Fields to preserve in JSON bodies (nil = log everything except
 //     the environment variables of Script records)
+//   - answerLate: answers a request whose body does not arrive in time, in the
+//     format of the API. It does not reach the handler: that may not need the
+//     body, and would only see that Go's server has ended the request.
 //
 // Logs include:
 // - Request: method, URL, headers (masked), body (masked), query params
 // - Response: status code, headers (masked), body (masked), duration
 // - Request ID from context (if present)
-func HTTPLogging(logger *slog.Logger, allowlist []string) func(http.Handler) http.Handler {
+func HTTPLogging(logger *slog.Logger, allowlist []string, answerLate func(http.ResponseWriter)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip logging if logger level is not DEBUG
 			if logger.Enabled(r.Context(), slog.LevelDebug) {
-				logRequest(logger, r, allowlist)
+				if err := logRequest(logger, r, allowlist); BodyLate(err) {
+					LogBodyError(r, logger, err)
+					answerLate(w)
+					return
+				}
 			} else {
 				// Level is not DEBUG, just pass through
 				next.ServeHTTP(w, r)
@@ -80,8 +87,9 @@ func HTTPLogging(logger *slog.Logger, allowlist []string) func(http.Handler) htt
 	}
 }
 
-// logRequest logs the incoming HTTP request
-func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
+// logRequest logs the incoming HTTP request. If its body cannot be read, it
+// returns the error, which the handler gets too.
+func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) error {
 	// Read the start of the request body, one byte more than is logged to see
 	// whether there is more
 	var reqBody []byte
@@ -99,8 +107,8 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 		}{io.MultiReader(bytes.NewReader(reqBody), rest), r.Body}
 		if err != nil {
 			// An incomplete body cannot be masked, so it is not logged
-			logging.FromContext(r.Context(), logger).Error("Failed to read request body", "error", err)
-			return
+			logging.FromContext(r.Context(), logger).Debug("Failed to read request body", "error", err)
+			return err
 		}
 	}
 
@@ -121,6 +129,7 @@ func logRequest(logger *slog.Logger, r *http.Request, allowlist []string) {
 		"headers", reqHeaders,
 		"body", maskedBody,
 	)
+	return nil
 }
 
 // logResponse logs the HTTP response

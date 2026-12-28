@@ -24,7 +24,7 @@ func (h *Handler) readBodyFirst(next http.Handler) http.Handler {
 		body, err := io.ReadAll(r.Body)
 		if middleware.BodyLate(err) {
 			middleware.LogBodyError(r, h.logger, err)
-			WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, middleware.BodyNotRead)
+			answerBodyLate(w)
 			return
 		}
 		// Another error is not lost: MaxBytesReader returns it again to the handler.
@@ -40,6 +40,11 @@ func (h *Handler) readBodyFirst(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// answerBodyLate answers a request whose body did not arrive in time.
+func answerBodyLate(w http.ResponseWriter) {
+	WriteError(w, http.StatusBadRequest, ErrCodeInvalidRequest, middleware.BodyNotRead)
 }
 
 // decodeStrict decodes the JSON object in the request body into v, like

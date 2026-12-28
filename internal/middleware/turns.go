@@ -92,7 +92,7 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 			isLarge, err := readSmallBody(r)
 			if BodyLate(err) {
 				LogBodyError(r, logger, err)
-				writeError(w, http.StatusBadRequest, BodyNotRead)
+				AnswerBodyLate(w)
 				return
 			}
 			t := &turn{places: places, answers: newAnswerPlaces(answers, large)}
@@ -115,6 +115,12 @@ func Turns(n int, logger *slog.Logger) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// AnswerBodyLate answers a request whose body did not arrive in time, in the
+// format of the DNS API.
+func AnswerBodyLate(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, BodyNotRead)
 }
 
 // writeError writes an error in the format of the DNS API.
