@@ -58,7 +58,8 @@ func newRoute(method, path string, action Action) route {
 
 // ParseRequest extracts action, zone ID, record type and record name from an
 // HTTP request. The ID of a record is only checked, not returned: the handler
-// looks that record up in the zone.
+// looks that record up in the zone. The text of an error is the answer to the
+// client: it may only say something about the client's own request.
 func ParseRequest(r *http.Request) (*Request, error) {
 	for _, route := range routes {
 		if r.Method != route.method {
@@ -91,12 +92,20 @@ func ParseRequest(r *http.Request) (*Request, error) {
 	return nil, fmt.Errorf("unrecognized endpoint: %s %s", r.Method, r.URL.Path)
 }
 
+// bodyReadError means that the body of a request did not arrive completely. Its
+// text is for the client, without the cause: that has the addresses of both ends
+// of the connection, which are internal ones behind a reverse proxy.
+type bodyReadError struct{ cause error }
+
+func (e *bodyReadError) Error() string { return "failed to read request body" }
+func (e *bodyReadError) Unwrap() error { return e.cause }
+
 // readRecord takes the type, the name and the admin-only fields from the body
 // of a request to add or update a record. The handler can read the body again.
 func (req *Request) readRecord(r *http.Request) error {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read request body: %w", err)
+		return &bodyReadError{err}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
