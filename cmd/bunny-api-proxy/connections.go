@@ -3,12 +3,13 @@ package main
 import (
 	"container/list"
 	"context"
-	"fmt"
+	"encoding/json"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -84,7 +85,8 @@ type connection struct {
 // one.
 type extraKey struct{}
 
-// limitConnections prepares the server for the listener that it returns.
+// limitConnections prepares the server for the listener that it returns. Its
+// handler needs refuseExtra.
 func limitConnections(server *http.Server, listener net.Listener, maximum int, logger *slog.Logger) net.Listener {
 	open, stop := context.WithCancel(context.Background())
 	l := &connections{Listener: listener, max: maximum, logger: logger, stop: stop, closed: open.Done(),
@@ -101,22 +103,36 @@ func limitConnections(server *http.Server, listener net.Listener, maximum int, l
 		}
 		return ctx
 	}
-	next := server.Handler
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if conn, ok := r.Context().Value(extraKey{}).(*connection); ok {
-			w.Header().Set("Connection", "close")
-			if r.URL.Path != "/health" && r.URL.Path != "/ready" {
-				w.Header().Set("Retry-After", "10")
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = fmt.Fprintln(w, `{"error":"Too many connections. Nothing was changed. Try again later."}`) //nolint:errcheck // the client is gone
-				return
-			}
-			conn.answer()
-		}
-		next.ServeHTTP(w, r)
-	})
 	return l
+}
+
+// refuseExtra is middleware for the requests on extra connections: only the health
+// checks go on, all others get 503.
+func refuseExtra(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, ok := r.Context().Value(extraKey{}).(*connection)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Connection", "close")
+		if r.URL.Path == "/health" || r.URL.Path == "/ready" {
+			if r.ContentLength == 0 {
+				conn.answer()
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		const text = "Too many connections. Nothing was changed. Try again later."
+		body := map[string]string{"error": text}
+		if strings.HasPrefix(r.URL.Path, "/admin/") { // the format of the admin API
+			body = map[string]string{"error": "too_many_connections", "message": text}
+		}
+		w.Header().Set("Retry-After", "10")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(body) //nolint:errcheck // the client is gone
+	})
 }
 
 // Accept implements net.Listener.
@@ -217,7 +233,9 @@ func (c *connection) SetReadDeadline(t time.Time) error {
 }
 
 // answer ends the short time to read of an extra connection: the server also
-// reads during the work, to notice that the client has gone.
+// reads during the work, to notice that the client has gone. Not for a request
+// with a body: the server reads the rest of it after the answer, and would then
+// wait for it without an end.
 func (c *connection) answer() {
 	c.answering.Store(true)
 	_ = c.Conn.SetReadDeadline(time.Time{}) //nolint:errcheck // only fails if the connection is closed

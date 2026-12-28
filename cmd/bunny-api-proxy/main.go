@@ -276,6 +276,7 @@ func initializeComponents(cfg *config.Config) (*serverComponents, error) {
 	r.Use(appmiddleware.Recoverer(logger)) // outside metrics, which counts a panic but does not stop it
 	r.Use(metrics.Middleware)
 	r.Use(appmiddleware.SecurityHeaders)
+	r.Use(refuseExtra)
 	r.Use(appmiddleware.Deadline(requestDeadline))
 
 	r.Get("/health", healthHandler)

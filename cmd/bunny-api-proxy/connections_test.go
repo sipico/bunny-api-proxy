@@ -44,6 +44,7 @@ func (p *pipes) Addr() net.Addr { return &net.TCPAddr{} }
 // limitedServer is a server with a maximum number of connections.
 type limitedServer struct {
 	pipes *pipes
+	limit *connections
 	logs  bytes.Buffer
 }
 
@@ -53,7 +54,7 @@ func newLimitedServer(t *testing.T, maximum int) *limitedServer {
 	t.Helper()
 	s := &limitedServer{pipes: &pipes{incoming: make(chan net.Conn, 1000), closed: make(chan struct{})}}
 	server := &http.Server{ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: refuseExtra(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/busy":
 				select {
@@ -68,8 +69,9 @@ func newLimitedServer(t *testing.T, maximum int) *limitedServer {
 				}
 			}
 			_, _ = io.WriteString(w, "ok")
-		})}
+		}))}
 	listener := limitConnections(server, s.pipes, maximum, slog.New(slog.NewTextHandler(&s.logs, nil)))
+	s.limit = listener.(*connections)
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
 	t.Cleanup(func() {
@@ -186,6 +188,11 @@ func TestConnections_AllBusy(t *testing.T) {
 			t.Errorf("other request: %d %v %s", status, header, body)
 		}
 
+		if status, _, body := s.connect(t).get(t, "/admin/api/whoami"); status != http.StatusServiceUnavailable ||
+			body != `{"error":"too_many_connections","message":"Too many connections. Nothing was changed. Try again later."}`+"\n" {
+			t.Errorf("request to the admin API: %d %s", status, body)
+		}
+
 		silent := s.connect(t)
 		start := time.Now()
 		if _, err := silent.reader.ReadByte(); err == nil || time.Since(start) != extraReadTimeout {
@@ -213,6 +220,49 @@ func TestConnections_ExtraOnesWait(t *testing.T) {
 		}
 		for range extraConnections + 1 { // the cleanup closes the server
 			s.connect(t).send(t, halfRequest)
+		}
+	})
+}
+
+// TestConnections_ExtraOneWithoutBody: a health check on an extra connection that
+// says it has a body, but does not send it, does not keep its place.
+func TestConnections_ExtraOneWithoutBody(t *testing.T) {
+	for _, header := range []string{"Content-Length: 10", "Transfer-Encoding: chunked"} {
+		synctest.Test(t, func(t *testing.T) {
+			s := newLimitedServer(t, 1)
+			s.connect(t).send(t, busyRequest)
+			for range extraConnections {
+				c := s.connect(t)
+				go func() { _, _ = io.Copy(io.Discard, c) }() // gets the answer
+				c.send(t, "GET /health HTTP/1.1\r\nHost: proxy\r\n"+header+"\r\n\r\n")
+			}
+			start := time.Now()
+			s.connect(t).want(t, header, "/health", http.StatusOK)
+			if waited := time.Since(start); waited > 2*time.Second {
+				t.Errorf("%s: health check after %v", header, waited)
+			}
+		})
+	}
+}
+
+// TestConnections_PlacesComeBack: closed connections do not count any more, and are
+// not among those that can be closed.
+func TestConnections_PlacesComeBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newLimitedServer(t, 2)
+		for i := range 10 {
+			c := s.connect(t)
+			if i%2 == 0 {
+				c.want(t, "one after the other", "/", http.StatusOK)
+			}
+			_ = c.Close()
+			synctest.Wait()
+		}
+		s.limit.mu.Lock()
+		open, idle := s.limit.open, s.limit.idle.Len()
+		s.limit.mu.Unlock()
+		if open != 0 || idle != 0 || s.logs.Len() != 0 {
+			t.Errorf("%d open, %d idle, log %q; want nothing", open, idle, &s.logs)
 		}
 	})
 }
@@ -256,6 +306,7 @@ func TestConnections_AnswerBeforeTheEndOfTheBody(t *testing.T) {
 // TestRun_MaxConnections: the setting works in the whole proxy.
 func TestRun_MaxConnections(t *testing.T) {
 	t.Setenv("BUNNY_API_KEY", "test-key")
+	t.Setenv("BUNNY_API_URL", "http://bunny.invalid") // for the check of the key
 	t.Setenv("DATABASE_PATH", ":memory:")
 	t.Setenv("LOG_LEVEL", "error")
 	t.Setenv("MAX_CONNECTIONS", "none")
@@ -298,6 +349,9 @@ func TestRun_MaxConnections(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != want {
 			t.Errorf("%s: status %d, want %d", path, resp.StatusCode, want)
+		}
+		if resp.Header.Get("X-Request-ID") == "" {
+			t.Errorf("%s: no X-Request-ID", path)
 		}
 	}
 	_ = busy.Close()
