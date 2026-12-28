@@ -69,9 +69,12 @@ PrivateDevices=true
 LimitNOFILE=65536
 LimitNPROC=512
 
-# Memory limits (optional - uncomment if you have memory constraints)
-# MemoryLimit=256M
-# MemoryMax=512M
+# Memory limit (optional - uncomment the three lines if you have memory
+# constraints). Lets Go use the memory for speed, and keeps it under MemoryMax: see
+# "Memory" in docs/DEPLOYMENT.md
+# MemoryMax=256M
+# Environment=GOGC=400
+# Environment=GOMEMLIMIT=200MiB
 
 # CPU limits (optional - throttle if needed)
 # CPUQuota=50%

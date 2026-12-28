@@ -99,6 +99,13 @@ spec:
           value: "/data/proxy.db"
         # - name: METRICS_LISTEN_ADDR
         #   value: ":9090"
+        # Lets Go use the memory below for speed, and keeps it under the limit
+        # there. If you change that limit, change GOMEMLIMIT too: see "Memory" in
+        # docs/DEPLOYMENT.md
+        - name: GOGC
+          value: "400"
+        - name: GOMEMLIMIT
+          value: "200MiB"
 
         # Resource requests and limits
         # Requests: guaranteed resources (pod scheduling)
@@ -109,7 +116,7 @@ spec:
             memory: 128Mi    # 128 megabytes
           limits:
             cpu: 500m        # 0.5 CPU cores
-            memory: 256Mi    # 256 megabytes
+            memory: 256Mi    # 256 megabytes; see GOMEMLIMIT above
 
         # Liveness probe: is the container alive?
         # Restarts container if probe fails

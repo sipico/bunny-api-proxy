@@ -21,6 +21,13 @@ services:
     # DATABASE_PATH, METRICS_LISTEN_ADDR, BUNNY_API_URL (see .env.example)
     env_file: .env
 
+    # Lets Go use the memory below for speed, and keeps it under the limit there.
+    # If you change that limit, change GOMEMLIMIT too: see "Memory" in
+    # docs/DEPLOYMENT.md
+    environment:
+      GOGC: "400"
+      GOMEMLIMIT: "200MiB"
+
     # Port mapping: HOST:CONTAINER
     # Only this machine can reach it. For other machines, put a reverse proxy
     # with TLS in front of it: see examples/docker-compose.traefik.yml
@@ -87,7 +94,7 @@ services:
           memory: 128M       # Reserve 128MB RAM
         limits:
           cpus: '0.5'        # Max 500m CPU
-          memory: 256M       # Max 256MB RAM
+          memory: 256M       # Max 256MB RAM; see GOMEMLIMIT above
 
     # Labels for documentation and tooling
     labels:
