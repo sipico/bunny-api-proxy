@@ -493,6 +493,8 @@ The "master key" is the bunny.net API key in `BUNNY_API_KEY`. The proxy uses it 
        cpu: "100m"
    ```
 
+   With a memory limit, also set `GOGC` and `GOMEMLIMIT`: see [Memory](DEPLOYMENT.md#memory).
+
 ---
 
 ## 5. Threat Model

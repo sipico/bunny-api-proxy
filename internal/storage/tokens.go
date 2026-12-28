@@ -333,6 +333,9 @@ func (s *SQLiteStorage) DeleteToken(ctx context.Context, id int64) error {
 
 // HasAnyAdminToken checks if there are any admin tokens.
 // Returns true if at least one admin token exists.
+//
+// Every request needs this. EXISTS stops at the first admin token, normally the
+// first token of all. COUNT would read all tokens each time.
 func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 	done, err := s.turns.wait(ctx)
 	if err != nil {
@@ -340,18 +343,15 @@ func (s *SQLiteStorage) HasAnyAdminToken(ctx context.Context) (bool, error) {
 	}
 	defer done()
 
-	stmt, err := s.prepared(ctx, "SELECT COUNT(*) FROM tokens WHERE is_admin = TRUE") //nolint:sqlclosecheck // kept until Close
+	stmt, err := s.prepared(ctx, "SELECT EXISTS (SELECT 1 FROM tokens WHERE is_admin = TRUE)") //nolint:sqlclosecheck // kept until Close
 	if err != nil {
 		return false, fmt.Errorf("failed to check admin tokens: %w", err)
 	}
-	var count int64
-	err = stmt.QueryRowContext(ctx).Scan(&count)
-
-	if err != nil {
+	var exists bool
+	if err := stmt.QueryRowContext(ctx).Scan(&exists); err != nil {
 		return false, fmt.Errorf("failed to check admin tokens: %w", err)
 	}
-
-	return count > 0, nil
+	return exists, nil
 }
 
 // AddPermissionForToken creates a new permission for a token.
