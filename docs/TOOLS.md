@@ -11,7 +11,7 @@ If the tool runs on another machine, put HTTPS in front of the proxy ([DEPLOYMEN
 
 Checked on 2026-12-26. "Tried" means that we ran it with a scoped token against the proxy and our mock of bunny.net, not against the real bunny.net. "Only read" means that we only looked at its source code.
 
-**Release 2026.12.1 of the proxy is too old for two of them:** with a scoped token, Terraform and `dns record update` of bunny.net's CLI fail there with `Only an admin token may set these fields`. Use a newer release, or the `latest` image.
+**Two of them need release 2026.12.2 of the proxy or newer:** with a scoped token, Terraform and `dns record update` of bunny.net's CLI get the error `Only an admin token may set these fields` from 2026.12.1.
 
 | Tool | Setting for the address | Status |
 |------|-------------------------|--------|
