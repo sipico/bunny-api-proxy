@@ -1,6 +1,7 @@
 # bunny-api-proxy
 
 [![CI](https://github.com/sipico/bunny-api-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/sipico/bunny-api-proxy/actions/workflows/ci.yml)
+[![Test coverage](https://raw.githubusercontent.com/sipico/bunny-api-proxy/badges/coverage.svg)](https://github.com/sipico/bunny-api-proxy/actions/workflows/ci.yml?query=branch%3Amain)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
 An API proxy for bunny.net that enables scoped and limited API keys. Perfect for ACME DNS-01 validation and other use cases where you want to restrict access to specific DNS zones or operations.

@@ -107,7 +107,7 @@ Every pull request to `main`, and every push to `main` and `claude/**`, runs the
 1. `gofmt` check - fails if code isn't formatted
 2. `go fix` check - fails if it has something to modernise
 3. `golangci-lint` - strict linting
-4. `go test -race -cover` - tests with race detection, and a minimum coverage of 85%
+4. `go test -race -cover` - tests with race detection, and a minimum coverage of 85%. On `main`, CI puts the percentage on the branch `badges`, for the badge in the README
 5. `govulncheck` - security vulnerability check
 6. The deployment examples: syntax, start, and the allow list and rate limits of Traefik and nginx
 7. Docker build, and E2E tests with that image against mockbunny
