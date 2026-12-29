@@ -1,8 +1,6 @@
 # bunny-api-proxy
 
 [![CI](https://github.com/sipico/bunny-api-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/sipico/bunny-api-proxy/actions/workflows/ci.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sipico/bunny-api-proxy)](https://goreportcard.com/report/github.com/sipico/bunny-api-proxy)
-[![codecov](https://codecov.io/gh/sipico/bunny-api-proxy/branch/main/graph/badge.svg)](https://codecov.io/gh/sipico/bunny-api-proxy)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
 An API proxy for bunny.net that enables scoped and limited API keys. Perfect for ACME DNS-01 validation and other use cases where you want to restrict access to specific DNS zones or operations.
@@ -10,7 +8,7 @@ An API proxy for bunny.net that enables scoped and limited API keys. Perfect for
 ## Features
 
 - **API-Only Architecture** - Pure REST API with no web UI; ideal for automation
-- **Scoped Tokens** - Create tokens with granular permissions for specific zones and operations, if you like with an expiry date
+- **Scoped Tokens** - Limit a token to certain zones, operations, record types and [record names](docs/API.md#record-names), if you like with an expiry date
 - **Admin Tokens** - Full-access tokens for management operations
 - **Bootstrap Security** - Master key can only create the first admin token, then is locked out
 - **DNS API Support** - 18 of bunny.net's 19 DNS zone endpoints; scoped tokens for records, admin tokens for the rest (see [docs/API.md](docs/API.md#implemented-endpoints))
@@ -151,7 +149,7 @@ Run the proxy behind HTTPS when the ACME client is on another machine (see [docs
 
 ### 4. Use it with your tools
 
-bunny.net's own CLI and Terraform provider work with the proxy: set `BUNNYNET_API_URL` to its address and `BUNNYNET_API_KEY` to a token. [docs/TOOLS.md](docs/TOOLS.md) has examples, the permissions that they need, and a list of other tools. Terraform and changing records with the CLI need a release newer than 2026.12.1, or the `latest` image. The bunny.net support of many other tools, such as lego, Traefik, acme.sh and Caddy, cannot use the proxy, because the address of bunny.net is fixed in it.
+bunny.net's own CLI and Terraform provider work with the proxy: set `BUNNYNET_API_URL` to its address and `BUNNYNET_API_KEY` to a token. [docs/TOOLS.md](docs/TOOLS.md) has examples, the permissions that they need, and a list of other tools. Terraform and changing records with the CLI need release 2026.12.2 or newer. The bunny.net support of many other tools, such as lego, Traefik, acme.sh and Caddy, cannot use the proxy, because the address of bunny.net is fixed in it.
 
 ### Configuration
 
